@@ -1,10 +1,14 @@
-# Server 部署
+---
+title: Server Deployment
+---
 
-Claude Code Router Server 支持多种部署方式，从本地开发到生产环境。
+# Server Deployment
 
-## Docker 部署（推荐）
+Claude Code Router Server supports multiple deployment methods, from local development to production environments.
 
-### 使用 Docker Hub 镜像
+## Docker Deployment (Recommended)
+
+### Using Docker Hub Image
 
 ```bash
 docker run -d \
@@ -14,9 +18,9 @@ docker run -d \
   musistudio/claude-code-router:latest
 ```
 
-### 使用 Docker Compose
+### Using Docker Compose
 
-创建 `docker-compose.yml`：
+Create `docker-compose.yml`:
 
 ```yaml
 version: '3.8'
@@ -35,15 +39,15 @@ services:
     restart: unless-stopped
 ```
 
-启动服务：
+Start the service:
 
 ```bash
 docker-compose up -d
 ```
 
-### 自定义构建
+### Custom Build
 
-从源码构建 Docker 镜像：
+Build Docker image from source:
 
 ```bash
 git clone https://github.com/musistudio/claude-code-router.git
@@ -51,9 +55,9 @@ cd claude-code-router
 docker build -t claude-code-router:latest .
 ```
 
-## 配置文件挂载
+## Configuration File Mounting
 
-将配置文件挂载到容器中：
+Mount configuration file into container:
 
 ```bash
 docker run -d \
@@ -63,20 +67,20 @@ docker run -d \
   musistudio/claude-code-router:latest
 ```
 
-配置文件示例：
+Configuration file example:
 
 ```json5
 {
-  // 服务器配置
+  // Server configuration
   "HOST": "0.0.0.0",
   "PORT": 3456,
   "APIKEY": "your-api-key-here",
 
-  // 日志配置
+  // Logging configuration
   "LOG": true,
   "LOG_LEVEL": "info",
 
-  // LLM 提供商配置
+  // LLM provider configuration
   "Providers": [
     {
       "name": "openai",
@@ -86,30 +90,30 @@ docker run -d \
     }
   ],
 
-  // 路由配置
+  // Routing configuration
   "Router": {
     "default": "openai,gpt-4"
   }
 }
 ```
 
-## 环境变量
+## Environment Variables
 
-支持通过环境变量覆盖配置：
+Override configuration through environment variables:
 
-| 变量名 | 说明 | 默认值 |
-|--------|------|--------|
-| `HOST` | 监听地址 | `127.0.0.1` |
-| `PORT` | 监听端口 | `3456` |
-| `APIKEY` | API 密钥 | - |
-| `LOG_LEVEL` | 日志级别 | `debug` |
-| `LOG` | 是否启用日志 | `true` |
+| Variable | Description | Default |
+|----------|-------------|---------|
+| `HOST` | Listen address | `127.0.0.1` |
+| `PORT` | Listen port | `3456` |
+| `APIKEY` | API key | - |
+| `LOG_LEVEL` | Log level | `debug` |
+| `LOG` | Enable logging | `true` |
 
-## 生产环境建议
+## Production Recommendations
 
-### 1. 使用反向代理
+### 1. Use Reverse Proxy
 
-使用 Nginx 作为反向代理：
+Use Nginx as reverse proxy:
 
 ```nginx
 server {
@@ -129,17 +133,17 @@ server {
 }
 ```
 
-### 2. 配置 HTTPS
+### 2. Configure HTTPS
 
-使用 Let's Encrypt 获取免费证书：
+Use Let's Encrypt to obtain free certificate:
 
 ```bash
 sudo certbot --nginx -d your-domain.com
 ```
 
-### 3. 日志管理
+### 3. Log Management
 
-配置日志轮转和持久化：
+Configure log rotation and persistence:
 
 ```yaml
 version: '3.8'
@@ -152,9 +156,9 @@ services:
       - LOG_LEVEL=warn
 ```
 
-### 4. 健康检查
+### 4. Health Check
 
-配置 Docker 健康检查：
+Configure Docker health check:
 
 ```yaml
 healthcheck:
@@ -164,19 +168,19 @@ healthcheck:
   retries: 3
 ```
 
-## 访问 Web UI
+## Access Web UI
 
-部署完成后，访问 Web UI：
+After deployment is complete, access the Web UI:
 
 ```
 http://localhost:3456/ui/
 ```
 
-通过 Web UI 可以：
-- 查看和管理配置
-- 监控日志
-- 查看服务状态
+Through the Web UI you can:
+- View and manage configuration
+- Monitor logs
+- Check service status
 
-## 二次开发
+## Secondary Development
 
-如果需要基于 CCR Server 进行二次开发，请查看 [API 参考](/docs/category/api)。
+If you need to develop based on CCR Server, please see [API Reference](/docs/category/api).

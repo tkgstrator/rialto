@@ -1,10 +1,14 @@
-# 消息 API
+---
+title: Messages API
+---
+
+# Messages API
 
 ## POST /v1/messages
 
-发送消息到 LLM，兼容 Anthropic Claude API 格式。
+Send messages to LLM, compatible with Anthropic Claude API format.
 
-### 请求格式
+### Request Format
 
 ```bash
 curl -X POST http://localhost:3456/v1/messages \
@@ -22,19 +26,19 @@ curl -X POST http://localhost:3456/v1/messages \
   }'
 ```
 
-### 请求参数
+### Request Parameters
 
-| 参数 | 类型 | 必需 | 说明 |
-|------|------|------|------|
-| `model` | string | 是 | 模型名称（会被路由到实际提供商） |
-| `messages` | array | 是 | 消息数组 |
-| `max_tokens` | integer | 是 | 最大生成 Token 数 |
-| `system` | string | 否 | 系统提示词 |
-| `tools` | array | 否 | 可用工具列表 |
-| `stream` | boolean | 否 | 是否使用流式响应（默认 false） |
-| `temperature` | number | 否 | 温度参数（0-1） |
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `model` | string | Yes | Model name (will be routed to actual provider) |
+| `messages` | array | Yes | Array of messages |
+| `max_tokens` | integer | Yes | Maximum tokens to generate |
+| `system` | string | No | System prompt |
+| `tools` | array | No | List of available tools |
+| `stream` | boolean | No | Whether to use streaming response (default false) |
+| `temperature` | number | No | Temperature parameter (0-1) |
 
-### 消息对象格式
+### Message Object Format
 
 ```json
 {
@@ -43,7 +47,7 @@ curl -X POST http://localhost:3456/v1/messages \
 }
 ```
 
-### 响应格式（非流式）
+### Response Format (Non-streaming)
 
 ```json
 {
@@ -65,9 +69,9 @@ curl -X POST http://localhost:3456/v1/messages \
 }
 ```
 
-### 流式响应
+### Streaming Response
 
-设置 `stream: true` 启用流式响应：
+Set `stream: true` to enable streaming response:
 
 ```json
 {
@@ -78,18 +82,18 @@ curl -X POST http://localhost:3456/v1/messages \
 }
 ```
 
-流式响应事件类型：
+Streaming response event types:
 
-- `message_start` - 消息开始
-- `content_block_start` - 内容块开始
-- `content_block_delta` - 内容增量
-- `content_block_stop` - 内容块结束
-- `message_delta` - 消息元数据（usage）
-- `message_stop` - 消息结束
+- `message_start` - Message start
+- `content_block_start` - Content block start
+- `content_block_delta` - Content increment
+- `content_block_stop` - Content block end
+- `message_delta` - Message metadata (usage)
+- `message_stop` - Message end
 
-### 工具使用
+### Tool Use
 
-支持函数调用（Tool Use）：
+Supports function calling (Tool Use):
 
 ```json
 {
@@ -120,9 +124,9 @@ curl -X POST http://localhost:3456/v1/messages \
 }
 ```
 
-### 多模态支持
+### Multimodal Support
 
-支持图片输入：
+Supports image input:
 
 ```json
 {
@@ -146,9 +150,9 @@ curl -X POST http://localhost:3456/v1/messages \
 
 ## POST /v1/messages/count_tokens
 
-计算消息的 Token 数量。
+Count tokens in messages.
 
-### 请求格式
+### Request Format
 
 ```bash
 curl -X POST http://localhost:3456/v1/messages/count_tokens \
@@ -167,16 +171,16 @@ curl -X POST http://localhost:3456/v1/messages/count_tokens \
   }'
 ```
 
-### 请求参数
+### Request Parameters
 
-| 参数 | 类型 | 必需 | 说明 |
-|------|------|------|------|
-| `model` | string | 是 | 模型名称 |
-| `messages` | array | 是 | 消息数组 |
-| `tools` | array | 否 | 工具列表 |
-| `system` | string | 否 | 系统提示词 |
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `model` | string | Yes | Model name |
+| `messages` | array | Yes | Array of messages |
+| `tools` | array | No | List of tools |
+| `system` | string | No | System prompt |
 
-### 响应格式
+### Response Format
 
 ```json
 {
@@ -184,7 +188,7 @@ curl -X POST http://localhost:3456/v1/messages/count_tokens \
 }
 ```
 
-## 错误响应
+## Error Responses
 
 ### 400 Bad Request
 

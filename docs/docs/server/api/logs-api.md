@@ -1,17 +1,21 @@
-# 日志 API
+---
+title: Logs API
+---
+
+# Logs API
 
 ## GET /api/logs/files
 
-获取所有可用的日志文件列表。
+Get list of all available log files.
 
-### 请求示例
+### Request Example
 
 ```bash
 curl http://localhost:3456/api/logs/files \
   -H "x-api-key: your-api-key"
 ```
 
-### 响应示例
+### Response Example
 
 ```json
 [
@@ -30,42 +34,42 @@ curl http://localhost:3456/api/logs/files \
 ]
 ```
 
-### 字段说明
+### Field Description
 
-| 字段 | 类型 | 说明 |
-|------|------|------|
-| `name` | string | 文件名 |
-| `path` | string | 完整文件路径 |
-| `size` | integer | 文件大小（字节） |
-| `lastModified` | string | 最后修改时间（ISO 8601） |
+| Field | Type | Description |
+|-------|------|-------------|
+| `name` | string | File name |
+| `path` | string | Complete file path |
+| `size` | integer | File size (bytes) |
+| `lastModified` | string | Last modification time (ISO 8601) |
 
-文件按修改时间倒序排列。
+Files are sorted by modification time in descending order.
 
 ## GET /api/logs
 
-获取指定日志文件的内容。
+Get content of specified log file.
 
-### 查询参数
+### Query Parameters
 
-| 参数 | 类型 | 必需 | 说明 |
-|------|------|------|------|
-| `file` | string | 否 | 日志文件路径（默认使用 app.log） |
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `file` | string | No | Log file path (default uses app.log) |
 
-### 请求示例（获取默认日志）
+### Request Example (Get Default Log)
 
 ```bash
 curl "http://localhost:3456/api/logs" \
   -H "x-api-key: your-api-key"
 ```
 
-### 请求示例（获取指定文件）
+### Request Example (Get Specific File)
 
 ```bash
 curl "http://localhost:3456/api/logs?file=/home/user/.claude-code-router/logs/ccr-20241226143022.log" \
   -H "x-api-key: your-api-key"
 ```
 
-### 响应示例
+### Response Example
 
 ```json
 [
@@ -75,11 +79,11 @@ curl "http://localhost:3456/api/logs?file=/home/user/.claude-code-router/logs/cc
 ]
 ```
 
-返回的是日志行数组，每行是一个 JSON 字符串。
+Returns an array of log lines, each line is a JSON string.
 
-### 日志格式
+### Log Format
 
-日志使用 Pino 格式：
+Logs use Pino format:
 
 ```json
 {
@@ -97,42 +101,42 @@ curl "http://localhost:3456/api/logs?file=/home/user/.claude-code-router/logs/cc
 }
 ```
 
-### 日志级别
+### Log Levels
 
-| 级别 | 值 | 说明 |
-|------|------|------|
-| `trace` | 10 | 最详细的日志 |
-| `debug` | 20 | 调试信息 |
-| `info` | 30 | 一般信息 |
-| `warn` | 40 | 警告信息 |
-| `error` | 50 | 错误信息 |
-| `fatal` | 60 | 致命错误 |
+| Level | Value | Description |
+|-------|-------|-------------|
+| `trace` | 10 | Most verbose logs |
+| `debug` | 20 | Debug information |
+| `info` | 30 | General information |
+| `warn` | 40 | Warning information |
+| `error` | 50 | Error information |
+| `fatal` | 60 | Fatal error |
 
 ## DELETE /api/logs
 
-清除指定日志文件的内容。
+Clear content of specified log file.
 
-### 查询参数
+### Query Parameters
 
-| 参数 | 类型 | 必需 | 说明 |
-|------|------|------|------|
-| `file` | string | 否 | 日志文件路径（默认使用 app.log） |
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `file` | string | No | Log file path (default uses app.log) |
 
-### 请求示例（清除默认日志）
+### Request Example (Clear Default Log)
 
 ```bash
 curl -X DELETE "http://localhost:3456/api/logs" \
   -H "x-api-key: your-api-key"
 ```
 
-### 请求示例（清除指定文件）
+### Request Example (Clear Specific File)
 
 ```bash
 curl -X DELETE "http://localhost:3456/api/logs?file=/home/user/.claude-code-router/logs/ccr-20241226143022.log" \
   -H "x-api-key: your-api-key"
 ```
 
-### 响应示例
+### Response Example
 
 ```json
 {
@@ -141,50 +145,50 @@ curl -X DELETE "http://localhost:3456/api/logs?file=/home/user/.claude-code-rout
 }
 ```
 
-## 日志位置
+## Log Locations
 
-### 服务器日志
+### Server Logs
 
-位置：`~/.claude-code-router/logs/`
+Location: `~/.claude-code-router/logs/`
 
-文件命名：`ccr-{YYYYMMDD}{HH}{MM}{SS}.log`
+File naming: `ccr-{YYYYMMDD}{HH}{MM}{SS}.log`
 
-内容：HTTP 请求、API 调用、服务器事件
+Content: HTTP requests, API calls, server events
 
-### 应用日志
+### Application Logs
 
-位置：`~/.claude-code-router/claude-code-router.log`
+Location: `~/.claude-code-router/claude-code-router.log`
 
-内容：路由决策、业务逻辑事件
+Content: Routing decisions, business logic events
 
-## 日志轮转
+## Log Rotation
 
-服务器日志使用 rotating-file-stream 自动轮转：
+Server logs use rotating-file-stream for automatic rotation:
 
-- **maxFiles**: 3 - 保留最近 3 个日志文件
-- **interval**: 1d - 每天轮转
-- **maxSize**: 50M - 单个文件最大 50MB
+- **maxFiles**: 3 - Keep last 3 log files
+- **interval**: 1d - Rotate daily
+- **maxSize**: 50M - Maximum 50MB per file
 
-## 日志分析
+## Log Analysis
 
-### 使用 jq 分析日志
+### Analyze Logs with jq
 
 ```bash
-# 查看所有错误日志
+# View all error logs
 curl "http://localhost:3456/api/logs" \
   -H "x-api-key: your-api-key" | \
   jq -r '.[] | fromjson | select(.level >= 40)'
 
-# 统计请求次数
+# Count requests
 curl "http://localhost:3456/api/logs" \
   -H "x-api-key: your-api-key" | \
   jq -r '.[] | fromjson | .req.method' | \
   sort | uniq -c
 ```
 
-### 实时监控日志
+### Real-time Log Monitoring
 
 ```bash
-# 通过 API 实时获取最新日志
+# Get latest logs in real-time via API
 watch -n 5 'curl -s "http://localhost:3456/api/logs" -H "x-api-key: your-api-key" | jq -r ".[-10:]"'
 ```

@@ -1,18 +1,22 @@
-# 项目级配置
+---
+title: Project-Level Configuration
+---
 
-除了全局配置，`ccr` 还支持为特定项目设置不同的路由规则。
+# Project-Level Configuration
 
-## 项目配置文件
+In addition to global configuration, `ccr` also supports setting different routing rules for specific projects.
 
-项目配置文件位于：
+## Project Configuration File
+
+Project configuration file is located at:
 
 ```
 ~/.claude/projects/<project-id>/claude-code-router.json
 ```
 
-其中 `<project-id>` 是 Claude Code 项目的唯一标识符。
+Where `<project-id>` is the unique identifier of the Claude Code project.
 
-## 项目配置结构
+## Project Configuration Structure
 
 ```json5
 {
@@ -23,28 +27,28 @@
 }
 ```
 
-## 查找项目 ID
+## Finding Project ID
 
-### 方法一：使用 CLI
+### Method 1: Using CLI
 
 ```bash
-# 在项目目录中运行
+# Run in project directory
 ccr status
 ```
 
-输出会显示当前项目 ID：
+Output will show current project ID:
 
 ```
 Project: my-project (abc123def456)
 ```
 
-### 方法二：查看 Claude Code 配置
+### Method 2: Check Claude Code Configuration
 
 ```bash
 cat ~/.claude.json
 ```
 
-找到你的项目 ID：
+Find your project ID:
 
 ```json
 {
@@ -57,15 +61,15 @@ cat ~/.claude.json
 }
 ```
 
-## 创建项目配置
+## Creating Project Configuration
 
-### 手动创建
+### Manual Creation
 
 ```bash
-# 创建项目配置目录
+# Create project configuration directory
 mkdir -p ~/.claude/projects/abc123def456
 
-# 创建配置文件
+# Create configuration file
 cat > ~/.claude/projects/abc123def456/claude-code-router.json << 'EOF'
 {
   "Router": {
@@ -76,29 +80,29 @@ cat > ~/.claude/projects/abc123def456/claude-code-router.json << 'EOF'
 EOF
 ```
 
-### 使用 ccr model 命令
+### Using ccr model Command
 
 ```bash
-# 在项目目录中运行
+# Run in project directory
 cd /path/to/your/project
 ccr model --project
 ```
 
-## 配置优先级
+## Configuration Priority
 
-路由配置的优先级（从高到低）：
+Routing configuration priority (from high to low):
 
-1. **自定义路由函数** (`CUSTOM_ROUTER_PATH`)
-2. **项目级配置** (`~/.claude/projects/<id>/claude-code-router.json`)
-3. **全局配置** (`~/.claude-code-router/config.json`)
-4. **内置路由规则**
+1. **Custom routing function** (`CUSTOM_ROUTER_PATH`)
+2. **Project-level configuration** (`~/.claude/projects/<id>/claude-code-router.json`)
+3. **Global configuration** (`~/.claude-code-router/config.json`)
+4. **Built-in routing rules**
 
-## 使用场景
+## Use Cases
 
-### 场景一：不同项目使用不同模型
+### Scenario 1: Different Projects Use Different Models
 
 ```json5
-// Web 项目使用 GPT-4
+// Web project uses GPT-4
 ~/.claude/projects/web-project-id/claude-code-router.json:
 {
   "Router": {
@@ -106,7 +110,7 @@ ccr model --project
   }
 }
 
-// AI 项目使用 Claude
+// AI project uses Claude
 ~/.claude/projects/ai-project-id/claude-code-router.json:
 {
   "Router": {
@@ -115,7 +119,7 @@ ccr model --project
 }
 ```
 
-### 场景二：测试项目使用低成本模型
+### Scenario 2: Test Projects Use Low-Cost Models
 
 ```json5
 ~/.claude/projects/test-project-id/claude-code-router.json:
@@ -127,7 +131,7 @@ ccr model --project
 }
 ```
 
-### 场景三：长上下文项目
+### Scenario 3: Long Context Projects
 
 ```json5
 ~/.claude/projects/long-context-project-id/claude-code-router.json:
@@ -139,29 +143,29 @@ ccr model --project
 }
 ```
 
-## 验证项目配置
+## Verify Project Configuration
 
 ```bash
-# 查看当前项目使用的路由
+# View routing used by current project
 ccr status
 
-# 查看日志确认路由决策
+# Check logs to confirm routing decisions
 tail -f ~/.claude-code-router/claude-code-router.log
 ```
 
-## 删除项目配置
+## Delete Project Configuration
 
 ```bash
 rm ~/.claude/projects/<project-id>/claude-code-router.json
 ```
 
-删除后会回退到全局配置。
+After deletion, falls back to global configuration.
 
-## 完整示例
+## Complete Example
 
-假设你有两个项目：
+Assume you have two projects:
 
-### 全局配置（`~/.claude-code-router/config.json`）
+### Global Configuration (`~/.claude-code-router/config.json`)
 
 ```json5
 {
@@ -186,7 +190,7 @@ rm ~/.claude/projects/<project-id>/claude-code-router.json
 }
 ```
 
-### Web 项目配置
+### Web Project Configuration
 
 ```json5
 {
@@ -196,7 +200,7 @@ rm ~/.claude/projects/<project-id>/claude-code-router.json
 }
 ```
 
-### AI 项目配置
+### AI Project Configuration
 
 ```json5
 {
@@ -207,7 +211,7 @@ rm ~/.claude/projects/<project-id>/claude-code-router.json
 }
 ```
 
-这样：
-- Web 项目使用 GPT-4
-- AI 项目使用 Claude
-- 所有项目的后台任务使用 GPT-3.5-turbo（继承全局配置）
+This way:
+- Web project uses GPT-4
+- AI project uses Claude
+- All projects' background tasks use GPT-3.5-turbo (inherit global configuration)

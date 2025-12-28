@@ -1,44 +1,48 @@
-# CLI 基础配置
+---
+title: Basic Configuration
+---
 
-CLI 使用与 Server 相同的配置文件：`~/.claude-code-router/config.json`
+# Basic Configuration
 
-## 配置文件位置
+CLI uses the same configuration file as Server: `~/.claude-code-router/config.json`
+
+## Configuration File Location
 
 ```bash
 ~/.claude-code-router/config.json
 ```
 
-## 快速配置
+## Quick Configuration
 
-使用交互式命令配置：
+Use interactive command to configure:
 
 ```bash
 ccr model
 ```
 
-这将引导你完成：
-1. 选择 LLM 提供商
-2. 配置 API Key
-3. 选择模型
-4. 设置路由规则
+This will guide you through:
+1. Select LLM provider
+2. Configure API Key
+3. Select model
+4. Set routing rules
 
-## 手动配置
+## Manual Configuration
 
-### 编辑配置文件
+### Edit Configuration File
 
 ```bash
-# 打开配置文件
+# Open configuration file
 nano ~/.claude-code-router/config.json
 ```
 
-### 最小配置示例
+### Minimal Configuration Example
 
 ```json5
 {
-  // API 密钥（可选，用于保护服务）
+  // API key (optional, used to protect service)
   "APIKEY": "your-api-key-here",
 
-  // LLM 提供商
+  // LLM providers
   "Providers": [
     {
       "name": "openai",
@@ -48,55 +52,55 @@ nano ~/.claude-code-router/config.json
     }
   ],
 
-  // 默认路由
+  // Default routing
   "Router": {
     "default": "openai,gpt-4"
   }
 }
 ```
 
-## 环境变量
+## Environment Variables
 
-配置支持环境变量插值：
+Configuration supports environment variable interpolation:
 
 ```json5
 {
   "Providers": [
     {
-      "apiKey": "$OPENAI_API_KEY"  // 从环境变量读取
+      "apiKey": "$OPENAI_API_KEY"  // Read from environment variable
     }
   ]
 }
 ```
 
-在 `.bashrc` 或 `.zshrc` 中设置：
+Set in `.bashrc` or `.zshrc`:
 
 ```bash
 export OPENAI_API_KEY="sk-..."
 export ANTHROPIC_API_KEY="sk-ant-..."
 ```
 
-## 常用配置项
+## Common Configuration Options
 
-### HOST 和 PORT
-
-```json5
-{
-  "HOST": "127.0.0.1",  // 监听地址
-  "PORT": 3456          // 监听端口
-}
-```
-
-### 日志配置
+### HOST and PORT
 
 ```json5
 {
-  "LOG": true,          // 启用日志
-  "LOG_LEVEL": "info"   // 日志级别
+  "HOST": "127.0.0.1",  // Listen address
+  "PORT": 3456          // Listen port
 }
 ```
 
-### 路由配置
+### Logging Configuration
+
+```json5
+{
+  "LOG": true,          // Enable logging
+  "LOG_LEVEL": "info"   // Log level
+}
+```
+
+### Routing Configuration
 
 ```json5
 {
@@ -109,41 +113,41 @@ export ANTHROPIC_API_KEY="sk-ant-..."
 }
 ```
 
-## 配置验证
+## Configuration Validation
 
-配置文件会自动验证。常见错误：
+Configuration file is automatically validated. Common errors:
 
-- **缺少 Providers**：必须至少配置一个提供商
-- **API Key 缺失**：如果配置了 Providers，必须提供 API Key
-- **模型不存在**：确保模型在提供商的 models 列表中
+- **Missing Providers**: Must configure at least one provider
+- **Missing API Key**: If Providers are configured, must provide API Key
+- **Model doesn't exist**: Ensure model is in provider's models list
 
-## 配置备份
+## Configuration Backup
 
-每次更新配置时会自动备份：
+Configuration is automatically backed up on each update:
 
 ```
 ~/.claude-code-router/config.backup.{timestamp}.json
 ```
 
-## 重新加载配置
+## Reload Configuration
 
-修改配置后需要重启服务：
+Restart service after modifying configuration:
 
 ```bash
 ccr restart
 ```
 
-## 查看当前配置
+## View Current Configuration
 
 ```bash
-# 通过 API 查看
+# View via API
 curl http://localhost:3456/api/config
 
-# 或查看配置文件
+# Or view configuration file
 cat ~/.claude-code-router/config.json
 ```
 
-## 示例配置
+## Example Configurations
 
 ### OpenAI
 
@@ -181,7 +185,7 @@ cat ~/.claude-code-router/config.json
 }
 ```
 
-### 多提供商
+### Multiple Providers
 
 ```json5
 {
