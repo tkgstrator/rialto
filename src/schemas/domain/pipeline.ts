@@ -42,6 +42,11 @@ export const RuntimeProviderSchema = z.object({
   api_base_url: z.string().nonempty(),
   api_key: z.string().nonempty(),
   models: z.array(z.string().nonempty()).default([]),
+  // The operator's own Cloud project, for a Google Code Assist account Google
+  // did not provision one for (Standard / Enterprise). Carried so the
+  // transformer can fall back to it; a managed account stores its project on
+  // the SubAccount instead.
+  project_id: z.string().nonempty().optional(),
   transformer: ProviderTransformerConfigSchema.optional(),
   // Per-model manual override or local Auto policy. Auto is consumed
   // before send and must never reach the upstream as a wire value.
@@ -63,7 +68,7 @@ export type RuntimeProvider = z.input<typeof RuntimeProviderSchema>
 
 // ─── Provider config (registry input form) ─────────────────────────────
 
-export const ApiStyleSchema = z.enum(['openai_chat', 'openai_responses', 'anthropic', 'gemini'])
+export const ApiStyleSchema = z.enum(['openai_chat', 'openai_responses', 'anthropic', 'gemini', 'gemini_code_assist'])
 
 /**
  * What the registry needs to build a provider.

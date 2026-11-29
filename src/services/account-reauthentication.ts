@@ -1,6 +1,7 @@
 import { getPrismaClient } from '../db/client'
 import { AuthMode, type PrismaClient } from '../generated/prisma/client'
 import type { DiscoveredAccount } from '../schemas/domain/subscription'
+import { type SubscriptionKind, subscriptionKindOfBaseUrl } from '../shared/subscription-kind'
 import { codexChatgptUserId } from './codex-auth/claims'
 
 export class AccountReauthenticationError extends Error {
@@ -8,15 +9,13 @@ export class AccountReauthenticationError extends Error {
 }
 
 export async function reauthenticationTarget(
-  kind: 'claude' | 'codex',
+  kind: SubscriptionKind,
   id: string,
   prisma: PrismaClient = getPrismaClient()
 ) {
   const target = await prisma.subAccount.findUnique({ where: { id }, include: { provider: true } })
   if (target === null) throw new AccountReauthenticationError('The account to reauthenticate no longer exists.')
-  const url = target.provider.apiBaseUrl
-  const matches =
-    kind === 'claude' ? url.includes('anthropic.com') : url.includes('chatgpt.com') || url.includes('openai.com/v1')
+  const matches = subscriptionKindOfBaseUrl(target.provider.apiBaseUrl) === kind
   if (target.provider.authMode !== AuthMode.subscription || !matches) {
     throw new AccountReauthenticationError(
       'The account to reauthenticate no longer exists or belongs to a different provider.'
@@ -37,7 +36,7 @@ const sameCodexUser = (target: ReauthenticationIdentity, account: DiscoveredAcco
 }
 
 export function assertReauthenticationIdentity(
-  kind: 'claude' | 'codex',
+  kind: SubscriptionKind,
   target: ReauthenticationIdentity,
   account: DiscoveredAccount
 ): void {
@@ -46,12 +45,14 @@ export function assertReauthenticationIdentity(
       'You signed in to a different ChatGPT workspace. Select the workspace linked to this account and try again. Nothing was saved.'
     )
   }
+  // Claude and Gemini key an account on the user id alone; Codex adds its
+  // workspace id on top (see the check above).
   const matches =
-    kind === 'claude'
-      ? target.userId !== null && target.userId === account.userId
-      : target.accountId !== null
+    kind === 'codex'
+      ? target.accountId !== null
         ? sameCodexUser(target, account)
         : target.userId !== null && account.userId !== null && sameCodexUser(target, account)
+      : target.userId !== null && target.userId === account.userId
   if (!matches)
     throw new AccountReauthenticationError(
       'You signed in to a different account. Sign in to the selected account to reauthenticate it. Nothing was saved.'

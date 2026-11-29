@@ -107,6 +107,8 @@ const fetchClaudeCodeCatalog = async (): Promise<LiveFetchResult> => {
 async function fetchLiveCatalog(p: ProviderRow): Promise<LiveFetchResult> {
   if (p.name === 'claude-code' && p.authMode === AuthMode.subscription) return fetchClaudeCodeCatalog()
   if (p.authMode === AuthMode.subscription) {
+    // Code Assist has no model listing endpoint, so gemini falls through to
+    // the scraped catalog like any other subscription provider.
     if (p.name !== 'codex') return { ids: [], error: undefined }
     const auth = await getUsableSubAccountAuth(p.name)
     if (auth === null || auth.accessToken === null) return { ids: [], error: 'no Codex account connected' }

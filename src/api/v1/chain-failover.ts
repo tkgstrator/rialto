@@ -31,6 +31,7 @@ import { providerExhaustionOf } from '../../services/routing-scheduler/provider-
 import { getActiveAccountForSession, releaseAccountForSession } from '../../services/session-account-router'
 import { type AccountUsageMap, getPerAccountUsage, windowBinds } from '../../services/subaccount-usage-store'
 import { getSubAccountTokensForKind } from '../../services/subscription-account-sync-service'
+import type { SubscriptionKind } from '../../shared/subscription-kind'
 import { errorShapeForPath } from './error-shape'
 import { type ResolvedInvocation, resolveInvocationForModel } from './invocation'
 import type { RoutePlan } from './route-plan'
@@ -238,7 +239,7 @@ const NEAR_LIMIT_PCT = 90
  */
 export function earliestResetUntil(
   usage: AccountUsageMap,
-  kind: 'claude' | 'codex',
+  kind: SubscriptionKind,
   requestedModel: string | undefined,
   now: number
 ): number | undefined {

@@ -32,6 +32,8 @@ import { storePendingFlow } from '../../src/services/oauth-flow-service'
 const CODEX_TOKEN_URL = 'https://auth.openai.com/oauth/token'
 const CLAUDE_TOKEN_URL = 'https://platform.claude.com/v1/oauth/token'
 const CODEX_REDIRECT_URI = `http://localhost:${CODEX_CALLBACK_PORT}/auth/callback`
+const GEMINI_REDIRECT_URI = 'http://localhost:16175/oauth2callback'
+const GOOGLE_TOKEN_URL = 'https://oauth2.googleapis.com/token'
 
 // A well-formed JWT whose payload carries no account/user claim, so the
 // identity step declines to build an account and the persist layer is
@@ -53,7 +55,10 @@ const captured: Captured[] = []
 const stubToken = (status: number, payload: unknown): void => {
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
-    const body = typeof init?.body === 'string' ? init.body : ''
+    const raw = init?.body
+    // Google's token endpoint speaks form-urlencoded, so the body is a
+    // URLSearchParams rather than a string.
+    const body = typeof raw === 'string' ? raw : raw instanceof URLSearchParams ? raw.toString() : ''
     captured.push({ url, body })
     return new Response(JSON.stringify(payload), {
       status,
@@ -71,14 +76,21 @@ const post = (body: unknown): Promise<Response> =>
     })
   )
 
-const seedFlow = (state: string, provider: 'claude' | 'codex'): void => {
+const seedFlow = (state: string, provider: 'claude' | 'codex' | 'gemini'): void => {
   storePendingFlow(state, {
     codeVerifier: 'verifier-for-test',
-    redirectUri: provider === 'codex' ? CODEX_REDIRECT_URI : 'https://platform.claude.com/oauth/code/callback',
+    redirectUri: redirectUriFor(provider),
     provider,
     createdAt: Date.now()
   })
 }
+
+const redirectUriFor = (provider: 'claude' | 'codex' | 'gemini'): string =>
+  provider === 'codex'
+    ? CODEX_REDIRECT_URI
+    : provider === 'gemini'
+      ? GEMINI_REDIRECT_URI
+      : 'https://platform.claude.com/oauth/code/callback'
 
 describe('POST /api/oauth/manual-callback', () => {
   beforeEach(() => {
@@ -144,19 +156,38 @@ describe('POST /api/oauth/manual-callback', () => {
     expect(captured[0].url).toBe(CLAUDE_TOKEN_URL)
   })
 
-  test('a state minted for neither vendor is refused', async () => {
+  test('a state minted for a provider this build has no exchange for is refused', async () => {
     storePendingFlow('state-alien', {
       codeVerifier: 'v',
       redirectUri: 'http://localhost:1/cb',
-      provider: 'gemini',
+      provider: 'mistral',
       createdAt: Date.now()
     })
 
     const res = await post({ url: 'http://localhost:1/cb?code=x&state=state-alien' })
 
     expect(res.status).toBe(400)
-    expect(((await res.json()) as { error: string }).error).toContain('gemini')
+    expect(((await res.json()) as { error: string }).error).toContain('mistral')
     expect(captured).toHaveLength(0)
+  })
+
+  test('gemini: a pasted loopback URL runs the google exchange with the same redirect_uri', async () => {
+    seedFlow('state-gemini-ok', 'gemini')
+    stubToken(200, { access_token: 'at_google', refresh_token: 'rt_google', expires_in: 3599 })
+
+    await post({ url: `${GEMINI_REDIRECT_URI}?code=4/code&state=state-gemini-ok` })
+
+    // The exchange is first; the connect that follows it reaches for
+    // loadCodeAssist and userinfo, so this is the token call, not the last.
+    expect(captured[0].url).toBe(GOOGLE_TOKEN_URL)
+    const sent = new URLSearchParams(captured[0].body)
+    expect(sent.get('grant_type')).toBe('authorization_code')
+    expect(sent.get('code')).toBe('4/code')
+    expect(sent.get('code_verifier')).toBe('verifier-for-test')
+    expect(sent.get('redirect_uri')).toBe(GEMINI_REDIRECT_URI)
+    // The installed-app client authenticates itself; Google refuses the
+    // exchange without it.
+    expect(sent.get('client_secret')?.length ?? 0).toBeGreaterThan(0)
   })
 
   test('codex: an exchange whose tokens carry no account id is refused, not reported as connected', async () => {
