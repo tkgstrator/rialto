@@ -63,6 +63,10 @@ enum ApiStyle {
   openai_responses
   anthropic
   gemini
+  // Google AI Pro / Ultra and Code Assist Standard / Enterprise: a Gemini
+  // body sent to cloudcode-pa.googleapis.com/v1internal with the account's
+  // Cloud project wrapped around it.
+  gemini_code_assist
 }
 
 model Provider {
@@ -133,6 +137,12 @@ model SubAccount {
   // conclude an hour-long access token was good for months.
   subscriptionEndsAt DateTime?
   scopes             Json?
+  // The Cloud project the account is onboarded to on the Code Assist
+  // backend. Google provisions one for managed plans (AI Pro / Ultra) at
+  // connect time; a Standard / Enterprise seat supplies the operator's own.
+  // Null for Claude / Codex accounts, and for a Google account that has not
+  // been onboarded yet.
+  codeAssistProjectId String?
   // Encrypted token payloads. Plain tokens are never persisted.
   accessTokenEnc     String?
   refreshTokenEnc    String?

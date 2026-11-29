@@ -3,9 +3,10 @@ import { windowProjectedPct } from '@/shared/quota-pace'
 import { getPrismaClient } from '../db/client'
 import dayjs from '../lib/dayjs'
 import { logger } from '../logger'
-import type { ClaudeUsage, CodexUsage } from '../schemas/api/usage'
+import type { ClaudeUsage, CodexUsage, GeminiUsage } from '../schemas/api/usage'
+import type { SubscriptionKind } from '../shared/subscription-kind'
 import { refreshQuotaSnapshots } from './routing-scheduler/collector'
-import { recordPerAccountUsage, scopedMetricKey } from './subaccount-usage-store'
+import { geminiMetricKey, recordPerAccountUsage, scopedMetricKey } from './subaccount-usage-store'
 import { fetchUsageSnapshotWithAccountIds } from './usage-service'
 
 // The chart offers 30 days; keep the edge beyond its longest range.
@@ -25,7 +26,7 @@ interface SnapshotRow {
   capturedAt: Date
 }
 
-type AccountMeta = { kind: 'claude' | 'codex'; plan: string | null; rateLimitTier: string | null }
+type AccountMeta = { kind: SubscriptionKind; plan: string | null; rateLimitTier: string | null }
 
 const toDate = (iso: string | null): Date | null => {
   if (!iso) return null
@@ -35,7 +36,7 @@ const toDate = (iso: string | null): Date | null => {
 
 const accountRows = (
   subAccountId: string,
-  provider: 'claude' | 'codex',
+  provider: SubscriptionKind,
   capturedAt: string,
   windows: readonly { metric: string; percent: number; resetAt: string | null; durationMs: number | null }[],
   meta: AccountMeta | undefined,
@@ -110,11 +111,34 @@ export const codexHistoryRows = (u: CodexUsage, meta: AccountMeta | undefined, n
   return accountRows(u.subAccountId, 'codex', u.capturedAt, windows, meta, now)
 }
 
+// Gemini's windows are daily and per model; the length comes with the
+// reading rather than from a constant.
+const GEMINI_DAY_MS = 24 * 60 * 60 * 1000
+
+export const geminiHistoryRows = (u: GeminiUsage, meta: AccountMeta | undefined, now: number): SnapshotRow[] =>
+  accountRows(
+    u.subAccountId,
+    'gemini',
+    u.capturedAt,
+    u.windows.map((w) => ({
+      metric: geminiMetricKey(w.modelId),
+      percent: w.utilization,
+      resetAt: w.resetsAt,
+      durationMs: GEMINI_DAY_MS
+    })),
+    meta,
+    now
+  )
+
 export async function recordUsageSnapshots(): Promise<void> {
   const paired = await fetchUsageSnapshotWithAccountIds()
-  const usage = { claude: paired.claude.map((p) => p.usage), codex: paired.codex.map((p) => p.usage) }
+  const usage = {
+    claude: paired.claude.map((p) => p.usage),
+    codex: paired.codex.map((p) => p.usage),
+    gemini: paired.gemini.map((p) => p.usage)
+  }
   const now = dayjs().valueOf()
-  const ids = [...usage.claude, ...usage.codex].map((u) => u.subAccountId)
+  const ids = [...usage.claude, ...usage.codex, ...usage.gemini].map((u) => u.subAccountId)
   const accounts = await getPrismaClient().subAccount.findMany({
     where: { id: { in: ids } },
     select: { id: true, plan: true, rateLimitTier: true }
@@ -139,11 +163,17 @@ export async function recordUsageSnapshots(): Promise<void> {
         { kind: 'codex', plan: u.planType === null ? account.plan : u.planType, rateLimitTier: account.rateLimitTier },
         now
       )
+    }),
+    ...usage.gemini.flatMap((u) => {
+      const account = meta.get(u.subAccountId)
+      const accountMeta: AccountMeta | undefined =
+        account === undefined ? undefined : { kind: 'gemini', plan: account.plan, rateLimitTier: account.rateLimitTier }
+      return geminiHistoryRows(u, accountMeta, now)
     })
   ]
   if (rows.length > 0) await getPrismaClient().usageSnapshot.createMany({ data: rows })
-  await recordPerAccountUsage(paired.claude, paired.codex)
-  const outcome = await refreshQuotaSnapshots({ claude: paired.claude, codex: paired.codex })
+  await recordPerAccountUsage(paired.claude, paired.codex, getPrismaClient(), paired.gemini)
+  const outcome = await refreshQuotaSnapshots({ claude: paired.claude, codex: paired.codex, gemini: paired.gemini })
   if (outcome.failed > 0) logger.warn(outcome, '[routing-scheduler] SubAccountQuota refresh had per-account failures')
 }
 
