@@ -31,6 +31,10 @@ export const DiscoveredAccountSchema = z.object({
   // which exposes no equivalent.
   subscriptionEndsAt: z.date().nullable(),
   scopes: z.array(z.string().nonempty()),
+  // The Cloud project a Google account is onboarded to on the Code Assist
+  // backend. Null for every other vendor, and for a Google account Google
+  // did not provision one for.
+  codeAssistProjectId: z.string().nonempty().nullable(),
   accessToken: z.string().nonempty().nullable(),
   refreshToken: z.string().nonempty().nullable(),
   idToken: z.string().nonempty().nullable()

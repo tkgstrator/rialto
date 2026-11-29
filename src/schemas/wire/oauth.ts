@@ -225,3 +225,80 @@ export const PackageJsonSchema = z.object({
   version: z.string().nonempty()
 })
 export type PackageJson = z.infer<typeof PackageJsonSchema>
+
+// ─── Google OAuth (Gemini Code Assist) ─────────────────────────────────
+//
+// Google's token endpoint is RFC 6749 form-urlencoded like Codex's, but
+// the installed-app client is a confidential one: `client_secret` must
+// ride in every token request, and a refresh grant omits `id_token` unless
+// the grant asked for `openid`. Refresh tokens are not rotated, so an
+// omitted `refresh_token` means "keep the stored one".
+export const GoogleTokenResponseSchema = z.object({
+  access_token: z.string().nonempty(),
+  refresh_token: z.string().nonempty().optional(),
+  id_token: z.string().nonempty().optional(),
+  expires_in: z.number().int().nonnegative().optional()
+})
+export type GoogleTokenResponse = z.infer<typeof GoogleTokenResponseSchema>
+
+// `https://openidconnect.googleapis.com/v1/userinfo`. `sub` is the stable
+// account key; the rest only labels the row.
+export const GoogleUserInfoSchema = z.object({
+  sub: z.string().nonempty(),
+  email: z.string().nonempty().optional(),
+  name: z.string().nonempty().optional()
+})
+export type GoogleUserInfo = z.infer<typeof GoogleUserInfoSchema>
+
+// ~/.gemini/oauth_creds.json — written by the gemini CLI (google-auth-library
+// Credentials, verbatim). `expiry_date` is epoch **milliseconds**; reading
+// it as seconds makes every token look expired.
+export const GeminiCredentialsFileSchema = z
+  .object({
+    access_token: z.string().nonempty(),
+    refresh_token: z.string().default(''),
+    id_token: z.string().nonempty().nullable().optional(),
+    scope: z.string().nullable().optional(),
+    expiry_date: z.number().nullable().optional(),
+    // Rialto's own addition: the CLI has no such field, but a Standard /
+    // Enterprise seat cannot address the backend without one.
+    project_id: z.string().nullable().optional()
+  })
+  .transform((v) => ({
+    accessToken: v.access_token,
+    refreshToken: v.refresh_token,
+    idToken: typeof v.id_token === 'string' ? v.id_token : null,
+    scopes: typeof v.scope === 'string' ? v.scope.split(/\s+/).filter(Boolean) : [],
+    expiresAt: typeof v.expiry_date === 'number' ? v.expiry_date : null,
+    projectId: typeof v.project_id === 'string' && v.project_id.length > 0 ? v.project_id : null
+  }))
+export type GeminiCredentialsFile = z.infer<typeof GeminiCredentialsFileSchema>
+
+// ─── Code Assist wire shapes ───────────────────────────────────────────
+//
+// `cloudcode-pa.googleapis.com/v1internal:*` — undocumented, so loose and
+// read defensively like the usage endpoints.
+
+// `:loadCodeAssist`. The project the account is onboarded to (a managed
+// one for individual plans, the operator's own for Standard / Enterprise).
+export const LoadCodeAssistResponseSchema = z.object({
+  cloudaicompanionProject: z.unknown().optional(),
+  currentTier: z.unknown().optional()
+})
+export type LoadCodeAssistResponse = z.infer<typeof LoadCodeAssistResponseSchema>
+
+// `:retrieveUserQuota` buckets. `remainingFraction` is 1..0 of the window
+// left; `modelId` names the model it binds.
+export const QuotaBucketSchema = z.object({
+  modelId: z.string().nonempty().optional(),
+  tokenType: z.string().nonempty().optional(),
+  remainingFraction: z.number().optional(),
+  remainingAmount: z.string().nonempty().optional(),
+  resetTime: z.string().nonempty().optional()
+})
+export type QuotaBucket = z.infer<typeof QuotaBucketSchema>
+
+export const RetrieveUserQuotaResponseSchema = z.object({
+  buckets: z.array(QuotaBucketSchema).default([])
+})
+export type RetrieveUserQuotaResponse = z.infer<typeof RetrieveUserQuotaResponseSchema>

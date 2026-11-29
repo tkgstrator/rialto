@@ -25,7 +25,9 @@
  * Pure arithmetic on three strings — no imports, so the browser can carry
  * it. `plan-label.ts` names the same seats, from the same strings.
  */
-export type SeatKind = 'claude' | 'codex' | null
+import type { SubscriptionKind } from './subscription-kind'
+
+export type SeatKind = SubscriptionKind | null
 
 const lower = (value: string | null): string => (value === null ? '' : value.toLowerCase())
 
