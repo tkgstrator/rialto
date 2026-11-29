@@ -25,10 +25,15 @@
  */
 
 export { decryptString } from './subscription-account-sync/crypto'
-export { buildCodexDiscoveredAccount, claudeAccountFromProfile } from './subscription-account-sync/discovery'
+export {
+  buildCodexDiscoveredAccount,
+  buildGeminiDiscoveredAccount,
+  claudeAccountFromProfile
+} from './subscription-account-sync/discovery'
 export { recordDiscoveredAccount } from './subscription-account-sync/persist'
 export { type ProfileSyncScope, syncSubAccountProfiles } from './subscription-account-sync/profile-sync'
 export {
+  getSubAccountProject,
   getSubAccountTokenById,
   getSubAccountTokensForKind,
   getSubAccountTokensForProvider,

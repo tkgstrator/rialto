@@ -44,6 +44,7 @@ export function useConnectFlow(data: ProvidersData | null, reload: () => Promise
   const [pending, setPending] = useState(false)
   const [baseline, setBaseline] = useState<ReadonlySet<string>>(new Set())
   const [manualUrl, setManualUrl] = useState('')
+  const [projectId, setProjectId] = useState('')
   const [apiKeyDraft, setApiKeyDraft] = useState('')
   const [device, setDevice] = useState<CodexDeviceStartResponse | null>(null)
   const [busy, setBusy] = useState(false)
@@ -210,7 +211,7 @@ export function useConnectFlow(data: ProvidersData | null, reload: () => Promise
       if (entry === undefined || oauthKind === null) return
       guard(async () => {
         await ensureProvider(entry)
-        await importCredentials(oauthKind, file, t)
+        await importCredentials(oauthKind, file, t, undefined, projectId)
         // Closed BEFORE the reload lands, not after: the poll effect above
         // announces any account it has not seen before, and reload()
         // resolves its own state update first — leaving `pending` true
@@ -222,7 +223,7 @@ export function useConnectFlow(data: ProvidersData | null, reload: () => Promise
         toast.success(t('providers.connect.connected', { brand }))
       })
     },
-    [entry, oauthKind, guard, reload, brand, t]
+    [entry, oauthKind, projectId, guard, reload, brand, t]
   )
 
   const submitManual = useCallback(() => {
@@ -295,6 +296,8 @@ export function useConnectFlow(data: ProvidersData | null, reload: () => Promise
     failure,
     manualUrl,
     setManualUrl,
+    projectId,
+    setProjectId,
     apiKeyDraft,
     setApiKeyDraft,
     selectVendor,

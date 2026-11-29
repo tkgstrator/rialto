@@ -28,6 +28,18 @@ export const claudeMonthlyPrice = (
   return null
 }
 
+// Google AI Pro / Ultra, keyed by the gemini CLI's tier word (the
+// `currentTier` / onboarding tier the Code Assist backend reports).
+const GEMINI_PLAN_PRICES: Record<string, number> = {
+  'ai-pro': 20,
+  'ai-ultra': 250
+}
+
+export const geminiMonthlyPrice = (plan: string | null): number | null => {
+  if (!plan) return null
+  return GEMINI_PLAN_PRICES[plan.toLowerCase()] ?? null
+}
+
 export const codexMonthlyPrice = (planType: string | null): number | null => {
   if (!planType) return null
   return CODEX_PLAN_PRICES[planType.toLowerCase()] ?? null

@@ -73,6 +73,8 @@ const SHARED_VOCABULARY = new Set([
   // vendors' own product names, the same spelling every other screen and
   // the docs use for them.
   'providers.connect.custom.baseUrlPlaceholder',
+  // Sample Cloud project ids a user overtypes; they are GCP names, not prose.
+  'providers.connect.projectIdPlaceholder',
   'providers.connect.custom.formatAnthropic',
   'providers.connect.custom.formatChat',
   'providers.connect.custom.formatResponses',

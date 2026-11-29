@@ -7,6 +7,8 @@
  * APIs — those live in the collector and the tick loop.
  */
 
+import type { SubscriptionKind } from '../../shared/subscription-kind'
+
 // One rate-limit window normalised to the pct-based used/limit +
 // reset shape the collector already writes.
 export interface QuotaWindowState {
@@ -18,7 +20,7 @@ export interface QuotaWindowState {
 
 export interface AccountQuotaState {
   subAccountId: string
-  kind: 'claude' | 'codex'
+  kind: SubscriptionKind
   // Provider row's name (`claude-code`, `codex`, ...); the same value
   // that appears before the comma in a "provider,model" target.
   providerName: string
@@ -73,7 +75,7 @@ export interface TargetQuotaState {
 export interface AccountQuotaView {
   subAccountId: string
   providerName: string
-  kind: 'claude' | 'codex'
+  kind: SubscriptionKind
   fiveHour: QuotaWindowState | null
   weekly: QuotaWindowState | null
   refreshedAt: number | null

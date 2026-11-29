@@ -36,14 +36,26 @@ export function ReauthenticateAccount({
   const [state, setState] = useState<string | null>(null)
   const [device, setDevice] = useState<CodexDeviceStartResponse | null>(null)
   const [manualUrl, setManualUrl] = useState('')
+  const [projectId, setProjectId] = useState('')
+  const vendor = kind === 'claude' ? 'anthropic' : kind === 'codex' ? 'openai' : 'google'
   const entry: CatalogEntry = {
     name: providerName,
-    displayName: kind === 'claude' ? 'Claude' : 'Codex',
-    vendor: kind,
+    displayName: kind === 'claude' ? 'Claude' : kind === 'codex' ? 'Codex' : 'Gemini',
+    vendor,
     authMode: 'subscription',
-    apiBaseUrl: kind === 'claude' ? 'https://api.anthropic.com' : 'https://chatgpt.com/backend-api',
+    apiBaseUrl:
+      kind === 'claude'
+        ? 'https://api.anthropic.com'
+        : kind === 'codex'
+          ? 'https://chatgpt.com/backend-api'
+          : 'https://cloudcode-pa.googleapis.com/v1internal',
     cli: kind,
-    credentialsPath: kind === 'claude' ? '~/.claude/.credentials.json' : '~/.codex/auth.json',
+    credentialsPath:
+      kind === 'claude'
+        ? '~/.claude/.credentials.json'
+        : kind === 'codex'
+          ? '~/.codex/auth.json'
+          : '~/.gemini/oauth_creds.json',
     models: [],
     enabled: true,
     lastRefreshedAt: null
@@ -135,6 +147,7 @@ export function ReauthenticateAccount({
         failure={error === null ? null : { message: error, at: null }}
         now={now}
         manualUrl={manualUrl}
+        projectId={projectId}
         apiKeyDraft=''
         onSignIn={() => {
           void run(async () => {
@@ -150,11 +163,12 @@ export function ReauthenticateAccount({
           void run(async () => {
             setState(null)
             setDevice(null)
-            await importCredentials(kind, file, t, account.id)
+            await importCredentials(kind, file, t, account.id, projectId)
             await finish()
           })
         }}
         onManualUrlChange={setManualUrl}
+        onProjectIdChange={setProjectId}
         onSubmitManual={() => {
           void run(async () => {
             setState(null)

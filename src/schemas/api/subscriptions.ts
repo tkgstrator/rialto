@@ -38,7 +38,7 @@ export const SubscriptionProviderInfoSchema = z
     // Vendor family, derived from the provider's apiBaseUrl. Lets the UI
     // pick the right usage-window shape and group accounts without hard-
     // coding provider names.
-    kind: z.enum(['claude', 'codex', 'other']),
+    kind: z.enum(['claude', 'codex', 'gemini', 'other']),
     enabled: z.boolean(),
     // Every connected account. No account is designated: the proxy
     // picks one per request (session-account-router) and the gates ask
