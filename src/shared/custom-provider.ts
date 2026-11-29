@@ -16,7 +16,9 @@ import { SUBSCRIPTION_PRESETS, VENDOR_DEFAULTS } from './data'
 /**
  * The wire formats a custom endpoint can be on. `gemini` is left out on
  * purpose: its URL carries the model and its key travels as a query
- * parameter, so a typed Base URL cannot describe it.
+ * parameter, so a typed Base URL cannot describe it. `gemini_code_assist`
+ * is left out for the same reason plus one more: it also needs a Cloud
+ * project and an OAuth account, which a key field cannot carry.
  */
 export const CUSTOM_API_STYLES = ['anthropic', 'openai_chat', 'openai_responses'] as const
 export type CustomApiStyle = (typeof CUSTOM_API_STYLES)[number]

@@ -12,6 +12,7 @@ import { ProviderRegistry } from '../../src/llms/registry/provider'
 import { TransformerRegistry } from '../../src/llms/registry/transformer'
 import { AnthropicTransformer, ClaudeCodeOauthTransformer } from '../../src/llms/transformers/anthropic'
 import { GeminiTransformer } from '../../src/llms/transformers/gemini'
+import { GeminiCodeAssistOauthTransformer } from '../../src/llms/transformers/gemini/code-assist-oauth'
 import {
   CodexOauthTransformer,
   OpenAIResponsesTransformer,
@@ -28,6 +29,7 @@ const registryWith = (providers: ProviderConfigShape[]): ProviderRegistry => {
     new OpenAITransformer(),
     new OpenAIResponsesTransformer(),
     new GeminiTransformer(),
+    new GeminiCodeAssistOauthTransformer(),
     new ClaudeCodeOauthTransformer(),
     new CodexOauthTransformer()
   ])
@@ -146,19 +148,33 @@ describe('ProviderRegistry chain derivation', () => {
     expect(registry.get('codex')?.transformer?.subscriptionCredentialPath).toBe('/creds/codex.json')
   })
 
+  test('gemini-cli is registered with its Code Assist chain', () => {
+    const registry = registryWith([
+      {
+        ...base,
+        name: 'gemini-cli',
+        auth_mode: 'subscription',
+        api_style: 'gemini_code_assist',
+        api_base_url: 'https://cloudcode-pa.googleapis.com/v1internal',
+        api_key: 'oauth'
+      }
+    ])
+    expect(chainNames(registry, 'gemini-cli')).toEqual(['gemini-code-assist-oauth'])
+  })
+
   test('a subscription vendor with no auth transformer is left unregistered', () => {
     // Registering it would mean calling the upstream with the placeholder
     // key the overlay hands out.
     const registry = registryWith([
       {
         ...base,
-        name: 'gemini-cli',
+        name: 'some-proxy',
         auth_mode: 'subscription',
         api_style: 'gemini',
-        api_base_url: 'https://cloudcode-pa.googleapis.com/v1internal',
+        api_base_url: 'https://proxy.example/v1',
         api_key: 'oauth'
       }
     ])
-    expect(registry.get('gemini-cli')).toBeUndefined()
+    expect(registry.get('some-proxy')).toBeUndefined()
   })
 })

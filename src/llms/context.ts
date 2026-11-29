@@ -20,7 +20,7 @@ import { ProviderRegistry } from './registry/provider'
 import { TokenizerRegistry } from './registry/tokenizer'
 import { TransformerRegistry } from './registry/transformer'
 import { AnthropicTransformer, ClaudeCodeOauthTransformer } from './transformers/anthropic'
-import { GeminiTransformer } from './transformers/gemini'
+import { GeminiCodeAssistOauthTransformer, GeminiTransformer } from './transformers/gemini'
 import { CodexOauthTransformer, OpenAIResponsesTransformer, OpenAITransformer } from './transformers/openai'
 
 export type LlmsContext = {
@@ -74,7 +74,7 @@ async function buildLlmsContext(): Promise<LlmsContext> {
     providers: providersWithAuth
   })
 
-  // 4. Transformer registry — instantiate the 6 supported transformers.
+  // 4. Transformer registry — instantiate the 7 supported transformers.
   const transformers = new TransformerRegistry(logger)
   transformers.registerMany([
     new AnthropicTransformer(),
@@ -82,7 +82,8 @@ async function buildLlmsContext(): Promise<LlmsContext> {
     new OpenAIResponsesTransformer(),
     new GeminiTransformer(),
     new ClaudeCodeOauthTransformer(),
-    new CodexOauthTransformer()
+    new CodexOauthTransformer(),
+    new GeminiCodeAssistOauthTransformer()
   ])
 
   // 5. Provider registry — derive each provider's transformer chain from
@@ -130,6 +131,7 @@ function toProviderConfigShapes(providers: Provider[]): ProviderConfigShape[] {
     // fallback keeps the type union narrow without a cast.
     api_key: p.api_key ?? '',
     auth_mode: p.auth_mode,
+    ...(p.project_id ? { project_id: p.project_id } : {}),
     models: p.models,
     ...(p.api_style ? { api_style: p.api_style } : {}),
     ...(p.modelApiStyles ? { modelApiStyles: p.modelApiStyles } : {}),

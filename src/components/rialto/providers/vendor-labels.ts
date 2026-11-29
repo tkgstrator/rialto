@@ -16,16 +16,14 @@ import type { CatalogEntry, Provider } from './types'
  * Rialto offers, and an operator adding one should not have to scroll past
  * seven pay-as-you-go vendors to find it.
  *
- * There is no `gemini-cli` row. It was wired up ahead of Phase 3-2 and was
- * never reachable — `catalog-service` builds subscription entries from
- * `SUBSCRIPTION_PRESETS`, which has no such preset. Phase 3-2 was then
- * descoped (see docs/plan/rialto/gemini-code-assist-spike.md), so the
- * entries were removed rather than left implying support that is not
- * coming. Gemini reaches Rialto through the `google` api_key row.
+ * `gemini-cli` is the subscription seat (Google AI Pro / Ultra through the
+ * Code Assist backend); `google` below it is the api_key row for the same
+ * company, which is why the two read "Gemini" and "Google AI".
  */
 const VENDOR_ORDER = [
   'claude-code',
   'codex',
+  'gemini-cli',
   'anthropic',
   'openai',
   'google',
@@ -38,6 +36,7 @@ const VENDOR_ORDER = [
 const VENDOR_LABEL: Record<string, string> = {
   'claude-code': 'Claude Code',
   codex: 'Codex',
+  'gemini-cli': 'Gemini',
   anthropic: 'Anthropic',
   openai: 'OpenAI',
   google: 'Google AI',
@@ -58,6 +57,7 @@ const VENDOR_LABEL: Record<string, string> = {
  * offering is "Google AI", but the company behind the row is "Google".
  */
 const VENDOR_BRAND: Record<string, string> = {
+  'gemini-cli': 'Google',
   anthropic: 'Anthropic',
   openai: 'OpenAI',
   google: 'Google',
@@ -74,6 +74,7 @@ const VENDOR_BRAND: Record<string, string> = {
 const VENDOR_HINT_KEY: Record<string, string> = {
   'claude-code': 'providers.vendorHint.claudeCode',
   codex: 'providers.vendorHint.codex',
+  'gemini-cli': 'providers.vendorHint.geminiCli',
   anthropic: 'providers.vendorHint.payAsYouGo',
   openai: 'providers.vendorHint.payAsYouGo',
   google: 'providers.vendorHint.aiStudio',

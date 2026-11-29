@@ -105,12 +105,24 @@ describe('subscription providers', () => {
     expect(transformerChain(p)).toEqual(['claude-code-oauth'])
   })
 
-  test('a vendor with no auth transformer is unservable rather than unauthenticated', () => {
+  test('gemini-cli resolves to its Code Assist auth step alone', () => {
+    // The backend takes a Gemini body wrapped with the project, so the
+    // transformer does the conversion itself and has no endpoint step.
     const p = provider({
       name: 'gemini-cli',
       auth_mode: 'subscription',
-      api_style: 'gemini',
+      api_style: 'gemini_code_assist',
       api_base_url: 'https://cloudcode-pa.googleapis.com/v1internal'
+    })
+    expect(transformerChain(p)).toEqual(['gemini-code-assist-oauth'])
+  })
+
+  test('a vendor with no auth transformer is unservable rather than unauthenticated', () => {
+    const p = provider({
+      name: 'some-proxy',
+      auth_mode: 'subscription',
+      api_style: 'gemini',
+      api_base_url: 'https://proxy.example/v1'
     })
     expect(transformerChain(p)).toBeNull()
   })
