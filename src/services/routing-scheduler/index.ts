@@ -29,6 +29,7 @@
 import { z } from 'zod'
 import { isImageOnlyModel } from '@/shared/data/openai-images'
 import { planCapacityWeight } from '@/shared/plan-capacity'
+import { type SubscriptionKind, subscriptionKindOfBaseUrl } from '@/shared/subscription-kind'
 import { getPrismaClient } from '../../db/client'
 import type { PrismaClient, SubAccount, SubAccountQuota } from '../../generated/prisma/client'
 import dayjs from '../../lib/dayjs'
@@ -124,7 +125,9 @@ async function loadCandidateState(prisma: PrismaClient): Promise<LoadedState> {
   const candidates = new Map<string, ModelCandidateState>()
   const accountViews: AccountQuotaView[] = []
   for (const p of providers) {
-    const kind: 'claude' | 'codex' = p.name.toLowerCase().includes('codex') ? 'codex' : 'claude'
+    // Off the base URL, not the name: a renamed provider still knows what
+    // answers at the other end, and the name never did.
+    const kind: SubscriptionKind = subscriptionKindOfBaseUrl(p.apiBaseUrl) ?? 'claude'
     const accounts = p.subscriptionAccounts.map((a) => accountStateOf(a, p.name, kind))
     accountViews.push(...accounts.map(viewOf))
     if (!p.enabled) continue
@@ -139,7 +142,7 @@ async function loadCandidateState(prisma: PrismaClient): Promise<LoadedState> {
 
 type AccountRow = SubAccount & { quota: SubAccountQuota | null }
 
-function accountStateOf(a: AccountRow, providerName: string, kind: 'claude' | 'codex'): AccountQuotaState {
+function accountStateOf(a: AccountRow, providerName: string, kind: SubscriptionKind): AccountQuotaState {
   const q = a.quota
   // The row is the vendor's reading. Held here, before the snapshot and
   // the published view read it, so a spent 5h or 7d reaches the Fable

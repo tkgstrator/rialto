@@ -138,11 +138,13 @@ function ConnectPane({ flow, now, reload }: { flow: ConnectFlow; now: number; re
       failure={flow.failure}
       now={now}
       manualUrl={flow.manualUrl}
+      projectId={flow.projectId}
       apiKeyDraft={flow.apiKeyDraft}
       onSignIn={flow.signIn}
       onStartDevice={flow.startDevice}
       onImport={flow.importFile}
       onManualUrlChange={flow.setManualUrl}
+      onProjectIdChange={flow.setProjectId}
       onSubmitManual={flow.submitManual}
       onApiKeyChange={flow.setApiKeyDraft}
       onSaveApiKey={flow.saveApiKey}

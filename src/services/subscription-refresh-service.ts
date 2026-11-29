@@ -41,6 +41,7 @@ import { getPrismaClient } from '../db/client'
 import { AuthMode, type Prisma, type PrismaClient } from '../generated/prisma/client'
 import { logger } from '../logger'
 import type { SubscriptionRefreshResponse } from '../schemas/api/subscriptions'
+import type { SubscriptionKind } from '../shared/subscription-kind'
 import { clearAccountExhaustion, clearModelExhaustion, isAccountExhausted, modelMarksFor } from './failover-state'
 import { republishRoutingSnapshot } from './routing-scheduler'
 import { refreshQuotaSnapshots } from './routing-scheduler/collector'
@@ -90,12 +91,19 @@ function coalesce(
 // api_key spend cap no subscription reading can speak for, and expire on
 // their own short cooldown.
 async function releaseRecoveredMarks(
-  fresh: { claude: readonly { subAccountId: string }[]; codex: readonly { subAccountId: string }[] },
+  fresh: {
+    claude: readonly { subAccountId: string }[]
+    codex: readonly { subAccountId: string }[]
+    gemini?: readonly { subAccountId: string }[]
+  },
   prisma: PrismaClient
 ): Promise<void> {
   const accounts = [
-    ...fresh.claude.map((c) => ({ id: c.subAccountId, kind: 'claude' as const })),
-    ...fresh.codex.map((x) => ({ id: x.subAccountId, kind: 'codex' as const }))
+    ...fresh.claude.map((c) => ({ id: c.subAccountId, kind: 'claude' as SubscriptionKind })),
+    ...fresh.codex.map((x) => ({ id: x.subAccountId, kind: 'codex' as SubscriptionKind })),
+    ...(fresh.gemini === undefined
+      ? []
+      : fresh.gemini.map((g) => ({ id: g.subAccountId, kind: 'gemini' as SubscriptionKind })))
   ]
   if (accounts.length === 0) return
   const ids = accounts.map((a) => a.id)
@@ -108,7 +116,7 @@ async function releaseRecoveredMarks(
   ])
   const providerOf = new Map(owners.map((o) => [o.id, o.provider.name]))
   const now = Date.now()
-  const canServe = (account: { id: string; kind: 'claude' | 'codex' }, model: string | undefined): boolean => {
+  const canServe = (account: { id: string; kind: SubscriptionKind }, model: string | undefined): boolean => {
     const usage = usageById.get(account.id)
     return usage === undefined || !accountHasHardLimitHit(usage, account.kind, model, now)
   }
@@ -146,9 +154,10 @@ async function landFreshUsage(usage: AccountUsagePoll, prisma: PrismaClient): Pr
   const usageFailed = new Set(usage.failed)
   const fresh = {
     claude: usage.claude.filter((c) => !usageFailed.has(c.subAccountId)),
-    codex: usage.codex.filter((x) => !usageFailed.has(x.subAccountId))
+    codex: usage.codex.filter((x) => !usageFailed.has(x.subAccountId)),
+    gemini: usage.gemini.filter((g) => !usageFailed.has(g.subAccountId))
   }
-  await recordPerAccountUsage(fresh.claude, fresh.codex, prisma)
+  await recordPerAccountUsage(fresh.claude, fresh.codex, prisma, fresh.gemini)
   const quota = await refreshQuotaSnapshots(fresh, prisma)
   if (quota.failed > 0) {
     logger.warn(quota, '[subscriptions] refresh: SubAccountQuota upsert failed for some accounts')
@@ -224,7 +233,7 @@ export async function refreshProviderSubscriptions(
         poll: async () => {
           // A provider removed since the check above has nothing to poll.
           const tokens = await getSubAccountTokensForProvider(providerName, prisma)
-          return fetchUsageForTokens(tokens === null ? { claude: [], codex: [] } : tokens)
+          return fetchUsageForTokens(tokens === null ? { claude: [], codex: [], gemini: [] } : tokens)
         }
       },
       prisma

@@ -15,7 +15,7 @@
  * bundle can carry it.
  */
 
-export type ChainApiStyle = 'openai_chat' | 'openai_responses' | 'anthropic' | 'gemini'
+export type ChainApiStyle = 'openai_chat' | 'openai_responses' | 'anthropic' | 'gemini' | 'gemini_code_assist'
 export type ChainAuthMode = 'api_key' | 'subscription'
 
 /** The fields the derivation reads. Both `Provider` projections satisfy it. */
@@ -46,7 +46,11 @@ const CONVERSION_STEP: Record<ChainApiStyle, string | null> = {
   anthropic: null,
   openai_chat: 'openai',
   openai_responses: 'openai-responses',
-  gemini: 'gemini'
+  gemini: 'gemini',
+  // The Code Assist transformer does its own conversion: the body it posts
+  // is a Gemini `generateContent` request with the account's project around
+  // it, so there is no separate endpoint step to run first.
+  gemini_code_assist: null
 }
 
 /**
@@ -61,7 +65,8 @@ const SUBSCRIPTION_AUTH_STEP: Record<ChainApiStyle, string | null> = {
   anthropic: 'claude-code-oauth',
   openai_chat: null,
   openai_responses: 'codex-oauth',
-  gemini: null
+  gemini: null,
+  gemini_code_assist: 'gemini-code-assist-oauth'
 }
 
 /**
@@ -80,6 +85,7 @@ const SUBSCRIPTION_AUTH_STEP: Record<ChainApiStyle, string | null> = {
 const subscriptionStyleFromBaseUrl = (apiBaseUrl: string): ChainApiStyle | null => {
   if (apiBaseUrl.includes('anthropic.com')) return 'anthropic'
   if (apiBaseUrl.includes('chatgpt.com') || apiBaseUrl.includes('openai.com/v1')) return 'openai_responses'
+  if (apiBaseUrl.includes('cloudcode-pa.googleapis.com')) return 'gemini_code_assist'
   return null
 }
 

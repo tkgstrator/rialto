@@ -16,7 +16,7 @@ const idle = (over: Partial<ClaudeUsageWire> = {}): ClaudeUsageWire => ({
 })
 
 const windowsOf = (account: ClaudeUsageWire) =>
-  providerWindows({ claude: [account], codex: [] }, [], (key) => key)[0].accounts[0].windows
+  providerWindows({ claude: [account], codex: [], gemini: [] }, [], (key) => key)[0].accounts[0].windows
 
 describe('idle window pace', () => {
   test('a fresh measured zero without a reset has zero pace', () => {

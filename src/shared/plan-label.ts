@@ -41,6 +41,8 @@ export const planLabel = (kind: SeatKind, plan: string | null, rateLimitTier: st
   const bare = lower(plan).replace(/^(claude|codex)_/, '')
   const said = `${bare} ${lower(rateLimitTier)}`
   const multiplier = multiplierOf(said)
+  // Google's tier words are already names once hyphenated ("AI Ultra").
+  if (kind === 'gemini') return bare.length === 0 ? null : words(bare)
   // `prolite` before `pro`, which it starts with.
   if (kind === 'codex' && bare.startsWith('prolite')) return 'Pro 5x'
   if (kind === 'codex' && bare.startsWith('pro')) return `Pro ${multiplier === null ? '20x' : multiplier}`

@@ -163,10 +163,16 @@ export function maskKeyParts(key: string): { head: string; bullets: string; tail
   return { head, bullets: KEY_BULLETS, tail: key.slice(-4) }
 }
 
-/** Header the outbound request carries the credential in. */
+/**
+ * Header the outbound request carries the credential in.
+ *
+ * `gemini_code_assist` has none: it is a subscription style whose
+ * transformer sets its own `Bearer`, so the entry only satisfies the map.
+ */
 const API_KEY_AUTH: Record<ApiStyle, string> = {
   anthropic: 'x-api-key',
   gemini: 'x-goog-api-key',
+  gemini_code_assist: 'Bearer',
   openai_chat: 'Bearer',
   openai_responses: 'Bearer'
 }

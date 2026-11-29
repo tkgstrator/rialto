@@ -6,6 +6,7 @@
 import { getPrismaClient } from '../../db/client'
 import { AuthMode, type PrismaClient, type SubAccount } from '../../generated/prisma/client'
 import dayjs from '../../lib/dayjs'
+import { type SubscriptionKind, subscriptionKindOfBaseUrl } from '../../shared/subscription-kind'
 import { decryptString, encryptionKey, encryptString, firstString } from './crypto'
 
 export interface UsableSubAccountAuth {
@@ -102,11 +103,7 @@ export interface SubAccountTokenInfo {
 
 // Which usage endpoint answers for a subscription provider, read off its
 // base URL. Null for any other host, which no usage endpoint covers.
-const usageKindOf = (apiBaseUrl: string): 'claude' | 'codex' | null => {
-  if (apiBaseUrl.includes('anthropic.com')) return 'claude'
-  if (apiBaseUrl.includes('chatgpt.com') || apiBaseUrl.includes('openai.com/v1')) return 'codex'
-  return null
-}
+const usageKindOf = (apiBaseUrl: string): SubscriptionKind | null => subscriptionKindOfBaseUrl(apiBaseUrl)
 
 // An account whose access token does not decrypt has nothing to call
 // upstream with, so it is left out rather than handed over empty.
@@ -135,7 +132,7 @@ const hasToken = (info: SubAccountTokenInfo | null): info is SubAccountTokenInfo
 // provider is neither routed to nor polled by either; only the Refresh on
 // its own page reads it, through getSubAccountTokensForProvider.
 export async function getSubAccountTokensForKind(
-  kind: 'claude' | 'codex',
+  kind: SubscriptionKind,
   prisma: PrismaClient = getPrismaClient()
 ): Promise<SubAccountTokenInfo[]> {
   // Ordered explicitly because session-account-router's tie-break used to
@@ -165,7 +162,7 @@ export async function getSubAccountTokensForKind(
 export async function getSubAccountTokensForProvider(
   providerName: string,
   prisma: PrismaClient = getPrismaClient()
-): Promise<{ claude: SubAccountTokenInfo[]; codex: SubAccountTokenInfo[] } | null> {
+): Promise<{ claude: SubAccountTokenInfo[]; codex: SubAccountTokenInfo[]; gemini: SubAccountTokenInfo[] } | null> {
   const provider = await prisma.provider.findFirst({
     where: { name: providerName, authMode: AuthMode.subscription },
     include: { subscriptionAccounts: { where: { enabled: true }, orderBy: { id: 'asc' } } }
@@ -174,7 +171,11 @@ export async function getSubAccountTokensForProvider(
   const key = encryptionKey()
   const accounts = provider.subscriptionAccounts.map((account) => tokenInfoOf(account, key)).filter(hasToken)
   const kind = usageKindOf(provider.apiBaseUrl)
-  return { claude: kind === 'claude' ? accounts : [], codex: kind === 'codex' ? accounts : [] }
+  return {
+    claude: kind === 'claude' ? accounts : [],
+    codex: kind === 'codex' ? accounts : [],
+    gemini: kind === 'gemini' ? accounts : []
+  }
 }
 
 /**
@@ -188,7 +189,7 @@ export async function getSubAccountTokensForProvider(
 export async function getSubAccountTokenById(
   subAccountId: string,
   prisma: PrismaClient = getPrismaClient()
-): Promise<{ kind: 'claude' | 'codex' | null; providerName: string; info: SubAccountTokenInfo } | null> {
+): Promise<{ kind: SubscriptionKind | null; providerName: string; info: SubAccountTokenInfo } | null> {
   const account = await prisma.subAccount.findUnique({
     where: { id: subAccountId },
     include: { provider: { select: { name: true, apiBaseUrl: true } } }
@@ -197,4 +198,21 @@ export async function getSubAccountTokenById(
   const info = tokenInfoOf(account, encryptionKey())
   if (info === null) return null
   return { kind: usageKindOf(account.provider.apiBaseUrl), providerName: account.provider.name, info }
+}
+
+// The Cloud project a Google account is onboarded to. Read on the request
+// path by the Code Assist transformer, which needs it to address the
+// backend at all; null for every other vendor and for an account Google
+// never provisioned one for (the transformer then falls back to the
+// provider's own project).
+export async function getSubAccountProject(
+  subAccountId: string,
+  prisma: PrismaClient = getPrismaClient()
+): Promise<string | null> {
+  const row = await prisma.subAccount.findUnique({
+    where: { id: subAccountId },
+    select: { codeAssistProjectId: true }
+  })
+  const value = row?.codeAssistProjectId
+  return typeof value === 'string' && value.length > 0 ? value : null
 }
