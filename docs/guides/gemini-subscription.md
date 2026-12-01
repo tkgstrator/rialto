@@ -15,10 +15,10 @@ pay-as-you-go one and needs an AI Studio key.
 
 **Providers -> Add provider -> Gemini -> step 2.**
 
-1. **Sign in with Google** opens Google's consent page in a new tab and returns to
-   `<rialto>/oauth2callback`. On a remote or tunnelled install the browser lands on a dead loopback
-   port with the code in the address bar: paste that URL into the waiting card and the server
-   finishes the exchange.
+1. **Sign in with Google** opens Google's consent page in a new tab and redirects to a local
+   `/oauth2callback` URL. If Rialto runs remotely, the browser may show a connection error at
+   that URL. Copy the URL from the address bar and paste it into the waiting Rialto card to
+   complete the exchange.
 2. **Import from Gemini** reads `~/.gemini/oauth_creds.json` from a machine that has already run
    `gemini` once, for installs with no reachable browser.
 
