@@ -202,11 +202,12 @@ oauthRoute.post('/api/oauth/initiate/:provider', async (c) => {
     })
     redirectUri = `http://localhost:${CODEX_CALLBACK_PORT}${callbackPath}`
   } else if (provider === 'gemini') {
-    // Google's installed-app client accepts any loopback port, so this is
-    // Rialto's own port and no separate listener is needed. A remote
-    // install lands on a dead loopback port with the code in its address
-    // bar, and the manual paste-back completes it — same as codex.
-    redirectUri = `${rialtoBaseUrl}${callbackPath}`
+    // The installed-app client requires a loopback origin. Keep the actual
+    // origin for local HTTP installs; remote installs use paste-back.
+    const isLocalHttp =
+      initiateUrl.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(initiateUrl.hostname)
+    const callbackOrigin = isLocalHttp ? rialtoBaseUrl : `http://127.0.0.1:${process.env.PORT || '3456'}`
+    redirectUri = `${callbackOrigin}${callbackPath}`
   } else {
     const isLoopback = initiateUrl.hostname === 'localhost' || initiateUrl.hostname === '127.0.0.1'
     if (isLoopback) {
