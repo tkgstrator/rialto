@@ -210,6 +210,19 @@ describe('POST /api/oauth/manual-callback', () => {
   })
 })
 
+describe('POST /api/oauth/initiate/gemini', () => {
+  test.each([
+    ['https://rialto.example:8443', `http://127.0.0.1:${process.env.PORT || '3456'}`],
+    ['http://localhost:16175', 'http://localhost:16175']
+  ])('offers a loopback callback when initiated from %s', async (origin, callbackOrigin) => {
+    const res = await oauthRoute.fetch(new Request(`${origin}/api/oauth/initiate/gemini`, { method: 'POST' }))
+
+    expect(res.status).toBe(200)
+    const { authorizeUrl } = (await res.json()) as { authorizeUrl: string }
+    expect(new URL(authorizeUrl).searchParams.get('redirect_uri')).toBe(`${callbackOrigin}/oauth2callback`)
+  })
+})
+
 describe('POST /api/oauth/initiate/codex with :1455 already taken', () => {
   // Occupy the port BEFORE the route tries it, so ensureCodexCallbackListener
   // is guaranteed to fail to bind. It therefore never installs its own
