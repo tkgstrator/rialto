@@ -43,6 +43,7 @@ import { audioRoute } from './api/v1/audio'
 import { countTokensRoute } from './api/v1/count-tokens'
 import { v1ModelsRoute } from './api/v1/models-list'
 import { v1Route } from './api/v1/route'
+import { geminiModelsRoute } from './api/v1beta/models-list'
 import { INBOUND_MOUNT_PREFIXES } from './llms/inbound/surfaces'
 import { logger, syncLoggerFromEnv } from './logger'
 import { startAuthHealthCheck } from './services/auth-health-job'
@@ -211,6 +212,9 @@ app.route('/', oauthRoute)
 // OpenAI-compat GET /v1/models — mounted BEFORE v1Route so the wildcard
 // POST handler inside v1Route never has a chance to swallow it.
 app.route('/', v1ModelsRoute)
+// Gemini-native GET /v1beta/models (ListModels) and /v1beta/models/:model
+// (GetModel). GET only, so it cannot collide with the surface's POST mount.
+app.route('/', geminiModelsRoute)
 // Anthropic POST /v1/messages/count_tokens — same ordering requirement:
 // v1Route's `/v1/*` fail-closed lane would answer 404 for it otherwise.
 app.route('/', countTokensRoute)
