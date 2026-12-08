@@ -14,13 +14,16 @@
  * Replace only exists while the page is in Edit, and what it takes is
  * staged with the rest of the edit: Save writes the key, Revert drops it.
  */
-import { useState } from 'react'
-import { Trans, useTranslation } from 'react-i18next'
-import { Link } from 'react-router-dom'
+import { useId, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import { RButton } from '@/components/rialto/primitives'
+import { Field, FieldError, FieldLabel } from '@/components/ui/field'
+import { Input } from '@/components/ui/input'
+import { isProviderBaseUrl } from '@/shared/provider-base-url'
 import { maskKeyParts } from './derive'
 import { ReplaceKeyDialog } from './ReplaceKeyDialog'
 import type { Provider } from './types'
+import { useProviderAccount } from './useProviderAccount'
 
 /** The masked key, clipped in the middle rather than at the end. */
 function MaskedKey({ value }: { value: string }) {
@@ -34,23 +37,59 @@ function MaskedKey({ value }: { value: string }) {
   )
 }
 
+function BaseUrlField({ url, onChange }: { url: string; onChange?: (url: string) => void }) {
+  const { t } = useTranslation()
+  const id = useId()
+  const invalid = !isProviderBaseUrl(url.trim())
+  if (onChange === undefined) {
+    return (
+      <Field className='gap-2'>
+        <div className='text-xs font-medium'>{t('providers.credentials.baseUrl')}</div>
+        <div className='flex h-8 min-w-0 items-center rounded-md border border-border px-3 font-mono text-xs'>
+          <span className='truncate' title={url}>
+            {url}
+          </span>
+        </div>
+      </Field>
+    )
+  }
+  return (
+    <Field className='gap-2' data-invalid={invalid}>
+      <FieldLabel htmlFor={id} className='text-xs'>
+        {t('providers.credentials.baseUrl')}
+      </FieldLabel>
+      <Input
+        id={id}
+        type='url'
+        className='h-8 font-mono text-xs md:text-xs'
+        value={url}
+        aria-invalid={invalid}
+        aria-describedby={invalid ? `${id}-error` : undefined}
+        onChange={(event) => onChange(event.target.value)}
+      />
+      {invalid ? <FieldError id={`${id}-error`}>{t('providers.credentials.invalidBaseUrl')}</FieldError> : null}
+    </Field>
+  )
+}
+
 export function CredentialsPanel({
   provider,
-  label,
   editing,
-  onReplace
+  onReplace,
+  onBaseUrlChange
 }: {
   /** As Save would leave it, so a staged replacement shows here like a stored key. */
   provider: Provider
-  label: string
   editing: boolean
   /** Stages a replacement; nothing is written until the page's Save. */
   onReplace: (key: string) => void
+  onBaseUrlChange?: (url: string) => void
 }) {
   const { t } = useTranslation()
   const current = provider.api_key === null ? '' : provider.api_key
   const [revealed, setRevealed] = useState(false)
   const [replacing, setReplacing] = useState(false)
+  const account = useProviderAccount(provider)
 
   // Re-mask after a replacement: whatever the operator was looking at is
   // not the key any more, and leaving the box open would show the new one
@@ -106,32 +145,29 @@ export function CredentialsPanel({
             </RButton>
           </div>
         </div>
-        <div>
-          <div className='mb-1 text-[12px] text-muted-foreground'>{t('providers.credentials.baseUrl')}</div>
-          {/* A long base URL must not wrap out of the h-8 box or widen the
-              column: clip it and keep the whole value on hover. */}
-          <div className='flex h-8 min-w-0 items-center rounded-md border border-border px-3 font-mono text-xs'>
-            <span className='truncate' title={provider.api_base_url}>
-              {provider.api_base_url}
-            </span>
-          </div>
-        </div>
-        <p className='text-[12px] leading-relaxed text-muted-foreground'>
-          <Trans
-            i18nKey='providers.credentials.interpolationNote'
-            components={{ mono: <span className='font-mono' /> }}
-          />
-        </p>
-        <p className='text-[12px] leading-relaxed text-muted-foreground'>
-          <Trans
-            i18nKey='providers.credentials.outboundNote'
-            values={{ label }}
-            components={{
-              strong: <span className='font-medium text-foreground' />,
-              tokens: <Link to='/access-tokens' className='underline underline-offset-2' />
-            }}
-          />
-        </p>
+        <BaseUrlField url={provider.api_base_url} onChange={editing ? onBaseUrlChange : undefined} />
+        {account.workspaceId || account.organizationId || account.projectId ? (
+          <dl className='space-y-2 break-all text-xs'>
+            {account.projectId ? (
+              <div>
+                <dt className='text-muted-foreground'>{t('providers.credentials.projectId')}</dt>
+                <dd className='font-mono'>{account.projectId}</dd>
+              </div>
+            ) : null}
+            {account.workspaceId ? (
+              <div>
+                <dt className='text-muted-foreground'>{t('providers.credentials.workspaceId')}</dt>
+                <dd className='font-mono'>{account.workspaceId}</dd>
+              </div>
+            ) : null}
+            {account.organizationId ? (
+              <div>
+                <dt className='text-muted-foreground'>{t('providers.credentials.organizationId')}</dt>
+                <dd className='font-mono'>{account.organizationId}</dd>
+              </div>
+            ) : null}
+          </dl>
+        ) : null}
       </div>
       <ReplaceKeyDialog open={replacing} current={current} onOpenChange={setReplacing} onReplace={replace} />
     </div>

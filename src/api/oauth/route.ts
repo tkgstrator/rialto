@@ -11,6 +11,7 @@
  *
  *   GET  /callback        (claude — intentionally public, root path)
  *   GET  /auth/callback   (codex  — intentionally public, root path)
+ *   GET  /oauth2callback  (gemini — intentionally public, root path)
  *     ← top-level browser redirect with `code` + `state`. We look up
  *     the pending flow by state, run the provider-specific token
  *     exchange, then connect the account (subscription-connect-service:
@@ -22,7 +23,7 @@
  *     publish the port. The UI instructs the user to copy the redirect
  *     URL out of the browser address bar and submit it here; the server
  *     extracts code+state and completes the exchange server-side.
- *     Handles BOTH providers. Codex needs it most — its redirect_uri is
+ *     Handles all three providers. Codex needs it most — its redirect_uri is
  *     pinned to localhost:1455, which resolves on the BROWSER's machine,
  *     so any install the operator does not sit in front of has no other
  *     way through.
@@ -68,6 +69,7 @@ import { logger } from '../../logger'
 import { buildClaudeAuthorizeUrl, CLAUDE_SCOPES, exchangeClaudeCode } from '../../services/claude-oauth-service'
 import { CODEX_CALLBACK_PORT, ensureCodexCallbackListener } from '../../services/codex-auth/callback-listener'
 import { buildCodexAuthorizeUrl, CODEX_CALLBACK_PATH, exchangeCodexCode } from '../../services/codex-auth/oauth'
+import { buildGoogleAuthorizeUrl, exchangeGoogleCode, GOOGLE_SCOPES } from '../../services/google-oauth-service'
 import {
   completeOAuthFlow,
   consumePendingFlow,
@@ -76,7 +78,12 @@ import {
   oauthFlowResult,
   storePendingFlow
 } from '../../services/oauth-flow-service'
-import { connectClaudeAccount, connectCodexAccount } from '../../services/subscription-connect-service'
+import {
+  connectClaudeAccount,
+  connectCodexAccount,
+  connectGeminiAccount
+} from '../../services/subscription-connect-service'
+import type { SubscriptionKind } from '../../shared/subscription-kind'
 import { connectFailure } from './connect-failure'
 import { registerCredentialRoutes } from './credential-routes'
 import { registerDeviceRoutes } from './device-routes'
@@ -91,12 +98,75 @@ oauthRoute.get('/api/oauth/status/:state', (c) => {
 
 const CLAUDE_CALLBACK_PATH = '/callback'
 
+const GEMINI_CALLBACK_PATH = '/oauth2callback'
+
 const PROVIDER_CALLBACK_PATH: Record<string, string> = {
   claude: CLAUDE_CALLBACK_PATH,
-  codex: CODEX_CALLBACK_PATH
+  codex: CODEX_CALLBACK_PATH,
+  gemini: GEMINI_CALLBACK_PATH
 }
 
-const isSupportedProvider = (p: string): p is 'claude' | 'codex' => p === 'claude' || p === 'codex'
+const isSupportedProvider = (p: string): p is SubscriptionKind => p === 'claude' || p === 'codex' || p === 'gemini'
+
+// Token exchange + connect for a pending flow. Shared by the browser
+// callback and the manual paste-back so the two cannot drift apart.
+const completeFlow = async (
+  provider: SubscriptionKind,
+  code: string,
+  pending: { codeVerifier: string; redirectUri: string },
+  state: string,
+  targetAccountId: string | undefined
+): Promise<void> => {
+  if (provider === 'codex') {
+    const tokens = await exchangeCodexCode({
+      code,
+      codeVerifier: pending.codeVerifier,
+      redirectUri: pending.redirectUri
+    })
+    await connectCodexAccount(
+      { accessToken: tokens.access_token, refreshToken: tokens.refresh_token, idToken: tokens.id_token },
+      undefined,
+      targetAccountId
+    )
+    return
+  }
+  if (provider === 'gemini') {
+    const grant = await exchangeGoogleCode({
+      code,
+      codeVerifier: pending.codeVerifier,
+      redirectUri: pending.redirectUri
+    })
+    await connectGeminiAccount(
+      {
+        accessToken: grant.access_token,
+        refreshToken: grant.refresh_token ?? '',
+        idToken: grant.id_token ?? null,
+        scopes: GOOGLE_SCOPES,
+        expiresAt: grant.expires_in === undefined ? null : Date.now() + grant.expires_in * 1000
+      },
+      null,
+      undefined,
+      targetAccountId
+    )
+    return
+  }
+  const tokens = await exchangeClaudeCode({
+    code,
+    codeVerifier: pending.codeVerifier,
+    redirectUri: pending.redirectUri,
+    state
+  })
+  await connectClaudeAccount(
+    {
+      accessToken: tokens.access_token,
+      refreshToken: tokens.refresh_token,
+      expiresAt: Date.now() + tokens.expires_in * 1000,
+      scopes: CLAUDE_SCOPES
+    },
+    undefined,
+    targetAccountId
+  )
+}
 
 oauthRoute.post('/api/oauth/initiate/:provider', async (c) => {
   const provider = c.req.param('provider')
@@ -131,6 +201,13 @@ oauthRoute.post('/api/oauth/initiate/:provider', async (c) => {
       logger.warn({ err, port: CODEX_CALLBACK_PORT }, '[oauth] codex loopback listener unavailable; paste-back only')
     })
     redirectUri = `http://localhost:${CODEX_CALLBACK_PORT}${callbackPath}`
+  } else if (provider === 'gemini') {
+    // The installed-app client requires a loopback origin. Keep the actual
+    // origin for local HTTP installs; remote installs use paste-back.
+    const isLocalHttp =
+      initiateUrl.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(initiateUrl.hostname)
+    const callbackOrigin = isLocalHttp ? rialtoBaseUrl : `http://127.0.0.1:${process.env.PORT || '3456'}`
+    redirectUri = `${callbackOrigin}${callbackPath}`
   } else {
     const isLoopback = initiateUrl.hostname === 'localhost' || initiateUrl.hostname === '127.0.0.1'
     if (isLoopback) {
@@ -152,70 +229,62 @@ oauthRoute.post('/api/oauth/initiate/:provider', async (c) => {
   const authorizeUrl =
     provider === 'claude'
       ? buildClaudeAuthorizeUrl({ redirectUri, state, codeChallenge })
-      : buildCodexAuthorizeUrl({ redirectUri, state, codeChallenge })
+      : provider === 'gemini'
+        ? buildGoogleAuthorizeUrl({ redirectUri, state, codeChallenge })
+        : buildCodexAuthorizeUrl({ redirectUri, state, codeChallenge })
 
   return c.json({ success: true as const, authorizeUrl, state })
 })
 
-// claude only — codex's callback is served by the standalone listener on
-// port 1455 (see codex-auth/callback-listener.ts) because its OAuth client
-// doesn't allow any other loopback port.
-oauthRoute.get(CLAUDE_CALLBACK_PATH, async (c) => {
-  const code = c.req.query('code')
-  const state = c.req.query('state')
-  const errorParam = c.req.query('error')
+// claude and gemini. Codex's callback is served by the standalone listener
+// on port 1455 (see codex-auth/callback-listener.ts) because its OAuth
+// client doesn't allow any other loopback port.
+const registerCallback = (path: string, provider: 'claude' | 'gemini'): void => {
+  oauthRoute.get(path, async (c) => {
+    const code = c.req.query('code')
+    const state = c.req.query('state')
+    const errorParam = c.req.query('error')
 
-  const url = new URL(c.req.url)
-  const baseUrl = `${url.protocol}//${url.host}`
-  const resultUrl = (status: 'ok' | 'error', message?: string): string => {
-    const p = new URLSearchParams({ status, provider: 'claude' })
-    if (message) p.set('message', message)
-    return `${baseUrl}/oauth-result?${p.toString()}`
-  }
-
-  if (errorParam) {
-    if (state) {
-      consumePendingFlow(state)
-      completeOAuthFlow(state, `Upstream returned error: ${errorParam}`)
+    const url = new URL(c.req.url)
+    const baseUrl = `${url.protocol}//${url.host}`
+    const resultUrl = (status: 'ok' | 'error', message?: string): string => {
+      const p = new URLSearchParams({ status, provider })
+      if (message) p.set('message', message)
+      return `${baseUrl}/oauth-result?${p.toString()}`
     }
-    return c.redirect(resultUrl('error', `Upstream returned error: ${errorParam}`))
-  }
-  if (typeof code !== 'string' || code.length === 0)
-    return c.redirect(resultUrl('error', 'Missing `code` in callback URL.'))
-  if (typeof state !== 'string' || state.length === 0)
-    return c.redirect(resultUrl('error', 'Missing `state` in callback URL.'))
 
-  const pending = consumePendingFlow(state)
-  if (!pending) return c.redirect(resultUrl('error', 'Unknown or expired `state`. Start the flow again.'))
-  if (pending.provider !== 'claude')
-    return c.redirect(resultUrl('error', `State belongs to provider "${pending.provider}", not "claude".`))
+    if (errorParam) {
+      if (state) {
+        consumePendingFlow(state)
+        completeOAuthFlow(state, `Upstream returned error: ${errorParam}`)
+      }
+      return c.redirect(resultUrl('error', `Upstream returned error: ${errorParam}`))
+    }
+    if (typeof code !== 'string' || code.length === 0)
+      return c.redirect(resultUrl('error', 'Missing `code` in callback URL.'))
+    if (typeof state !== 'string' || state.length === 0)
+      return c.redirect(resultUrl('error', 'Missing `state` in callback URL.'))
 
-  try {
-    const tokens = await exchangeClaudeCode({
-      code,
-      codeVerifier: pending.codeVerifier,
-      redirectUri: pending.redirectUri,
-      state
-    })
-    await connectClaudeAccount(
-      {
-        accessToken: tokens.access_token,
-        refreshToken: tokens.refresh_token,
-        expiresAt: Date.now() + tokens.expires_in * 1000,
-        scopes: CLAUDE_SCOPES
-      },
-      undefined,
-      pending.targetAccountId
-    )
-    completeOAuthFlow(state)
-    return c.redirect(resultUrl('ok'))
-  } catch (err) {
-    logger.error({ err, provider: 'claude' }, '[oauth] callback failed')
-    const message = err instanceof Error ? err.message : 'Unknown error during token exchange.'
-    completeOAuthFlow(state, message)
-    return c.redirect(resultUrl('error', message))
-  }
-})
+    const pending = consumePendingFlow(state)
+    if (!pending) return c.redirect(resultUrl('error', 'Unknown or expired `state`. Start the flow again.'))
+    if (pending.provider !== provider)
+      return c.redirect(resultUrl('error', `State belongs to provider "${pending.provider}", not "${provider}".`))
+
+    try {
+      await completeFlow(provider, code, pending, state, pending.targetAccountId)
+      completeOAuthFlow(state)
+      return c.redirect(resultUrl('ok'))
+    } catch (err) {
+      logger.error({ err, provider }, '[oauth] callback failed')
+      const message = err instanceof Error ? err.message : 'Unknown error during token exchange.'
+      completeOAuthFlow(state, message)
+      return c.redirect(resultUrl('error', message))
+    }
+  })
+}
+
+registerCallback(CLAUDE_CALLBACK_PATH, 'claude')
+registerCallback(GEMINI_CALLBACK_PATH, 'gemini')
 
 // Remote-deployment relay: the browser cannot reach the loopback callback
 // when Rialto is hosted behind a reverse proxy, so the UI asks the user to
@@ -282,40 +351,7 @@ oauthRoute.post('/api/oauth/manual-callback', async (c) => {
     // browser on the server's own machine lands on a dead port. The exchange
     // does not care — RFC 6749 only requires redirect_uri to match the
     // authorize request byte-for-byte, never to be reachable from here.
-    if (flowProvider === 'codex') {
-      const tokens = await exchangeCodexCode({
-        code,
-        codeVerifier: pending.codeVerifier,
-        redirectUri: pending.redirectUri
-      })
-      await connectCodexAccount(
-        {
-          accessToken: tokens.access_token,
-          refreshToken: tokens.refresh_token,
-          idToken: tokens.id_token
-        },
-        undefined,
-        pending.targetAccountId
-      )
-      completeOAuthFlow(state)
-      return c.json({ success: true as const })
-    }
-    const tokens = await exchangeClaudeCode({
-      code,
-      codeVerifier: pending.codeVerifier,
-      redirectUri: pending.redirectUri,
-      state
-    })
-    await connectClaudeAccount(
-      {
-        accessToken: tokens.access_token,
-        refreshToken: tokens.refresh_token,
-        expiresAt: Date.now() + tokens.expires_in * 1000,
-        scopes: CLAUDE_SCOPES
-      },
-      undefined,
-      pending.targetAccountId
-    )
+    await completeFlow(flowProvider, code, pending, state, pending.targetAccountId)
     completeOAuthFlow(state)
     return c.json({ success: true as const })
   } catch (err) {

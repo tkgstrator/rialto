@@ -73,11 +73,31 @@ export const CodexUsageSchema = z.object({
   capturedAt: z.string().nonempty()
 })
 
+// One model's daily Code Assist allowance. Gemini meters per model, so a
+// window is named by the model it binds — unlike Claude's scoped weekly
+// windows, every Gemini window is already per-model and there is no
+// account-wide one to put first.
+export const GeminiUsageWindowSchema = z.object({
+  modelId: z.string().nonempty(),
+  utilization: z.number(),
+  resetsAt: z.string().nonempty().nullable()
+})
+
+export const GeminiUsageSchema = z.object({
+  subAccountId: z.string().nonempty(),
+  accountLabel: z.string(),
+  plan: z.string().nonempty().nullable(),
+  windows: z.array(GeminiUsageWindowSchema),
+  capturedAt: z.string().nonempty()
+})
+
 // Empty array = no connected accounts for that vendor.
 export const UsageResponseSchema = z
   .object({
     claude: z.array(ClaudeUsageSchema),
-    codex: z.array(CodexUsageSchema)
+    codex: z.array(CodexUsageSchema),
+    // Defaulted so a value cached before Gemini existed still parses.
+    gemini: z.array(GeminiUsageSchema).default([])
   })
   .openapi('UsageResponse')
 
@@ -116,6 +136,8 @@ export type CodexUsageWindow = z.infer<typeof CodexUsageWindowSchema>
 export type CodexUsageWindowValue = z.infer<typeof CodexUsageWindowValueSchema>
 export type ClaudeUsage = z.infer<typeof ClaudeUsageSchema>
 export type CodexUsage = z.infer<typeof CodexUsageSchema>
+export type GeminiUsageWindow = z.infer<typeof GeminiUsageWindowSchema>
+export type GeminiUsage = z.infer<typeof GeminiUsageSchema>
 export type UsageResponse = z.infer<typeof UsageResponseSchema>
 export type GetUsageInput = z.input<typeof GetUsageInputSchema>
 export type GetUsageOutput = z.infer<typeof GetUsageOutputSchema>

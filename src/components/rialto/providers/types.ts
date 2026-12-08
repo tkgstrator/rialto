@@ -9,7 +9,7 @@
  */
 import type { CatalogEntry } from '@/schemas/api/catalog'
 import type { Provider } from '@/schemas/domain/provider'
-export type ApiStyle = 'openai_chat' | 'openai_responses' | 'anthropic' | 'gemini'
+export type ApiStyle = 'openai_chat' | 'openai_responses' | 'anthropic' | 'gemini' | 'gemini_code_assist'
 export type AuthStatus = 'unknown' | 'live' | 'invalid'
 /** The PATCH setting includes local Auto, which is never sent upstream. */
 export type ReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra' | 'auto'
@@ -37,7 +37,7 @@ export interface SubAccountWire {
 
 export interface SubscriptionWire {
   providerName: string
-  kind: 'claude' | 'codex' | 'other'
+  kind: 'claude' | 'codex' | 'gemini' | 'other'
   enabled: boolean
   accounts: SubAccountWire[]
 }
@@ -64,6 +64,9 @@ export interface ProviderTestResponse {
   success: boolean
   latencyMs?: number
   error?: string
+  organizationId?: string
+  workspaceId?: string
+  projectId?: string
 }
 
 export interface ModelTestResponse {

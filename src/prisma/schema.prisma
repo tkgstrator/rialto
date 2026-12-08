@@ -63,11 +63,20 @@ enum ApiStyle {
   openai_responses
   anthropic
   gemini
+  // Google AI Pro / Ultra and Code Assist Standard / Enterprise: a Gemini
+  // body sent to cloudcode-pa.googleapis.com/v1internal with the account's
+  // Cloud project wrapped around it.
+  gemini_code_assist
 }
 
 model Provider {
   id                   String              @id @default(cuid())
   name                 String              @unique
+  displayName          String?
+  organizationId       String?
+  workspaceId          String?
+  projectId            String?
+  routingPriority      Int?
   apiBaseUrl           String
   // Null means "unset" — the user hasn't supplied a key yet (fresh
   // seed) or has cleared it. An empty string is never stored; "no key"
@@ -128,6 +137,12 @@ model SubAccount {
   // conclude an hour-long access token was good for months.
   subscriptionEndsAt DateTime?
   scopes             Json?
+  // The Cloud project the account is onboarded to on the Code Assist
+  // backend. Google provisions one for managed plans (AI Pro / Ultra) at
+  // connect time; a Standard / Enterprise seat supplies the operator's own.
+  // Null for Claude / Codex accounts, and for a Google account that has not
+  // been onboarded yet.
+  codeAssistProjectId String?
   // Encrypted token payloads. Plain tokens are never persisted.
   accessTokenEnc     String?
   refreshTokenEnc    String?
@@ -300,9 +315,11 @@ model Model {
   // a model can be legacy-priced but not formally deprecated.
   legacy            Boolean                 @default(false)
   // Official per-1M-token USD prices scraped from the vendor pricing
-  // page (src/shared/data/providers/<vendor>/prices.json).
-  // Null for subscription-auth models and any api_key model the scrape
-  // didn't cover.
+  // page (src/shared/data/providers/<vendor>/prices.json). A
+  // subscription-auth model gets the API price of the same model name
+  // (price-seed-service syncSubscriptionPrices), so its traffic is priced
+  // as if it had been sent with an API key. Null for a model no API
+  // vendor lists and for any api_key model the scrape didn't cover.
   inputPer1M        Float?
   outputPer1M       Float?
   // USD per 1M cached-input (cache-read) tokens, scraped alongside
@@ -399,15 +416,14 @@ model Session {
   // registry, and an enum would make each new one a DDL migration and a
   // deploy-order hazard for no read-side benefit.
   inboundType String?
+  // Bounded plain text of the first user input, used to identify sessions.
+  firstUserInput String?
   logs        RequestLog[]
   messages    Message[]
 }
 
-// One row per chat turn. Populated by the pipeline: on request send it
-// appends the last user block; on response completion it appends the
-// assembled assistant blocks (text / tool_use). Skips system prompt and
-// tools — those repeat across turns and would dominate storage without
-// helping the chat view.
+// Historical chat turns, kept for existing installations and retention.
+
 model Message {
   id        String   @id @default(cuid())
   sessionId String
@@ -422,6 +438,33 @@ model Message {
 // Per-LLM-request stats: one row per upstream call that reaches the provider.
 // Stored for the History view (model, tokens, cost, cache).
 // No message content is ever stored here.
+
+// Which billing method serves a token. A `_first` mode moves on to the other
+// method after a 429/503 and an `_only` mode never does; there is no separate
+// fallback flag, because a preferred method that may not fall back is `_only`.
+enum TokenProviderMode {
+  system
+  subscription_only
+  api_key_only
+  subscription_first
+  api_key_first
+}
+
+model AccessTokenFolder {
+  id                      String              @id @default(cuid())
+  name                    String
+  parentId                String?
+  parent                  AccessTokenFolder?  @relation("TokenFolderTree", fields: [parentId], references: [id], onDelete: Restrict)
+  children                AccessTokenFolder[] @relation("TokenFolderTree")
+  defaultPlanId           String?
+  defaultPlan             Plan?               @relation(fields: [defaultPlanId], references: [id], onDelete: SetNull)
+  defaultProviderMode     TokenProviderMode   @default(system)
+  tokens                  AccessToken[]
+
+  @@index([parentId])
+  @@index([defaultPlanId])
+}
+
 // A credential a client presents to /v1/*.
 //
 // Replaces the single envelope APIKEY for machine traffic. The plaintext
@@ -434,9 +477,9 @@ model Message {
 // `surfaces` pins a token to the inbound surfaces it may call, and `plan`
 // says which models it may use and how much it may spend.
 model AccessToken {
-  id           String                  @id @default(cuid())
+  id           String                   @id @default(cuid())
   name         String
-  tokenHash    String                  @unique
+  tokenHash    String                   @unique
   prefix       String
   // InboundSurface ids this token may call. Empty = every surface.
   //
@@ -446,7 +489,7 @@ model AccessToken {
   // an unscoped token — which is the scoping turned off, not narrowed.
   surfaces     String[]
   lastUsedAt   DateTime?
-  requestCount Int                     @default(0)
+  requestCount Int                      @default(0)
   // When the secret behind this row was last replaced. Null means it is
   // still the one issued at createdAt. Rotation keeps the row — the id,
   // the name, the scope and every RequestLog pointing at it — and swaps
@@ -457,7 +500,7 @@ model AccessToken {
   // RequestLog rows it authenticated keep its id (not a foreign key), so
   // they still group as one client after it is gone.
   expiresAt    DateTime?
-  createdAt    DateTime                @default(now())
+  createdAt    DateTime                 @default(now())
   // The plan this token spends under: which models it may use and how
   // much it may spend per 5-hour and 7-day window. Null = unrestricted, as
   // operator-issued tokens have always been. Referenced rather than
@@ -468,7 +511,22 @@ model AccessToken {
   plan         Plan?                    @relation(fields: [planId], references: [id], onDelete: Restrict)
   usageWindows AccessTokenUsageWindow[]
 
+  folderId         String?
+  folder           AccessTokenFolder? @relation(fields: [folderId], references: [id], onDelete: Restrict)
+  restrictModels   Boolean            @default(false)
+  allowedModels    String[]           @default([])
+  providerMode     TokenProviderMode  @default(system)
+  // Models that pick their own billing method: [{ model, mode }],
+  // validated by ModelProviderRulesSchema (src/schemas/domain/access-token.ts).
+  // `model` is the bare name, so one rule covers the subscription and the API
+  // key that both serve it; a model not listed follows providerMode.
+  // JSON rather than a table because the rules are only
+  // ever read and written whole, with the token, and are never queried by
+  // model. Folders have no counterpart: rules belong to the token.
+  modelProviderRules Json             @default("[]")
+
   @@index([planId])
+  @@index([folderId])
 }
 
 // What a token on it may spend. `models` is the allow-list of
@@ -476,24 +534,26 @@ model AccessToken {
 // naming any other model is refused with 403, and a request naming no
 // model at all goes to `defaultModel`.
 model Plan {
-  id                    String        @id @default(cuid())
-  name                  String        @unique
+  id                    String              @id @default(cuid())
+  name                  String              @unique
   models                String[]
   // Always one of `models`; the service refuses a plan where it is not.
   defaultModel          String
   // Limits per usage window, counted in AccessTokenUsageWindow. Each is
   // independent and null = no limit on that axis. Requests count the
   // completions admitted; spend is the USD Rialto prices those
-  // completions at (the same pricing as the token's Cost column), so an
-  // unpriced model — every subscription model — adds requests but no
-  // spend.
+  // completions at (the same pricing as the token's Cost column). A
+  // subscription model counts at the API price of the same model, as if
+  // the call had gone through an API key; only a model with no API price
+  // anywhere adds requests but no spend.
   fiveHourRequestLimit  Int?
   fiveHourSpendLimitUsd Float?
   sevenDayRequestLimit  Int?
   sevenDaySpendLimitUsd Float?
   tokens                AccessToken[]
-  createdAt             DateTime      @default(now())
-  updatedAt             DateTime      @updatedAt
+  tokenFolders          AccessTokenFolder[]
+  createdAt             DateTime            @default(now())
+  updatedAt             DateTime            @updatedAt
 }
 
 // One token's usage in one window, the ledger behind a plan's limits.

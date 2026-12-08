@@ -10,6 +10,7 @@
 import { z } from '@hono/zod-openapi'
 import dayjs from '../../lib/dayjs'
 import type { ClaudeUsage, CodexUsage, CodexUsageWindowValue } from '../../schemas/api/usage'
+import type { SubscriptionKind } from '../../shared/subscription-kind'
 import { claudeCache, codexCache } from './cache'
 
 // Window keys as zod enums so a runtime value can be narrowed to the
@@ -67,13 +68,16 @@ const codexWindowUsage = (u: CodexUsage, window: CodexWindowKey): WindowUsage =>
 
 // Read one window's usage for one account from the in-memory cache only
 // (no fetch). Returns null when there is no cached data for that account.
+// Gemini has no fixed window key set — its windows are per model — so the
+// kind's own readers serve it (`geminiWindowsOf`).
 export function getAccountWindow(subAccountId: string, kind: 'claude', window: ClaudeWindowKey): WindowUsage | null
 export function getAccountWindow(subAccountId: string, kind: 'codex', window: CodexWindowKey): WindowUsage | null
 export function getAccountWindow(
   subAccountId: string,
-  kind: 'claude' | 'codex',
+  kind: SubscriptionKind,
   window: ClaudeWindowKey | CodexWindowKey
 ): WindowUsage | null {
+  if (kind === 'gemini') return null
   if (kind === 'claude') {
     const c = claudeCache.get(subAccountId)
     if (!c) return null

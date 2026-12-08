@@ -10,12 +10,15 @@
  * the same string. No Prisma, no Node built-ins — the browser bundles it.
  */
 
+import { apiKeyProviderBaseName } from './api-key-provider-id'
 import { SUBSCRIPTION_PRESETS, VENDOR_DEFAULTS } from './data'
 
 /**
  * The wire formats a custom endpoint can be on. `gemini` is left out on
  * purpose: its URL carries the model and its key travels as a query
- * parameter, so a typed Base URL cannot describe it.
+ * parameter, so a typed Base URL cannot describe it. `gemini_code_assist`
+ * is left out for the same reason plus one more: it also needs a Cloud
+ * project and an OAuth account, which a key field cannot carry.
  */
 export const CUSTOM_API_STYLES = ['anthropic', 'openai_chat', 'openai_responses'] as const
 export type CustomApiStyle = (typeof CUSTOM_API_STYLES)[number]
@@ -44,6 +47,12 @@ const RESERVED_WORDS: readonly string[] = ['custom', 'gemini-cli']
 export const isBuiltInVendorName = (name: string): boolean =>
   Object.hasOwn(VENDOR_DEFAULTS, name) || SUBSCRIPTION_PRESETS.some((preset) => preset.id === name)
 
+// Additional keys use distinct provider IDs while retaining the catalog vendor.
+export function apiKeyVendorName(name: string): string {
+  const vendor = apiKeyProviderBaseName(name)
+  return Object.hasOwn(VENDOR_DEFAULTS, vendor) ? vendor : name
+}
+
 export type CustomNameProblem = 'empty' | 'too_long' | 'charset' | 'reserved'
 
 /**
@@ -61,7 +70,7 @@ export const customNameProblem = (raw: string): CustomNameProblem | null => {
   // `claude-code*` is matched by prefix in the style derivation
   // (`apiStyleForVendor`), so a custom `claude-code-proxy` would silently
   // be treated as a subscription vendor.
-  if (isBuiltInVendorName(lowered) || lowered.startsWith('claude-code')) return 'reserved'
+  if (isBuiltInVendorName(apiKeyVendorName(lowered)) || lowered.startsWith('claude-code')) return 'reserved'
   if (RESERVED_WORDS.includes(lowered) || ROUTE_SEGMENTS.includes(lowered)) return 'reserved'
   return null
 }
@@ -71,11 +80,10 @@ export const customNameProblem = (raw: string): CustomNameProblem | null => {
  * vendor the catalog knows. Decided on the name because nothing else marks
  * the row — which also makes a legacy api_key provider carried over under
  * an unknown name count as custom. That is the right reading: such a row
- * has no vendor adapter either, so the model sync and the price jobs must
- * leave it alone for the same reason.
+ * has no vendor adapter either, so it is refreshed from its own endpoint.
  */
 export const isCustomProvider = (name: string, authMode: 'api_key' | 'subscription'): boolean =>
-  authMode === 'api_key' && !isBuiltInVendorName(name)
+  authMode === 'api_key' && !isBuiltInVendorName(apiKeyVendorName(name))
 
 export type CustomBaseUrl = {
   origin: string

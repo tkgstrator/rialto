@@ -10,7 +10,7 @@
  */
 
 import { cn } from 'cn'
-import { Trans, useTranslation } from 'react-i18next'
+import { useTranslation } from 'react-i18next'
 import { Pill, RButton } from '@/components/rialto/primitives'
 import { fmtAgo } from '@/lib/rialto/format'
 import type { CodexDeviceStartResponse } from '@/schemas/api/oauth'
@@ -18,7 +18,7 @@ import { DeviceCodePane, SubscriptionChoices } from './SubscriptionAuthChoices'
 import type { CatalogEntry } from './types'
 import { vendorBrand, vendorLabel } from './vendor-labels'
 
-export type OAuthKind = 'claude' | 'codex'
+export type OAuthKind = 'claude' | 'codex' | 'gemini'
 
 function VendorIntro({ entry }: { entry: CatalogEntry }) {
   const { t } = useTranslation()
@@ -59,6 +59,7 @@ function WaitingCard({
   manualUrl: string
   onManualUrlChange: (v: string) => void
   onSubmitManual: () => void
+  onProjectIdChange: (v: string) => void
   busy: boolean
 }) {
   const { t } = useTranslation()
@@ -168,12 +169,6 @@ function ApiKeyForm({
             </span>
           </div>
         </div>
-        <p className='text-[12px] leading-relaxed text-muted-foreground'>
-          <Trans
-            i18nKey='providers.credentials.interpolationNote'
-            components={{ mono: <span className='font-mono' /> }}
-          />
-        </p>
       </div>
     </>
   )
@@ -190,12 +185,15 @@ export interface ConnectAuthStepProps {
   failure: AuthFailure | null
   now: number
   manualUrl: string
+  /** A Cloud project to bill; only Gemini Standard / Enterprise seats need one. */
+  projectId: string
   apiKeyDraft: string
   onSignIn: () => void
   onStartDevice: () => void
   onImport: (file: File) => void
   onManualUrlChange: (v: string) => void
   onSubmitManual: () => void
+  onProjectIdChange: (v: string) => void
   onApiKeyChange: (v: string) => void
   onSaveApiKey: () => void
 }
@@ -209,7 +207,9 @@ export function ConnectAuthStep(props: ConnectAuthStepProps) {
   // names the brand — leaving this one generic read as a placeholder nobody
   // filled in.
   const brand = vendorBrand(entry.name, entry.vendor)
-  const waiting = props.pending && oauthKind === 'claude'
+  // Claude and Gemini both land on a Rialto callback; only Codex has the
+  // device code, which needs no waiting card.
+  const waiting = props.pending && oauthKind !== 'codex' && oauthKind !== null
   const deviceShown = oauthKind === 'codex' && props.device !== null
   return (
     <div className='min-w-0 overflow-y-auto'>
@@ -219,6 +219,8 @@ export function ConnectAuthStep(props: ConnectAuthStepProps) {
           entry={entry}
           oauthKind={oauthKind}
           busy={props.busy}
+          projectId={props.projectId}
+          onProjectIdChange={props.onProjectIdChange}
           onSignIn={props.onSignIn}
           onStartDevice={props.onStartDevice}
           onImport={props.onImport}
@@ -238,6 +240,7 @@ export function ConnectAuthStep(props: ConnectAuthStepProps) {
           manualUrl={props.manualUrl}
           onManualUrlChange={props.onManualUrlChange}
           onSubmitManual={props.onSubmitManual}
+          onProjectIdChange={props.onProjectIdChange}
           busy={props.busy}
         />
       ) : null}
