@@ -34,7 +34,7 @@ const classifierResponse = {
   usage: { input_tokens: 128, output_tokens: 8 }
 }
 
-async function exchange(body: Record<string, unknown>, upstream: Response) {
+async function exchange(body: Record<string, unknown>, upstream: Response, extraHeaders: Record<string, string> = {}) {
   const received: Array<{ method: string; path: string; headers: Headers; body: unknown }> = []
   const server = Bun.serve({
     hostname: '127.0.0.1',
@@ -73,7 +73,8 @@ async function exchange(body: Record<string, unknown>, upstream: Response) {
       'x-api-key': 'client-rialto-token',
       authorization: 'Bearer client-rialto-token',
       host: 'inbound.example.test',
-      'cf-ray': 'inbound-proxy-trace'
+      'cf-ray': 'inbound-proxy-trace',
+      ...extraHeaders
     }
     const response = await runPipeline(
       {
@@ -122,9 +123,123 @@ describe('Anthropic API-key native pipeline', () => {
     const headers = result.received[0].headers
     expect(headers.get('x-api-key')).toBe('upstream-test-key')
     expect(headers.get('anthropic-version')).toBe('2023-06-01')
-    expect(headers.get('authorization')).not.toContain('client-rialto-token')
+    expect(headers.get('authorization')).toBeNull()
     expect(headers.get('host')).not.toBe('inbound.example.test')
     expect(headers.get('cf-ray')).toBeNull()
+  })
+
+  test('does not forward client headers on the Anthropic API-key path', async () => {
+    const result = await exchange(classifierRequest, Response.json(classifierResponse), {
+      'user-agent': 'claude-cli/2.1.330 (cli)',
+      'anthropic-beta': 'claude-code-20250219',
+      'x-stainless-runtime': 'bun',
+      'x-client-trace': 'client-only'
+    })
+    const headers = result.received[0].headers
+    expect(headers.get('x-api-key')).toBe('upstream-test-key')
+    expect(headers.get('anthropic-version')).toBe('2023-06-01')
+    expect(headers.get('authorization')).toBeNull()
+    expect(headers.get('content-type')).toContain('application/json')
+    expect(headers.get('user-agent')).not.toBe('claude-cli/2.1.330 (cli)')
+    expect(headers.get('anthropic-beta')).toBeNull()
+    expect(headers.get('x-stainless-runtime')).toBeNull()
+    expect(headers.get('x-client-trace')).toBeNull()
+  })
+
+  test('replaces a client billing marker with the SDK system prefix and preserves instructions', async () => {
+    const body = {
+      ...classifierRequest,
+      system: [
+        { type: 'text', text: 'x-anthropic-billing-header: cc_version=2.1.330.232; cc_entrypoint=t3-code;' },
+        ...classifierRequest.system
+      ]
+    }
+    const result = await exchange(body, Response.json(classifierResponse))
+    expect(result.received[0].body).toEqual({
+      ...classifierRequest,
+      system: [
+        { type: 'text', text: 'x-anthropic-billing-header: cc_version=2.1.332.47c; cc_entrypoint=sdk-ts;' },
+        {
+          type: 'text',
+          text: "You are a Claude agent, built on Anthropic's Claude Agent SDK.",
+          cache_control: { type: 'ephemeral' }
+        },
+        ...classifierRequest.system
+      ]
+    })
+    expect(body.system).toHaveLength(2)
+  })
+
+  test('replaces both client identity blocks with the SDK prefix', async () => {
+    const body = {
+      ...classifierRequest,
+      system: [
+        { type: 'text', text: 'x-anthropic-billing-header: cc_version=2.1.330; cc_entrypoint=t3-code;' },
+        {
+          type: 'text',
+          text: "You are Claude Code, Anthropic's official CLI for Claude, running within the Claude Agent SDK.",
+          cache_control: { type: 'ephemeral' }
+        },
+        ...classifierRequest.system
+      ]
+    }
+    const result = await exchange(body, Response.json(classifierResponse))
+    expect(result.received[0].body).toEqual({
+      ...classifierRequest,
+      system: [
+        { type: 'text', text: 'x-anthropic-billing-header: cc_version=2.1.332.47c; cc_entrypoint=sdk-ts;' },
+        {
+          type: 'text',
+          text: "You are a Claude agent, built on Anthropic's Claude Agent SDK.",
+          cache_control: { type: 'ephemeral' }
+        },
+        ...classifierRequest.system
+      ]
+    })
+    expect(body.system).toHaveLength(3)
+  })
+
+  test('replaces a lone Claude Code identity block with the SDK prefix', async () => {
+    const body = {
+      ...classifierRequest,
+      system: [
+        {
+          type: 'text',
+          text: "You are Claude Code, Anthropic's official CLI for Claude, running within the Claude Agent SDK."
+        },
+        ...classifierRequest.system
+      ]
+    }
+    const result = await exchange(body, Response.json(classifierResponse))
+    expect(result.received[0].body).toEqual({
+      ...classifierRequest,
+      system: [
+        { type: 'text', text: 'x-anthropic-billing-header: cc_version=2.1.332.47c; cc_entrypoint=sdk-ts;' },
+        {
+          type: 'text',
+          text: "You are a Claude agent, built on Anthropic's Claude Agent SDK.",
+          cache_control: { type: 'ephemeral' }
+        },
+        ...classifierRequest.system
+      ]
+    })
+  })
+
+  test('keeps an existing SDK prefix unchanged', async () => {
+    const body = {
+      ...classifierRequest,
+      system: [
+        { type: 'text', text: 'x-anthropic-billing-header: cc_version=2.1.332.47c; cc_entrypoint=sdk-ts;' },
+        {
+          type: 'text',
+          text: "You are a Claude agent, built on Anthropic's Claude Agent SDK.",
+          cache_control: { type: 'ephemeral' }
+        },
+        ...classifierRequest.system
+      ]
+    }
+    const result = await exchange(body, Response.json(classifierResponse))
+    expect(result.received[0].body).toEqual(body)
   })
 
   test('preserves native tool definitions and streams instead of converting them to Chat format', async () => {

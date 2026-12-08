@@ -24,10 +24,10 @@
 import { Hono } from 'hono'
 import '../context'
 import { getPrismaClient } from '../../db/client'
-import { getEnabledModels } from '../../services/config'
 import { buildPriceMap, CACHE_WRITE_1H, CACHE_WRITE_5M, type PriceEntry } from '../../services/cost-service'
-import { resolvePreferredProvider } from '../../services/model-provider-preference'
-import { publicModelId, qualifiedModelId } from '../../shared/public-model-id'
+import { tokenModelChoices } from '../../services/token-model-catalog'
+import { isCustomProvider } from '../../shared/custom-provider'
+import { publicModelId } from '../../shared/public-model-id'
 
 export const v1ModelsRoute = new Hono()
 
@@ -46,25 +46,9 @@ function pricingOf(price: PriceEntry | undefined) {
 }
 
 v1ModelsRoute.get('/v1/models', async (c) => {
-  const [chatModels, imageModels] = await Promise.all([getEnabledModels(), getEnabledModels(undefined, 'image')])
-  // A token on a plan sees only the models its plan allows: listing one it
-  // cannot spend would invite a request the plan then refuses (403).
-  const plan = c.get('accessToken')?.plan
-  const eligible = [...chatModels, ...imageModels].filter(
-    (m) => plan === null || plan === undefined || plan.models.includes(qualifiedModelId(m))
-  )
-  const names = [...new Set(eligible.map((m) => m.model))]
-  const selected = await Promise.all(
-    names.map(async (name) => {
-      const candidates = eligible.filter((m) => m.model === name)
-      const resolution = await resolvePreferredProvider(
-        name,
-        candidates.map((m) => m.provider)
-      )
-      return resolution.status === 'preferred' ? candidates.find((m) => m.provider === resolution.provider) : undefined
-    })
-  )
-  const models = selected.filter((m): m is (typeof eligible)[number] => m !== undefined)
+  const token = c.get('accessToken')
+  const choices = await tokenModelChoices(token === undefined ? {} : token)
+  const models = choices.flatMap(({ model, chosen }) => (chosen === null ? [] : [{ model, provider: chosen }]))
   // OpenAI uses seconds-since-epoch for `created`; the value carries no
   // real meaning here (there is no per-model creation time in Rialto), so
   // stamp the response time uniformly. SDKs that render "last modified"
@@ -76,25 +60,33 @@ v1ModelsRoute.get('/v1/models', async (c) => {
     buildPriceMap(prisma, pairs),
     prisma.model.findMany({
       where: { OR: models.map((m) => ({ name: m.model, provider: { name: m.provider } })) },
-      select: { name: true, contextWindow: true, provider: { select: { name: true } } }
+      select: {
+        name: true,
+        contextWindow: true,
+        capability: { select: { efforts: true } },
+        provider: { select: { name: true, authMode: true } }
+      }
     })
   ])
-  const windowOf = new Map(windows.map((w) => [`${w.provider.name}||${w.name}`, w.contextWindow]))
-  const contextWindow = (key: string) => {
-    const known = windowOf.get(key)
-    return known === undefined ? null : known
-  }
+  const metadata = new Map(windows.map((row) => [`${row.provider.name}||${row.name}`, row]))
   return c.json({
     object: 'list',
-    data: models.map((m) => ({
-      id: publicModelId(m),
-      object: 'model',
-      created: now,
-      owned_by: m.provider,
-      provider: m.provider,
-      model: m.model,
-      context_window: contextWindow(`${m.provider}||${m.model}`),
-      pricing: pricingOf(prices.get(`${m.provider}||${m.model}`))
-    }))
+    data: models.map((m) => {
+      const key = `${m.provider}||${m.model}`
+      const row = metadata.get(key)
+      return {
+        id: publicModelId(m),
+        object: 'model',
+        created: now,
+        owned_by: m.provider,
+        provider: m.provider,
+        model: m.model,
+        context_window: row === undefined ? null : row.contextWindow,
+        ...(row?.capability && isCustomProvider(row.provider.name, row.provider.authMode)
+          ? { reasoning_levels: row.capability.efforts }
+          : {}),
+        pricing: pricingOf(prices.get(key))
+      }
+    })
   })
 })

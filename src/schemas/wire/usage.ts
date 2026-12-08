@@ -51,3 +51,8 @@ export const CodexResetCreditsWireSchema = z.object({
   available_count: z.number().int().nonnegative().optional()
 })
 export type CodexResetCreditsWire = z.infer<typeof CodexResetCreditsWireSchema>
+
+// `cloudcode-pa.googleapis.com/v1internal:retrieveUserQuota`. Declared in
+// wire/oauth.ts next to the rest of the Code Assist shapes and re-read here
+// for the usage path.
+export { RetrieveUserQuotaResponseSchema as GeminiQuotaWireSchema } from './oauth'

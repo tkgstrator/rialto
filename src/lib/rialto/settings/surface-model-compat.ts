@@ -1,14 +1,17 @@
 import type { InboundSurfaceWire } from '@/lib/api'
 import type { Provider } from '@/schemas/domain/provider'
 
-type ApiStyle = 'openai_chat' | 'openai_responses' | 'anthropic' | 'gemini'
+type ApiStyle = 'openai_chat' | 'openai_responses' | 'anthropic' | 'gemini' | 'gemini_code_assist'
 type InboundType = InboundSurfaceWire['inboundType']
 
 const INBOUND_FOR_API_STYLE: Readonly<Record<ApiStyle, InboundType>> = {
   openai_chat: 'openai',
   openai_responses: 'openai',
   anthropic: 'anthropic',
-  gemini: 'gemini'
+  gemini: 'gemini',
+  // Code Assist is the same Gemini surface; the transformer converts the
+  // body and wraps it for the backend.
+  gemini_code_assist: 'gemini'
 }
 
 export function targetApiStyle(target: string, providers: readonly Provider[]): ApiStyle | undefined {

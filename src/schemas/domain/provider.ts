@@ -36,6 +36,10 @@ export type ProviderTransformer = z.infer<typeof ProviderTransformerSchema>
 export const ProviderSchema = z
   .object({
     name: z.string().nonempty(),
+    display_name: z.string().trim().nonempty().max(120).nullable().optional(),
+    organization_id: z.string().nonempty().optional(),
+    workspace_id: z.string().nonempty().optional(),
+    project_id: z.string().nonempty().optional(),
     enabled: z.boolean().default(true),
     api_base_url: z.url(),
     // null when the key is unset (fresh seed / cleared). A present
@@ -46,7 +50,7 @@ export const ProviderSchema = z
     // from the DB `Provider.apiStyle` column. Optional on the wire so
     // legacy fixtures / older configs still parse; every runtime provider
     // seeded by src/services/config/seed.ts sets an explicit value.
-    api_style: z.enum(['openai_chat', 'openai_responses', 'anthropic', 'gemini']).optional(),
+    api_style: z.enum(['openai_chat', 'openai_responses', 'anthropic', 'gemini', 'gemini_code_assist']).optional(),
     models: z.array(z.string().nonempty()),
     deprecatedModels: z.array(z.string().nonempty()).optional(),
     modelTestStatus: z
@@ -95,7 +99,10 @@ export const ProviderSchema = z
     // so callers that never read the field (connect flow, config import)
     // cannot disturb it. Subscription providers ignore it either way.
     modelApiStyles: z
-      .record(z.string().nonempty(), z.enum(['openai_chat', 'openai_responses', 'anthropic', 'gemini']))
+      .record(
+        z.string().nonempty(),
+        z.enum(['openai_chat', 'openai_responses', 'anthropic', 'gemini', 'gemini_code_assist'])
+      )
       .optional(),
     transformer: ProviderTransformerSchema.optional(),
     // Per-account enable/disable for subscription providers. Absent on

@@ -16,6 +16,7 @@ import { fmtCost, fmtTokens } from '@/lib/sessions/format'
 const KIND_ICON: Record<ProviderWindows['kind'], string> = {
   claude: 'ri-sparkling-line',
   codex: 'ri-terminal-line',
+  gemini: 'ri-gemini-line',
   other: 'ri-plug-line'
 }
 

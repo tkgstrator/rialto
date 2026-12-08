@@ -116,6 +116,8 @@ export function SubscriptionChoices({
   entry,
   oauthKind,
   busy,
+  projectId,
+  onProjectIdChange,
   onSignIn,
   onStartDevice,
   onImport
@@ -123,6 +125,8 @@ export function SubscriptionChoices({
   entry: CatalogEntry
   oauthKind: OAuthKind | null
   busy: boolean
+  projectId: string
+  onProjectIdChange: (v: string) => void
   onSignIn: () => void
   onStartDevice: () => void
   onImport: (file: File) => void
@@ -156,7 +160,9 @@ export function SubscriptionChoices({
               <Trans i18nKey='providers.connect.deviceCodeBody' components={{ mono: <span className='font-mono' /> }} />
             ) : (
               <Trans
-                i18nKey='providers.connect.opensBrowser'
+                i18nKey={
+                  oauthKind === 'gemini' ? 'providers.connect.opensBrowserDetail' : 'providers.connect.opensBrowser'
+                }
                 values={{ brand }}
                 components={{ mono: <span className='font-mono' /> }}
               />
@@ -180,6 +186,22 @@ export function SubscriptionChoices({
           }
         />
       </div>
+      {oauthKind === 'gemini' ? (
+        <div className='px-4 md:px-6 pt-4'>
+          <div className='mb-1 text-[12px] text-muted-foreground'>{t('providers.connect.projectId')}</div>
+          <input
+            value={projectId}
+            onChange={(e) => onProjectIdChange(e.target.value)}
+            placeholder={t('providers.connect.projectIdPlaceholder')}
+            spellCheck={false}
+            autoComplete='off'
+            className='h-8 w-full rounded-md border border-border bg-transparent px-3 font-mono text-xs outline-none focus:border-foreground/40'
+          />
+          <p className='mt-1.5 text-[12px] leading-relaxed text-muted-foreground'>
+            {t('providers.connect.projectIdHint')}
+          </p>
+        </div>
+      ) : null}
       <input
         ref={fileRef}
         type='file'

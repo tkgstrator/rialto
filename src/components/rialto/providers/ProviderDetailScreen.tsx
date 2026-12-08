@@ -22,6 +22,8 @@ import { toast } from 'sonner'
 import { useConfirm } from '@/components/rialto/ConfirmDialog'
 import { RButton } from '@/components/rialto/primitives'
 import { Screen } from '@/components/rialto/Screen'
+import { apiKeyVendorName, isCustomProvider } from '@/shared/custom-provider'
+import { isProviderBaseUrl } from '@/shared/provider-base-url'
 import {
   getResetCredits,
   removeProvider,
@@ -31,7 +33,8 @@ import {
   testModels
 } from './actions'
 import { BusyOverlay } from './BusyOverlay'
-import { accountLabel, disabledModelsOf, enabledCountOf, fmtExpiry, listedModelsOf, providerState } from './derive'
+import { accountLabel, disabledModelsOf, fmtExpiry, listedModelsOf, providerState } from './derive'
+import { ProviderConnectionDialog } from './ProviderConnectionDialog'
 import { ProviderDetailPane } from './ProviderDetailPhone'
 import {
   applyDraft,
@@ -45,7 +48,7 @@ import type { Provider, SubAccountWire } from './types'
 import { useProvidersAutoRefresh } from './useProvidersAutoRefresh'
 import { type ProvidersData, useProvidersData } from './useProvidersData'
 import { type RefreshScope, useRefresh } from './useRefresh'
-import { vendorBrand, vendorLabel } from './vendor-labels'
+import { providerLabel } from './vendor-labels'
 
 const SAVE_FAILURE_KEYS: Record<SaveFailure['write'], string> = {
   provider: 'providers.detail.saveFailedProvider',
@@ -59,18 +62,20 @@ const autoRefreshPaused = (loading: boolean, busy: boolean, pending: string | nu
 
 // A subscription provider's page refreshes its accounts along with the
 // catalog; an api_key provider has none.
-const refreshScopeOf = (provider: Provider | undefined): RefreshScope =>
-  provider !== undefined && provider.auth_mode === 'subscription'
-    ? { accounts: 'provider', provider: provider.name }
-    : { accounts: 'none' }
+const refreshScopeOf = (provider: Provider | undefined): RefreshScope => {
+  if (provider?.auth_mode === 'subscription') return { accounts: 'provider', provider: provider.name }
+  if (provider && isCustomProvider(provider.name, provider.auth_mode)) {
+    return { accounts: 'none', customProvider: provider.name }
+  }
+  return { accounts: 'none' }
+}
 
 /** What the page calls the provider, and where its breadcrumb leads back to. */
 function framingOf(data: ProvidersData, provider: Provider, t: TFunction) {
-  const entry = data.catalog.find((e) => e.name === provider.name)
+  const entry = data.catalog.find((e) => e.name === apiKeyVendorName(provider.name))
   return {
     entry,
-    label: entry === undefined ? provider.name : vendorLabel(entry.name, entry.displayName),
-    vendor: entry === undefined ? new URL(provider.api_base_url).hostname : vendorBrand(entry.name, entry.vendor),
+    label: providerLabel(provider, entry),
     // The list this provider came from, so the breadcrumb leads back to the
     // half of Providers it belongs to rather than to the section root.
     listCrumb:
@@ -80,45 +85,9 @@ function framingOf(data: ProvidersData, provider: Provider, t: TFunction) {
   }
 }
 
-/** Accounts across every subscription provider, for the summary subtitle below. */
-const subscriptionAccountCountOf = (data: ProvidersData): number =>
-  [...data.subscriptions.values()].reduce((sum, s) => sum + s.accounts.length, 0)
-
-/**
- * The header subtitle.
- *
- * An api_key provider's page reports itself — the vendor and its own model
- * count — because each one is billed on its own. A subscription provider's
- * quota pools across the whole fleet, so its page reports the same
- * install-wide numbers Overview does instead of a figure specific to the
- * one account list below it; `data.counts` is the
- * server's own tally so the two screens never disagree, falling back to a
- * client-side count only when the overview call it rode in on failed.
- */
-function subtitleOf(data: ProvidersData, provider: Provider, shown: Provider, vendor: string, t: TFunction): string {
-  if (provider.auth_mode !== 'subscription') {
-    return t('providers.screen.apiKeySubtitle', {
-      label: vendor,
-      enabled: enabledCountOf(shown),
-      total: listedModelsOf(shown).length
-    })
-  }
-  const counts =
-    data.counts === null
-      ? {
-          providers: data.providers.length,
-          enabledModels: data.providers.reduce((sum, p) => sum + enabledCountOf(p), 0)
-        }
-      : data.counts
-  return t('providers.screen.summarySubtitle', {
-    providers: counts.providers,
-    models: counts.enabledModels,
-    accounts: subscriptionAccountCountOf(data)
-  })
-}
-
 export function ProviderDetailScreen() {
   const { t, i18n } = useTranslation()
+  const [connectionFor, setConnectionFor] = useState<string | null>(null)
   const { name } = useParams<{ name: string }>()
   const navigate = useNavigate()
   const { data, error, loading, reload, reloadBackground, cancelBackground } = useProvidersData()
@@ -177,7 +146,7 @@ export function ProviderDetailScreen() {
     )
   }
 
-  const { entry, label, vendor, listCrumb } = framingOf(data, provider, t)
+  const { entry, label, listCrumb } = framingOf(data, provider, t)
   const subscription = data.subscriptions.get(provider.name)
   const draft = edit !== null && edit.provider === provider.name ? edit.draft : null
   const editing = draft !== null
@@ -185,7 +154,8 @@ export function ProviderDetailScreen() {
   // switch staged in the table already shows as flipped.
   const shown = draft === null ? provider : applyDraft(provider, draft)
   const shownSubscription = applySubscriptionDraft(subscription, draft)
-  const plan = draft === null ? null : savePlan(provider, draft)
+  const invalidUrl = draft?.apiBaseUrl !== undefined && !isProviderBaseUrl(draft.apiBaseUrl.trim())
+  const plan = draft === null || invalidUrl ? null : savePlan(provider, draft)
   const stage = (change: (current: ProviderDraft) => ProviderDraft) =>
     setEdit((prev) => (prev === null ? prev : { ...prev, draft: change(prev.draft) }))
   const locked = busy || pending !== null
@@ -262,11 +232,18 @@ export function ProviderDetailScreen() {
   return (
     <Screen
       crumbs={[listCrumb, { label }]}
-      subtitle={subtitleOf(data, provider, shown, vendor, t)}
       actions={
         <>
           {/* Locked while editing, with Add: a refresh re-reads the page and
               Add leaves it, and an unsaved edit would go either way. */}
+          <RButton
+            variant='outline'
+            icon='ri-edit-2-line'
+            disabled={locked || editing}
+            onClick={() => setConnectionFor(provider.name)}
+          >
+            {t('providers.credentials.editConnection')}
+          </RButton>
           <RButton variant='outline' icon='ri-refresh-line' onClick={refresh} disabled={locked || editing}>
             {t('providers.screen.refresh')}
           </RButton>
@@ -309,11 +286,27 @@ export function ProviderDetailScreen() {
           onToggleModel={(model, next) => stage((d) => ({ ...d, models: { ...d.models, [model]: next } }))}
           onModelEffort={(model, next) => stage((d) => ({ ...d, efforts: { ...d.efforts, [model]: next } }))}
           onReplaceKey={(key) => stage((d) => ({ ...d, apiKey: key }))}
+          onBaseUrlChange={
+            isCustomProvider(provider.name, provider.auth_mode)
+              ? (apiBaseUrl) => stage((d) => ({ ...d, apiBaseUrl }))
+              : undefined
+          }
           onUseReset={spendReset}
           onReauthenticated={reload}
         />
         {pending === null ? null : <BusyOverlay label={pending} />}
       </div>
+      {connectionFor === provider.name ? (
+        <ProviderConnectionDialog
+          provider={provider}
+          label={label}
+          onClose={() => setConnectionFor(null)}
+          onSaved={() => {
+            setConnectionFor(null)
+            void reload()
+          }}
+        />
+      ) : null}
       {dialog}
     </Screen>
   )

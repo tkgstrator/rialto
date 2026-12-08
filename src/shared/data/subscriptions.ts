@@ -48,6 +48,15 @@ export const SUBSCRIPTION_PRESETS: SubscriptionPreset[] = [
     vendor: 'OpenAI',
     cli: 'Codex',
     credentialsPath: '~/.codex/auth.json'
+  },
+  {
+    id: 'gemini-cli',
+    label: 'Gemini',
+    description: 'Google AI Pro / Ultra subscription via the gemini CLI OAuth client',
+    apiBaseUrl: 'https://cloudcode-pa.googleapis.com/v1internal',
+    vendor: 'Google',
+    cli: 'Gemini',
+    credentialsPath: '~/.gemini/oauth_creds.json'
   }
 ]
 

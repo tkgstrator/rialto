@@ -11,6 +11,7 @@ import { getPrismaClient } from '../../db/client'
 import { AuthMode, type PrismaClient, type SubAccount } from '../../generated/prisma/client'
 import { logger } from '../../logger'
 import type { DiscoveredAccount } from '../../schemas/domain/subscription'
+import { type SubscriptionKind, subscriptionKindOfBaseUrl } from '../../shared/subscription-kind'
 import { assertReauthenticationIdentity, reauthenticationTarget } from '../account-reauthentication'
 import { decryptString, encryptionKey } from './crypto'
 import { buildAccountPayload, stableIdentityFor } from './discovery'
@@ -39,16 +40,13 @@ const upsertAccount = async (
 
 export const providersForKind = async (
   prisma: PrismaClient,
-  kind: 'claude' | 'codex'
+  kind: SubscriptionKind
 ): Promise<{ id: string; name: string; enabled: boolean }[]> => {
   const all = await prisma.provider.findMany({
     where: { authMode: AuthMode.subscription },
     select: { id: true, name: true, enabled: true, apiBaseUrl: true }
   })
-  return all.filter((p) => {
-    if (kind === 'claude') return p.apiBaseUrl.includes('anthropic.com')
-    return p.apiBaseUrl.includes('chatgpt.com') || p.apiBaseUrl.includes('openai.com/v1')
-  })
+  return all.filter((p) => subscriptionKindOfBaseUrl(p.apiBaseUrl) === kind)
 }
 
 /**
@@ -77,7 +75,7 @@ const enableOnFirstAccount = async (prisma: PrismaClient, providerId: string, na
  * answer success for both.
  */
 export const recordDiscoveredAccount = async (
-  kind: 'claude' | 'codex',
+  kind: SubscriptionKind,
   account: DiscoveredAccount,
   prisma: PrismaClient = getPrismaClient(),
   targetAccountId?: string

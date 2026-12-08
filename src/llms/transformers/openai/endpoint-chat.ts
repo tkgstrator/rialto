@@ -149,7 +149,7 @@ export class OpenAITransformer extends Transformer {
       delete (req as { max_tokens?: unknown }).max_tokens
     }
     const effort = provider.modelReasoningEfforts?.[req.model ?? '']
-    if (modelNeedsMaxCompletionTokens(req.model)) {
+    if (modelNeedsMaxCompletionTokens(req.model) || provider.modelSupportedEfforts?.[req.model] !== undefined) {
       // Chat Completions takes a scalar, including when the inbound Chat
       // surface was normalised into unified reasoning by the endpoint hook.
       const clientEffort = req.reasoning?.effort
@@ -158,6 +158,8 @@ export class OpenAITransformer extends Transformer {
     }
     // Chat rejects the unified Responses reasoning object.
     if ('reasoning' in req) delete req.reasoning
+    // Responses include selectors have no equivalent in Chat Completions.
+    if ('include' in req) delete req.include
     // Chat Completions has no namespace or Responses-style custom tool, so
     // either sent verbatim is a 400 for the whole request — and dropped,
     // a Lite caller's model runs with no tools at all. Lowered, they are

@@ -45,7 +45,7 @@ type VendorModelsResponse = z.infer<typeof VendorModelsResponseSchema>
  * describe are simply absent — the caller only writes what a vendor
  * confirmed.
  */
-const extractContextWindows = (data: VendorModelsResponse): Map<string, number> => {
+export const extractContextWindows = (data: VendorModelsResponse): Map<string, number> => {
   const out = new Map<string, number>()
   for (const m of data.data === undefined ? [] : data.data) {
     if (typeof m.id !== 'string' || m.id.length === 0) continue
@@ -153,7 +153,7 @@ export abstract class VendorProvider {
       return { error: 'no models endpoint configured for this vendor' }
     }
     const { url, headers } = buildAuthedRequest(this.modelsAuth, { kind: 'api_key', key: apiKey }, this.modelsEndpoint)
-    const res = await fetch(url, { headers })
+    const res = await fetch(url, { headers, signal: AbortSignal.timeout(10_000) })
     if (!res.ok) return { error: `${this.vendor} returned HTTP ${res.status}` }
     const parsed = VendorModelsResponseSchema.safeParse(await res.json())
     if (!parsed.success) return { error: `${this.vendor} returned an unrecognised response shape` }

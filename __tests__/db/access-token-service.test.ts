@@ -8,6 +8,8 @@
  * must not resolve as unscoped.
  */
 import { afterAll, beforeEach, describe, expect, test } from 'bun:test'
+import { z } from '@hono/zod-openapi'
+import { tokenFoldersRoute } from '../../src/api/access-tokens/folders'
 import { accessTokensRoute } from '../../src/api/access-tokens/route'
 import { getPrismaClient } from '../../src/db/client'
 import dayjs from '../../src/lib/dayjs'
@@ -96,9 +98,9 @@ describe('sumSpendByToken', () => {
   })
 
   test('an unpriced model leaves the token absent rather than reporting $0', () => {
-    // Subscription providers have no per-request price. Reporting zero
-    // would say the traffic was free; absent renders as a dash, which
-    // says the question was not answered.
+    // A model no API vendor prices. Reporting zero would say the traffic
+    // was free; absent renders as a dash, which says the question was not
+    // answered.
     const totals = sumSpendByToken([group({ model: 'claude-opus-5', inputTokens: 1_000_000 })], priceMap)
     expect(totals.has('tok1')).toBe(false)
   })
@@ -110,6 +112,47 @@ describe('sumSpendByToken', () => {
 })
 
 describe.skipIf(!HAS_DB)('access-token-service', () => {
+  test('folders can be nested and their defaults are copied only on issuance', async () => {
+    const folderBody = {
+      name: 'Parent',
+      parentId: null,
+      defaultPlanId: null,
+      defaultProviderMode: 'subscription_only'
+    }
+    const parentResponse = await tokenFoldersRoute.request('/api/access-token-folders', {
+      method: 'POST',
+      body: JSON.stringify(folderBody)
+    })
+    expect(parentResponse.status).toBe(200)
+    const parent = await parentResponse.json()
+    const childBody = { ...folderBody, name: 'Child', parentId: parent.id, defaultProviderMode: 'api_key_only' }
+    const child = await (
+      await tokenFoldersRoute.request('/api/access-token-folders', {
+        method: 'POST',
+        body: JSON.stringify(childBody)
+      })
+    ).json()
+    const issued = await issueAccessToken({ name: 'Nested', folderId: child.id })
+    expect(issued.token.folderId).toBe(child.id)
+    expect(issued.token.policy.providerMode).toBe('api_key_only')
+    const cycle = await tokenFoldersRoute.request(`/api/access-token-folders/${parent.id}`, {
+      method: 'PUT',
+      body: JSON.stringify({ ...folderBody, parentId: child.id })
+    })
+    expect(cycle.status).toBe(400)
+    const occupied = await tokenFoldersRoute.request(`/api/access-token-folders/${child.id}`, { method: 'DELETE' })
+    expect(occupied.status).toBe(409)
+    await updateAccessToken(issued.token.id, { folderId: parent.id })
+    expect((await resolveAccessToken(issued.plaintext))?.policy?.providerMode).toBe('api_key_only')
+    expect(
+      (await tokenFoldersRoute.request(`/api/access-token-folders/${child.id}`, { method: 'DELETE' })).status
+    ).toBe(200)
+    await deleteAccessToken(issued.token.id)
+    expect(
+      (await tokenFoldersRoute.request(`/api/access-token-folders/${parent.id}`, { method: 'DELETE' })).status
+    ).toBe(200)
+  })
+
   beforeEach(async () => {
     await resetDbTables()
     await getPrismaClient().accessToken.deleteMany({})
@@ -236,9 +279,9 @@ describe.skipIf(!HAS_DB)('access-token-service', () => {
       data: {
         sessionId: session.id,
         accessTokenId: token.id,
-        // No scraped price for this pair, which is every subscription
-        // model. The cost is unknowable; the token counts are not, and
-        // reporting them as absent would hide real traffic.
+        // No API vendor prices this model, so there is no twin to borrow
+        // a price from. The cost is unknowable; the token counts are not,
+        // and reporting them as absent would hide real traffic.
         provider: 'claude-code',
         model: 'claude-sonnet-5',
         inputTokens: 900,
@@ -250,6 +293,34 @@ describe.skipIf(!HAS_DB)('access-token-service', () => {
     expect(listed.costUsd).toBeNull()
     expect(listed.inputTokens).toBe(900)
     expect(listed.outputTokens).toBe(100)
+  })
+
+  test('subscription traffic costs what the same call through an API key would', async () => {
+    const { token } = await issueAccessToken({ name: 'subscription' })
+    const prisma = getPrismaClient()
+    const api = await prisma.provider.create({
+      data: { name: 'anthropic', apiBaseUrl: 'https://api.anthropic.com', authMode: 'api_key', apiStyle: 'anthropic' }
+    })
+    await prisma.model.create({
+      data: { providerId: api.id, name: 'claude-sonnet-5', enabled: true, inputPer1M: 3, outputPer1M: 15 }
+    })
+    const session = await prisma.session.create({ data: { id: 'sess-subscription' } })
+    await prisma.requestLog.create({
+      data: {
+        sessionId: session.id,
+        accessTokenId: token.id,
+        // The subscription row itself carries no price here; the cost
+        // comes from the API model of the same name.
+        provider: 'claude-code',
+        model: 'claude-sonnet-5',
+        inputTokens: 1_000_000,
+        outputTokens: 100_000
+      }
+    })
+
+    const [listed] = (await listAccessTokens()).tokens
+    // 1M input at $3 + 0.1M output at $15.
+    expect(listed.costUsd).toBeCloseTo(4.5, 6)
   })
 
   test('a token with no priced traffic reports null, not zero', async () => {
@@ -437,6 +508,60 @@ describe.skipIf(!HAS_DB)('access-token-service', () => {
     })
     expect(updated.status).toBe(200)
     expect((await updated.json()).surfaces).toEqual(['openai-chat', 'openai-images'])
+  })
+
+  test('per-model provider rules are stored with the token and survive a folder move', async () => {
+    const send = (method: string, path: string, body: unknown) =>
+      accessTokensRoute.fetch(
+        new Request(`http://local${path}`, {
+          method,
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(body)
+        })
+      )
+    const rules = [{ model: 'gpt-6-sol', mode: 'api_key_first' as const }]
+    const policy = {
+      restrictModels: false,
+      allowedModels: [],
+      providerMode: 'subscription_first',
+      modelProviderRules: rules
+    }
+    const issued = await send('POST', '/api/access-tokens', { name: 'ruled', policy })
+    expect(issued.status).toBe(200)
+    const IssuedShape = z.object({
+      token: z.object({ id: z.string().nonempty(), policy: z.object({ modelProviderRules: z.unknown() }) }),
+      plaintext: z.string().nonempty()
+    })
+    const { token, plaintext } = IssuedShape.parse(await issued.json())
+    expect(token.policy.modelProviderRules).toEqual(rules)
+    expect((await resolveAccessToken(plaintext))?.policy?.modelProviderRules).toEqual(rules)
+
+    const twice = await send('PATCH', `/api/access-tokens/${token.id}`, {
+      policy: { ...policy, modelProviderRules: [...rules, { ...rules[0], mode: 'subscription_only' }] }
+    })
+    expect(twice.status).toBe(400)
+
+    const folder = z.object({ id: z.string().nonempty() }).parse(
+      await (
+        await tokenFoldersRoute.request('/api/access-token-folders', {
+          method: 'POST',
+          body: JSON.stringify({
+            name: 'Keys',
+            parentId: null,
+            defaultPlanId: null,
+            defaultProviderMode: 'api_key_only'
+          })
+        })
+      ).json()
+    )
+    const moved = await updateAccessToken(token.id, { folderId: folder.id })
+    expect(moved?.policy.modelProviderRules).toEqual(rules)
+
+    const cleared = await send('PATCH', `/api/access-tokens/${token.id}`, {
+      policy: { ...policy, modelProviderRules: [] }
+    })
+    expect(cleared.status).toBe(200)
+    expect((await resolveAccessToken(plaintext))?.policy?.modelProviderRules).toEqual([])
   })
 
   test('scope can be changed without touching the secret', async () => {

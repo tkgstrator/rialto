@@ -31,6 +31,7 @@ import { providerExhaustionOf } from '../../services/routing-scheduler/provider-
 import { getActiveAccountForSession, releaseAccountForSession } from '../../services/session-account-router'
 import { type AccountUsageMap, getPerAccountUsage, windowBinds } from '../../services/subaccount-usage-store'
 import { getSubAccountTokensForKind } from '../../services/subscription-account-sync-service'
+import type { SubscriptionKind } from '../../shared/subscription-kind'
 import { errorShapeForPath } from './error-shape'
 import { type ResolvedInvocation, resolveInvocationForModel } from './invocation'
 import type { RoutePlan } from './route-plan'
@@ -141,9 +142,15 @@ export async function attemptChainEntry(chain: ChainCtx, model: string): Promise
       continue
     }
 
-    // Non-rate-limit upstream errors (auth, bad request, ...) surface
-    // verbatim — re-routing those would hide real problems.
-    if (!isRateLimited(err)) return { kind: 'done', response: forwarded }
+    // Anthropic reports depleted API-key credit as a 400 rather than a 429.
+    // Only its direct API-key endpoint gets the quota failover treatment.
+    const creditBalanceExhausted =
+      inv.provider.authMode === 'api_key' &&
+      new URL(inv.provider.api_base_url).hostname === 'api.anthropic.com' &&
+      isInsufficientQuota(err)
+
+    // Other upstream 4xx errors (auth, bad request, ...) surface verbatim.
+    if (!isRateLimited(err) && !creditBalanceExhausted) return { kind: 'done', response: forwarded }
 
     lastForwarded = forwarded
 
@@ -232,7 +239,7 @@ const NEAR_LIMIT_PCT = 90
  */
 export function earliestResetUntil(
   usage: AccountUsageMap,
-  kind: 'claude' | 'codex',
+  kind: SubscriptionKind,
   requestedModel: string | undefined,
   now: number
 ): number | undefined {

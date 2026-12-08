@@ -129,6 +129,10 @@ export function zoneName(at: string, locale: string, timeZone?: string): string 
 
 /** A window's reset instant in the viewer's zone: "Sep 29, 18:00 JST". */
 export function fmtResetAt(iso: string, locale: string, timeZone?: string): string {
+  // The mock reads "Sep 29, 18:00 JST". ICU (Bun's, at least) puts "at"
+  // between the date and the clock for an `en`-shaped locale, so the two
+  // halves are formatted separately and joined with the comma the mock
+  // uses; the clock alone carries no "at".
   const clock = new Intl.DateTimeFormat(locale, {
     timeZone,
     month: 'short',
@@ -137,7 +141,7 @@ export function fmtResetAt(iso: string, locale: string, timeZone?: string): stri
     minute: '2-digit',
     hourCycle: 'h23'
   }).format(dayjs(iso).toDate())
-  return `${clock} ${zoneName(iso, locale, timeZone)}`
+  return `${clock.replace(/ at /, ', ')} ${zoneName(iso, locale, timeZone)}`
 }
 
 /** Spend as the windows show it, always to the cent: "$0.84", "$10.00". */

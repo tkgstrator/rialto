@@ -4,6 +4,7 @@ import { HTTPException } from 'hono/http-exception'
 import { ZodError } from 'zod'
 import { accessCheckRoute } from './api/access-check/route'
 import { accessLog } from './api/access-log'
+import { tokenFoldersRoute } from './api/access-tokens/folders'
 import { accessTokensRoute } from './api/access-tokens/route'
 import { adminAuth, inboundProxyAuth } from './api/api-key-auth'
 import { catalogRoute } from './api/catalog/route'
@@ -23,6 +24,7 @@ import { plansRoute } from './api/plans/route'
 import { providerModelRoute } from './api/providers/[name]/models/[model]/route'
 import { providerByNameRoute } from './api/providers/[name]/route'
 import { customProviderRoute } from './api/providers/custom/route'
+import { providerPrioritiesRoute } from './api/providers/priorities'
 import { providersRoute } from './api/providers/route'
 import { providersTestRoute } from './api/providers/test/route'
 import { refreshModelsRoute } from './api/refresh-models/route'
@@ -41,6 +43,7 @@ import { audioRoute } from './api/v1/audio'
 import { countTokensRoute } from './api/v1/count-tokens'
 import { v1ModelsRoute } from './api/v1/models-list'
 import { v1Route } from './api/v1/route'
+import { geminiModelsRoute } from './api/v1beta/models-list'
 import { INBOUND_MOUNT_PREFIXES } from './llms/inbound/surfaces'
 import { logger, syncLoggerFromEnv } from './logger'
 import { startAuthHealthCheck } from './services/auth-health-job'
@@ -191,6 +194,7 @@ app.route('/', providerModelRoute)
 app.route('/', providersTestRoute)
 app.route('/', modelsRoute)
 app.route('/', modelProviderPrioritiesRoute)
+app.route('/', providerPrioritiesRoute)
 app.route('/', modelTestRoute)
 app.route('/', modelTestAllRoute)
 app.route('/', scrapePricesRoute)
@@ -199,6 +203,7 @@ app.route('/', overviewRoute)
 app.route('/', inboundSurfacesRoute)
 app.route('/', identityRoute)
 app.route('/', accessTokensRoute)
+app.route('/', tokenFoldersRoute)
 app.route('/', plansRoute)
 app.route('/', accessCheckRoute)
 app.route('/', storageRoute)
@@ -207,6 +212,9 @@ app.route('/', oauthRoute)
 // OpenAI-compat GET /v1/models — mounted BEFORE v1Route so the wildcard
 // POST handler inside v1Route never has a chance to swallow it.
 app.route('/', v1ModelsRoute)
+// Gemini-native GET /v1beta/models (ListModels) and /v1beta/models/:model
+// (GetModel). GET only, so it cannot collide with the surface's POST mount.
+app.route('/', geminiModelsRoute)
 // Anthropic POST /v1/messages/count_tokens — same ordering requirement:
 // v1Route's `/v1/*` fail-closed lane would answer 404 for it otherwise.
 app.route('/', countTokensRoute)

@@ -50,7 +50,7 @@ export type SseAggregator = (response: Response) => Promise<Record<string, unkno
 
 export interface InboundSurface {
   id: SurfaceId
-  /** Image generation has its own JSON-only handler, not the completion pipeline. */
+  /** Image requests have dedicated handlers, not the completion pipeline. */
   operation: 'completion' | 'image'
   /**
    * Display path, and the pattern `surfaceForPath` matches against. For
@@ -185,6 +185,10 @@ export interface CatalogPath {
 
 export const CATALOG_PATHS: readonly CatalogPath[] = [
   { path: '/v1/models', auth: 'bearer', errorShape: 'openai' },
+  // Gemini ListModels (`@google/genai` `models.list`). The collection path
+  // itself, not a child: `/v1beta/models/<id>` (GetModel) already falls
+  // under the gemini surface's glob and its scope check.
+  { path: '/v1beta/models', auth: 'google', errorShape: 'google' },
   // Anthropic's pre-flight size check. Not a completion, so not a surface —
   // but it still has to answer in the Anthropic SDK's auth convention and
   // error envelope, which is what this list carries.
@@ -226,8 +230,13 @@ export function surfaceById(id: string): InboundSurface | undefined {
  * off the descriptor rather than a hardcoded `/v1beta/` test so a fifth
  * globbed surface resolves without editing this function.
  */
+export const IMAGE_EDIT_PATH = '/v1/images/edits'
+export const DECISIONS_PATH = '/v1/decisions'
+
 export function surfaceForPath(path: string | undefined): InboundSurface | undefined {
   if (typeof path !== 'string' || path.length === 0) return undefined
+  if (path === DECISIONS_PATH) return surfaceById('openai-responses')
+  if (path === IMAGE_EDIT_PATH) return surfaceById('openai-images')
   for (const surface of INBOUND_SURFACES) {
     if (surface.path === path) return surface
     // '/v1beta/models/*' matches anything under '/v1beta/models/'.

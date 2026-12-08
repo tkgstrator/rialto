@@ -28,9 +28,15 @@ import { TokenizerRegistry } from '../../src/llms/registry/tokenizer'
 import { TransformerRegistry } from '../../src/llms/registry/transformer'
 import { AnthropicTransformer } from '../../src/llms/transformers/anthropic'
 import { GeminiTransformer } from '../../src/llms/transformers/gemini'
-import { OpenAIResponsesTransformer, OpenAITransformer } from '../../src/llms/transformers/openai'
+import {
+  CodexOauthTransformer,
+  OpenAIResponsesTransformer,
+  OpenAITransformer
+} from '../../src/llms/transformers/openai'
 import type { TokenPlan } from '../../src/services/access-token-service'
 import { __setSurfacesForTests, invalidateSurfaceCache } from '../../src/services/inbound-surface-service'
+
+import { allowsTokenModel, DEFAULT_TOKEN_POLICY, type TokenPolicy } from '../../src/shared/access-token-policy'
 
 const log = pino({ level: 'silent' })
 
@@ -53,16 +59,36 @@ const PROVIDERS = [
   }
 ]
 
-async function buildContext(): Promise<LlmsContext> {
+const TEST_PROVIDERS = [
+  {
+    name: 'openai',
+    auth_mode: 'api_key',
+    api_style: 'openai_chat',
+    api_key: 'test',
+    api_base_url: 'https://api.openai.com/v1/chat/completions',
+    models: ['shared']
+  },
+  {
+    name: 'codex',
+    auth_mode: 'subscription',
+    api_style: 'openai_responses',
+    api_key: 'test',
+    api_base_url: 'https://chatgpt.com/backend-api/codex',
+    models: ['shared']
+  }
+] satisfies Parameters<ProviderRegistry['registerFromConfig']>[0]
+
+async function buildContext(extraProviders: typeof TEST_PROVIDERS = []): Promise<LlmsContext> {
   const transformers = new TransformerRegistry(log)
   transformers.registerMany([
     new AnthropicTransformer(),
     new OpenAITransformer(),
     new OpenAIResponsesTransformer(),
-    new GeminiTransformer()
+    new GeminiTransformer(),
+    new CodexOauthTransformer()
   ])
   const providers = new ProviderRegistry(transformers, log)
-  providers.registerFromConfig(PROVIDERS)
+  providers.registerFromConfig([...PROVIDERS, ...extraProviders])
   const tokenizers = new TokenizerRegistry(log)
   await tokenizers.initialize()
   const config = new ConfigStore({ Providers: PROVIDERS, providers: PROVIDERS })
@@ -74,9 +100,15 @@ async function buildContext(): Promise<LlmsContext> {
 async function plan(
   path: string,
   body: Record<string, unknown>,
-  inbound: { headers?: Record<string, string>; tokenId?: string; plan?: TokenPlan } = {}
+  inbound: {
+    headers?: Record<string, string>
+    tokenId?: string
+    plan?: TokenPlan
+    policy?: TokenPolicy
+    sharedProviders?: boolean
+  } = {}
 ): Promise<RoutePlan | Response> {
-  const ctx = await buildContext()
+  const ctx = await buildContext(inbound.sharedProviders ? TEST_PROVIDERS : [])
   const app = new Hono()
   const captured: { value: RoutePlan | Response | null } = { value: null }
   app.post('/*', async (c) => {
@@ -87,6 +119,7 @@ async function plan(
         id: inbound.tokenId,
         name: 'test',
         surfaces: [],
+        policy: inbound.policy,
         plan: inbound.plan === undefined ? null : inbound.plan
       })
     captured.value = await buildRoutePlan(c, ctx)
@@ -372,4 +405,125 @@ describe('a token on a plan', () => {
     const result = asPlan(await plan('/v1/messages', { model: OPUS, messages: prompt }, { tokenId: 'tok-open' }))
     expect(result.primaryModel).toBe(OPUS)
   })
+})
+
+test('a token selects the billing method, and only a Prefer mode falls back across methods', async () => {
+  const body = { model: 'shared', messages: [] }
+  const scoped = { tokenId: 'test', sharedProviders: true }
+  const strict = { ...DEFAULT_TOKEN_POLICY, providerMode: 'subscription_only' as const }
+  const subscription = asPlan(await plan('/v1/chat/completions', body, { ...scoped, policy: strict }))
+  expect(subscription.primaryModel).toBe('codex,shared')
+  expect(subscription.fallbacks).toEqual([])
+  const prefer = { ...DEFAULT_TOKEN_POLICY, providerMode: 'subscription_first' as const }
+  const fallback = asPlan(await plan('/v1/chat/completions', body, { ...scoped, policy: prefer }))
+  expect(fallback.primaryModel).toBe('codex,shared')
+  expect(fallback.fallbacks).toEqual(['openai,shared'])
+  const api = { ...DEFAULT_TOKEN_POLICY, providerMode: 'api_key_only' as const }
+  expect(asPlan(await plan('/v1/chat/completions', body, { ...scoped, policy: api })).primaryModel).toBe(
+    'openai,shared'
+  )
+  expect(
+    asResponse(await plan('/v1/chat/completions', { ...body, model: 'codex,shared' }, { ...scoped, policy: api }))
+      .status
+  ).toBe(403)
+  expect(
+    asResponse(
+      await plan('/v1/chat/completions', body, {
+        ...scoped,
+        policy: { ...api, restrictModels: true, allowedModels: [] }
+      })
+    ).status
+  ).toBe(403)
+  expect(
+    asResponse(
+      await plan('/v1/chat/completions', body, {
+        ...scoped,
+        policy: api,
+        plan: { models: ['codex,shared'], defaultModel: 'codex,shared', limits: LIMITS }
+      })
+    ).status
+  ).toBe(400)
+  __setSurfacesForTests({ 'openai-chat': ['codex,shared'] })
+  const allowedFallback = asPlan(await plan('/v1/chat/completions', body, { ...scoped, policy: prefer }))
+  expect(allowedFallback.primaryModel).toBe('openai,shared')
+})
+
+test('a per-model rule overrides the token-wide billing method for that model only', async () => {
+  const body = { model: 'shared', messages: [] }
+  const scoped = { tokenId: 'test', sharedProviders: true }
+  const tokenWide = { ...DEFAULT_TOKEN_POLICY, providerMode: 'subscription_first' as const }
+
+  const apiOnly = {
+    ...tokenWide,
+    modelProviderRules: [{ model: 'shared', mode: 'api_key_only' as const }]
+  }
+  const served = asPlan(await plan('/v1/chat/completions', body, { ...scoped, policy: apiOnly }))
+  expect(served.primaryModel).toBe('openai,shared')
+  // The token falls back across methods; this model's rule does not.
+  expect(served.fallbacks).toEqual([])
+  expect(
+    asResponse(await plan('/v1/chat/completions', { ...body, model: 'codex,shared' }, { ...scoped, policy: apiOnly }))
+      .status
+  ).toBe(403)
+
+  const preferApi = {
+    ...tokenWide,
+    modelProviderRules: [{ model: 'shared', mode: 'api_key_first' as const }]
+  }
+  const ordered = asPlan(await plan('/v1/chat/completions', body, { ...scoped, policy: preferApi }))
+  expect(ordered.primaryModel).toBe('openai,shared')
+  expect(ordered.fallbacks).toEqual(['codex,shared'])
+
+  // A rule for some other model leaves this one on the token's setting.
+  const elsewhere = {
+    ...tokenWide,
+    modelProviderRules: [{ model: 'other', mode: 'api_key_only' as const }]
+  }
+  const untouched = asPlan(await plan('/v1/chat/completions', body, { ...scoped, policy: elsewhere }))
+  expect(untouched.primaryModel).toBe('codex,shared')
+  expect(untouched.fallbacks).toEqual(['openai,shared'])
+})
+
+test("a rule reorders a plan's default model even when the token follows system priorities", async () => {
+  const scoped = { tokenId: 'test', sharedProviders: true }
+  const tokenPlan = { models: ['codex,shared', 'openai,shared'], defaultModel: 'codex,shared', limits: LIMITS }
+  const system = asPlan(await plan('/v1/chat/completions', { messages: [] }, { ...scoped, plan: tokenPlan }))
+  expect(system.primaryModel).toBe('codex,shared')
+  const ruled = {
+    ...DEFAULT_TOKEN_POLICY,
+    modelProviderRules: [{ model: 'shared', mode: 'api_key_first' as const }]
+  }
+  const result = asPlan(
+    await plan('/v1/chat/completions', { messages: [] }, { ...scoped, plan: tokenPlan, policy: ruled })
+  )
+  expect(result.primaryModel).toBe('openai,shared')
+})
+
+test('a token limited to an OpenAI model rejects the same model on Codex', async () => {
+  const scope = {
+    tokenId: 'vendor-model',
+    sharedProviders: true,
+    policy: { ...DEFAULT_TOKEN_POLICY, restrictModels: true, allowedModels: ['openai,shared'] }
+  }
+  const body = { model: 'shared', messages: [] }
+  const result = asPlan(await plan('/v1/chat/completions', body, scope))
+  expect(result.primaryModel).toBe('openai,shared')
+  expect(result.fallbacks).toEqual([])
+  const denied = asResponse(await plan('/v1/chat/completions', { ...body, model: 'codex,shared' }, scope))
+  expect(denied.status).toBe(403)
+})
+
+test('vendor model restrictions permit every API key for the selected vendor', () => {
+  const policy = { ...DEFAULT_TOKEN_POLICY, restrictModels: true, allowedModels: ['anthropic,shared'] }
+  for (const name of ['anthropic', `anthropic-key-${'a'.repeat(32)}`, `anthropic-key-${'b'.repeat(32)}`]) {
+    expect(allowsTokenModel(policy, 'shared', { provider: name, authMode: 'api_key' })).toBe(true)
+  }
+  expect(allowsTokenModel(policy, 'shared', { provider: 'claude-code', authMode: 'subscription' })).toBe(false)
+  expect(allowsTokenModel(policy, 'other', { provider: 'anthropic', authMode: 'api_key' })).toBe(false)
+  expect(
+    allowsTokenModel({ ...policy, allowedModels: ['shared'] }, 'shared', {
+      provider: 'openai',
+      authMode: 'api_key'
+    })
+  ).toBe(true)
 })
