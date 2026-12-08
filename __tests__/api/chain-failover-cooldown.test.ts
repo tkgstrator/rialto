@@ -21,6 +21,7 @@ import {
   type AccountUsageMap,
   CLAUDE_METRICS,
   CODEX_METRICS,
+  geminiMetricKey,
   type Metric,
   scopedMetricKey
 } from '../../src/services/subaccount-usage-store'
@@ -171,4 +172,41 @@ test('an unreadable model falls back to the account-wide windows', () => {
     NOW
   )
   expect(until).toBe(weeklyReset.valueOf())
+})
+
+// Gemini meters each model on its own daily counter and has no
+// account-wide window at all, so `windowBinds` answers differently here:
+// a named model only matches its own window, and an unknown model matches
+// every window (a spent model is worth cooling the account for, rather
+// than re-probing it blind).
+const GEMINI_PRO = geminiMetricKey('gemini-3-pro')
+
+test('a spent Gemini model window parks the account for that model', () => {
+  const reset = inHours(6)
+  const until = earliestResetUntil(
+    usage([
+      [GEMINI_PRO, { percent: 100, resetAt: reset }],
+      [geminiMetricKey('gemini-3-flash'), HEALTHY]
+    ]),
+    'gemini',
+    'gemini-3-pro',
+    NOW
+  )
+  expect(until).toBe(reset.valueOf())
+})
+
+test('a spent Gemini window for another model does not park this one', () => {
+  const until = earliestResetUntil(
+    usage([[geminiMetricKey('gemini-3-flash'), { percent: 100, resetAt: inHours(6) }]]),
+    'gemini',
+    'gemini-3-pro',
+    NOW
+  )
+  expect(until).toBeUndefined()
+})
+
+test('a Gemini request with no model still credits every spent window', () => {
+  const reset = inHours(6)
+  const until = earliestResetUntil(usage([[GEMINI_PRO, { percent: 100, resetAt: reset }]]), 'gemini', undefined, NOW)
+  expect(until).toBe(reset.valueOf())
 })

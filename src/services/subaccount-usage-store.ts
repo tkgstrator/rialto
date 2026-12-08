@@ -18,7 +18,8 @@
 import { getPrismaClient } from '../db/client'
 import type { PrismaClient } from '../generated/prisma/client'
 import dayjs from '../lib/dayjs'
-import type { ClaudeUsage, CodexUsage } from '../schemas/api/usage'
+import type { ClaudeUsage, CodexUsage, GeminiUsage } from '../schemas/api/usage'
+import type { SubscriptionKind } from '../shared/subscription-kind'
 // Window keys mirror the strings UsageSnapshot uses so the two tables
 // stay aligned at the metric layer.
 export const CLAUDE_METRICS = {
@@ -49,13 +50,21 @@ export const CODEX_METRICS = {
   secondary: 'codex.secondary'
 } as const
 
+// Gemini meters each model on its own daily counter. Every window is
+// per-model, so the key carries the model id and the slug decides which
+// requests the window binds.
+const GEMINI_MODEL_PREFIX = 'gemini.model.' as const
+type GeminiModelMetric = `${typeof GEMINI_MODEL_PREFIX}${string}`
+export const geminiMetricKey = (modelId: string): GeminiModelMetric =>
+  `${GEMINI_MODEL_PREFIX}${modelId.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`
+
 export type ClaudeMetric = (typeof CLAUDE_METRICS)[keyof typeof CLAUDE_METRICS]
 export type CodexMetric = (typeof CODEX_METRICS)[keyof typeof CODEX_METRICS]
 // Scoped-model metric keys (e.g. `claude.seven_day_scoped.fable`) are
 // generated at runtime from the API's `display_name`, so the wider
 // `Metric` union has to admit any string that starts with the scoped
 // prefix in addition to the fixed enums.
-export type Metric = ClaudeMetric | CodexMetric | ScopedMetric
+export type Metric = ClaudeMetric | CodexMetric | ScopedMetric | GeminiModelMetric
 
 const toDate = (iso: string | null): Date | null => {
   if (!iso) return null
@@ -136,6 +145,14 @@ const codexRowsFor = (subAccountId: string, u: CodexUsage): PerAccountRow[] => {
   return rows
 }
 
+const geminiRowsFor = (subAccountId: string, u: GeminiUsage): PerAccountRow[] =>
+  u.windows.map((w) => ({
+    subAccountId,
+    metric: geminiMetricKey(w.modelId),
+    percent: w.utilization,
+    resetAt: toDate(w.resetsAt)
+  }))
+
 // Upsert one usage row keyed by (subAccountId, metric). Splitting upserts
 // into individual writes (rather than one createMany) is necessary
 // because Prisma can't express a multi-column on-conflict in createMany.
@@ -156,11 +173,13 @@ const upsertRow = async (prisma: PrismaClient, row: PerAccountRow): Promise<void
 export async function recordPerAccountUsage(
   claude: Array<{ subAccountId: string; usage: ClaudeUsage }>,
   codex: Array<{ subAccountId: string; usage: CodexUsage }>,
-  prisma: PrismaClient = getPrismaClient()
+  prisma: PrismaClient = getPrismaClient(),
+  gemini: Array<{ subAccountId: string; usage: GeminiUsage }> = []
 ): Promise<void> {
   const rows: PerAccountRow[] = []
   for (const { subAccountId, usage } of claude) rows.push(...claudeRowsFor(subAccountId, usage))
   for (const { subAccountId, usage } of codex) rows.push(...codexRowsFor(subAccountId, usage))
+  for (const { subAccountId, usage } of gemini) rows.push(...geminiRowsFor(subAccountId, usage))
   for (const row of rows) await upsertRow(prisma, row)
 }
 
@@ -195,14 +214,18 @@ export async function recordPerAccountUsage(
  * Fable 429 came to be cooled down for five minutes instead of until the
  * weekly reset.
  */
-const belongsToKind = (metric: Metric, kind: 'claude' | 'codex'): boolean =>
-  kind === 'claude' ? metric.startsWith('claude.') : metric.startsWith('codex.')
+const belongsToKind = (metric: Metric, kind: SubscriptionKind): boolean => {
+  if (kind === 'claude') return metric.startsWith('claude.')
+  if (kind === 'codex') return metric.startsWith('codex.')
+  return metric.startsWith(GEMINI_MODEL_PREFIX)
+}
 
 // The model slug a per-model window is about, or null when the window is
 // account-wide.
 const perModelSlugOf = (metric: Metric): string | null => {
   if (metric === CLAUDE_METRICS.seven_day_sonnet) return 'sonnet'
   if (metric === CLAUDE_METRICS.seven_day_opus) return 'opus'
+  if (metric.startsWith(GEMINI_MODEL_PREFIX)) return metric.slice(GEMINI_MODEL_PREFIX.length)
   return scopedMetricModel(metric)
 }
 
@@ -218,13 +241,15 @@ const squash = (value: string): string => value.toLowerCase().replace(/[^a-z0-9]
  * An unknown model falls back to account-wide windows only: guessing
  * wrong either parks a usable account or picks one guaranteed to 429,
  * whereas the account-wide windows are never the wrong answer, only an
- * incomplete one.
+ * incomplete one. Gemini has no account-wide window at all, so there the
+ * fallback is every window: a spent model is worth cooling the account
+ * for rather than re-probing it blind.
  */
-export function windowBinds(metric: Metric, kind: 'claude' | 'codex', requestedModel: string | undefined): boolean {
+export function windowBinds(metric: Metric, kind: SubscriptionKind, requestedModel: string | undefined): boolean {
   if (!belongsToKind(metric, kind)) return false
   const slug = perModelSlugOf(metric)
   if (slug === null) return true
-  if (requestedModel === undefined) return false
+  if (requestedModel === undefined) return kind === 'gemini'
   return squash(requestedModel).includes(squash(slug))
 }
 

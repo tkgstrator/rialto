@@ -25,13 +25,17 @@ import dayjs from '../lib/dayjs'
 import { logger } from '../logger'
 import type { DiscoveredAccount } from '../schemas/domain/subscription'
 import type { ClaudeOAuthProfile } from '../schemas/wire/oauth'
+import { type SubscriptionKind, subscriptionKindName } from '../shared/subscription-kind'
 import { refreshClaudeToken } from './claude-oauth-service'
 import { fetchClaudeProfile } from './claude-profile-service'
+import { CodeAssistError, loadCodeAssistProject, loadCodeAssistTier } from './code-assist/client'
 import { refreshCodexToken } from './codex-auth/oauth'
+import { exchangeGoogleCode, fetchGoogleUserInfo, refreshGoogleToken } from './google-oauth-service'
 import { syncConnectedCodexModels } from './model-sync-service'
 import { providersForKind } from './subscription-account-sync/persist'
 import {
   buildCodexDiscoveredAccount,
+  buildGeminiDiscoveredAccount,
   claudeAccountFromProfile,
   recordDiscoveredAccount
 } from './subscription-account-sync-service'
@@ -91,20 +95,19 @@ const verify = async <Tokens extends { refreshToken: string }, T>(
   return { tokens: rotated, probe: await probe(rotated), rotated: true }
 }
 
-const noProviderError = (kind: 'claude' | 'codex'): AccountConnectError =>
+const noProviderError = (kind: SubscriptionKind): AccountConnectError =>
   new AccountConnectError(
     400,
-    `There is no ${kind === 'claude' ? 'Claude' : 'Codex'} subscription provider to add this account to. Add the provider first.`
+    `There is no ${subscriptionKindName(kind)} subscription provider to add this account to. Add the provider first.`
   )
 
 // The check storeVerified would fail on, made before a refresh token is spent.
-const providerCheck =
-  (kind: 'claude' | 'codex', prismaOverride: PrismaClient | undefined) => async (): Promise<void> => {
-    const prisma = prismaOverride === undefined ? getPrismaClient() : prismaOverride
-    if ((await providersForKind(prisma, kind)).length === 0) throw noProviderError(kind)
-  }
+const providerCheck = (kind: SubscriptionKind, prismaOverride: PrismaClient | undefined) => async (): Promise<void> => {
+  const prisma = prismaOverride === undefined ? getPrismaClient() : prismaOverride
+  if ((await providersForKind(prisma, kind)).length === 0) throw noProviderError(kind)
+}
 
-const refusalError = (vendor: 'Claude' | 'Codex', probe: Refusal): AccountConnectError =>
+const refusalError = (vendor: 'Claude' | 'Codex' | 'Google', probe: Refusal): AccountConnectError =>
   probe.kind === 'rejected'
     ? new AccountConnectError(
         400,
@@ -117,7 +120,7 @@ const refusalError = (vendor: 'Claude' | 'Codex', probe: Refusal): AccountConnec
 
 // Write the verified account, mark it live, then read its windows.
 const storeVerified = async (
-  kind: 'claude' | 'codex',
+  kind: SubscriptionKind,
   account: DiscoveredAccount,
   prismaOverride: PrismaClient | undefined,
   targetAccountId?: string
@@ -308,4 +311,108 @@ export async function connectCodexAccount(
     logger.warn({ err }, '[subaccount] connected, but model discovery failed')
   }
   return ids
+}
+
+interface GeminiProbeValue {
+  sub: string
+  email?: string
+  name?: string
+  plan: string | null
+  project: string
+}
+
+export interface GeminiConnectTokens {
+  accessToken: string
+  refreshToken: string
+  idToken: string | null
+  scopes: string[]
+  /** Epoch ms the access token expires, when the grant said. */
+  expiresAt: number | null
+}
+
+/**
+ * Prove the tokens, then store the account with the Cloud project it is
+ * onboarded to.
+ *
+ * The project is the whole point of the probe: `:loadCodeAssist` both proves
+ * the credentials (401 / 403 is its verdict) and answers with the project —
+ * Google provisions one for an AI Pro / Ultra account, and a Standard /
+ * Enterprise seat has to be told the operator's own `projectId` up front.
+ * An account without one could connect and then never address the backend.
+ */
+export async function connectGeminiAccount(
+  tokens: GeminiConnectTokens,
+  projectId: string | null = null,
+  prisma?: PrismaClient,
+  targetAccountId?: string
+): Promise<string[]> {
+  const probe = async (candidate: GeminiConnectTokens): Promise<Probe<GeminiProbeValue>> => {
+    // The project lookup doubles as the credential probe: a refused token
+    // answers 401 / 403 here before userinfo is ever asked.
+    let project = projectId
+    if (project === null) {
+      try {
+        project = await loadCodeAssistProject(candidate.accessToken)
+      } catch (err) {
+        if (!(err instanceof CodeAssistError)) return { kind: 'unreachable', status: null }
+        const status = err.status
+        return isRefusal(status) ? { kind: 'rejected', status } : { kind: 'unreachable', status }
+      }
+    }
+    const userInfo = await probeUserInfo(candidate.accessToken)
+    if (userInfo.kind !== 'ok') return userInfo
+    // The tier rides in the same answer as the project: a tierless account
+    // is not onboarded, so an entered project that is never saved would
+    // connect and then fail on the very next request.
+    const { plan, project: resolved } = await loadCodeAssistTier(candidate.accessToken, project)
+    if (resolved === null) {
+      throw new AccountConnectError(
+        400,
+        'This Google account is not onboarded to Code Assist, so there is no project to send requests to. Enter the Cloud project id (a Gemini Code Assist Standard / Enterprise seat) and try again.'
+      )
+    }
+    return { kind: 'ok', value: { ...userInfo.value, plan, project: resolved } }
+  }
+
+  const refresh = async (current: GeminiConnectTokens): Promise<GeminiConnectTokens | null> => {
+    try {
+      const grant = await refreshGoogleToken(current.refreshToken)
+      return {
+        ...current,
+        accessToken: grant.access_token,
+        refreshToken: grant.refresh_token ?? current.refreshToken,
+        idToken: grant.id_token ?? current.idToken,
+        expiresAt: grant.expires_in === undefined ? null : dayjs().add(grant.expires_in, 'second').valueOf()
+      }
+    } catch {
+      return null
+    }
+  }
+
+  const result = await verify(tokens, probe, refresh, providerCheck('gemini', prisma))
+  if (result.probe.kind !== 'ok') throw refusalError('Google', result.probe)
+  const value = result.probe.value
+  const account = buildGeminiDiscoveredAccount({
+    accessToken: result.tokens.accessToken,
+    refreshToken: result.tokens.refreshToken,
+    idToken: result.tokens.idToken,
+    scopes: result.tokens.scopes,
+    expiresAt: result.tokens.expiresAt === null ? null : dayjs(result.tokens.expiresAt).toDate(),
+    userInfo: { sub: value.sub, email: value.email, name: value.name },
+    plan: value.plan,
+    projectId: value.project
+  })
+  return storeVerified('gemini', account, prisma, targetAccountId)
+}
+
+// Userinfo probe with the same 401 / 403 verdict as the other vendors'.
+const probeUserInfo = async (accessToken: string): Promise<Probe<{ sub: string; email?: string; name?: string }>> => {
+  try {
+    const info = await fetchGoogleUserInfo(accessToken)
+    return { kind: 'ok', value: info }
+  } catch (err) {
+    const match = /(\d{3})/.exec(err instanceof Error ? err.message : '')
+    const status = match === null ? null : Number.parseInt(match[1], 10)
+    return status !== null && isRefusal(status) ? { kind: 'rejected', status } : { kind: 'unreachable', status }
+  }
 }

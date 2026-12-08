@@ -25,6 +25,12 @@ export interface PendingOAuthFlow {
   provider: string
   createdAt: number
   targetAccountId?: string
+  // Extra OAuth parameters, kept for providers whose authorize URL needs
+  // more than the shared set. Gemini sets `access_type=offline` here: the
+  // token endpoint only issues a refresh_token when the authorize request
+  // asked for offline access, and without one the account dies with its
+  // first access token.
+  extra?: Record<string, string>
 }
 
 const pendingFlows = new Map<string, PendingOAuthFlow>()
@@ -37,6 +43,14 @@ export const oauthFlowResult = (state: string): OAuthFlowResult => {
     return { status: 'expired' }
   }
   return entry.result
+}
+
+// The flow's `extra` parameters, for the token exchange. One-shot flows
+// are consumed by the callback, so the exchange reads them back here
+// while the entry is still live rather than carrying them in the URL.
+export const pendingFlowExtra = (state: string): Record<string, string> => {
+  const flow = pendingFlows.get(state)
+  return flow?.extra === undefined ? {} : flow.extra
 }
 
 export const completeOAuthFlow = (state: string, error?: string): void => {

@@ -44,7 +44,7 @@ export interface ProviderWindows {
   label: string
   /** The Provider row name, when it says something the label does not. */
   name: string | null
-  kind: 'claude' | 'codex' | 'other'
+  kind: 'claude' | 'codex' | 'gemini' | 'other'
   accounts: AccountWindows[]
 }
 
@@ -81,9 +81,24 @@ export interface CodexUsageWire {
   capturedAt: string
 }
 
+export interface GeminiUsageWindowWire {
+  modelId: string
+  utilization: number
+  resetsAt: string | null
+}
+
+export interface GeminiUsageWire {
+  subAccountId: string
+  accountLabel: string
+  plan: string | null
+  windows: GeminiUsageWindowWire[]
+  capturedAt: string
+}
+
 export interface UsageWire {
   claude: ClaudeUsageWire[]
   codex: CodexUsageWire[]
+  gemini: GeminiUsageWire[]
 }
 
 /** Translation keys the window labels resolve through. */
@@ -92,13 +107,15 @@ export const WINDOW_LABEL_KEYS = {
   sevenDay: 'activity.usage.windowSevenDay',
   sevenDayScoped: 'activity.usage.windowSevenDayScoped',
   primary: 'activity.usage.windowPrimary',
-  secondary: 'activity.usage.windowSecondary'
+  secondary: 'activity.usage.windowSecondary',
+  dailyScoped: 'activity.usage.windowDailyScoped'
 } as const
 
 type Translate = (key: string) => string
 
 const FIVE_HOURS_S = 5 * 60 * 60
 const SEVEN_DAYS_S = 7 * 24 * 60 * 60
+const DAY_S = 24 * 60 * 60
 const STALE_USAGE_MS = 15 * 60 * 1000
 
 const paceOf = (pct: number, reset: string | null, seconds: number | null, observed: string): number | null => {
@@ -211,12 +228,28 @@ const codexWindows = (account: CodexUsageWire, t: Translate): WindowRow[] => {
   return windows
 }
 
+/**
+ * A Gemini account's daily, per-model windows.
+ *
+ * Every one of them is scoped to a model and resets daily, so the label is
+ * the day and the scope is the model — there is no account-wide window to
+ * put first, and nothing here is named "primary".
+ */
+const geminiWindows = (account: GeminiUsageWire, t: Translate): WindowRow[] =>
+  account.windows.map((w) => ({
+    label: t(WINDOW_LABEL_KEYS.dailyScoped),
+    scope: w.modelId,
+    pct: w.utilization,
+    projectedPct: paceOf(w.utilization, w.resetsAt, DAY_S, account.capturedAt),
+    resetsAt: w.resetsAt
+  }))
+
 /** One account from `/api/usage`, before it is placed under a provider. */
 interface UsageSeat {
   subAccountId: string
   account: string
-  vendor: 'claude' | 'codex'
-  /** Codex's `plan_type`, read live on every poll. Claude's usage response has none. */
+  vendor: 'claude' | 'codex' | 'gemini'
+  /** Codex's `plan_type`, read live on every poll. Claude and Gemini's usage responses have none. */
   livePlan: string | null
   windows: WindowRow[]
 }
@@ -239,13 +272,22 @@ const usageSeats = (usage: UsageWire, t: Translate): UsageSeat[] => [
       livePlan: a.planType,
       windows: codexWindows(a, t)
     })
+  ),
+  ...usage.gemini.map(
+    (a): UsageSeat => ({
+      subAccountId: a.subAccountId,
+      account: a.accountLabel,
+      vendor: 'gemini',
+      livePlan: a.plan,
+      windows: geminiWindows(a, t)
+    })
   )
 ]
 
 const seatKindOf = (kind: ProviderWindows['kind']): SeatKind => (kind === 'other' ? null : kind)
 
 /** Vendor names for accounts no provider claimed. Proper nouns, not copy. */
-const VENDOR_NAME = { claude: 'Claude', codex: 'Codex' } as const
+const VENDOR_NAME = { claude: 'Claude', codex: 'Codex', gemini: 'Gemini' } as const
 
 /** One provider's accounts, in the order `/api/subscriptions` lists them. */
 const providerGroup = (sub: SubscriptionWire, seats: ReadonlyMap<string, UsageSeat>): ProviderWindows => {
@@ -297,7 +339,7 @@ export function providerWindows(
   const seats = new Map(usageSeats(usage, t).map((seat) => [seat.subAccountId, seat]))
   const listed = new Set(subscriptions.flatMap((sub) => sub.accounts.map((account) => account.id)))
   const grouped = subscriptions.map((sub) => providerGroup(sub, seats)).filter((group) => group.accounts.length > 0)
-  const unclaimed = (['claude', 'codex'] as const).flatMap((vendor): ProviderWindows[] => {
+  const unclaimed = (['claude', 'codex', 'gemini'] as const).flatMap((vendor): ProviderWindows[] => {
     const orphans = [...seats.values()].filter((seat) => seat.vendor === vendor && !listed.has(seat.subAccountId))
     if (orphans.length === 0) return []
     return [

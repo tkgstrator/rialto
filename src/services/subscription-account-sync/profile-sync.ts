@@ -15,10 +15,12 @@ import dayjs from '../../lib/dayjs'
 import { logger } from '../../logger'
 import { OauthRefreshResponseSchema } from '../../schemas/wire/oauth'
 import { fetchClaudeProfile } from '../claude-profile-service'
+import { loadCodeAssistTier, retrieveUserQuota } from '../code-assist/client'
 import { ensureFreshCodexAccessToken } from '../codex-auth/token'
+import { ensureFreshGeminiAccessToken } from '../gemini-auth/token'
 import { decryptString, encryptionKey, encryptString, firstString } from './crypto'
 import { providersForKind } from './persist'
-import { claudeMonthlyPrice, codexMonthlyPrice } from './pricing'
+import { claudeMonthlyPrice, codexMonthlyPrice, geminiMonthlyPrice } from './pricing'
 
 const CLAUDE_REFRESH_URL = 'https://platform.claude.com/v1/oauth/token'
 const CLAUDE_OAUTH_CLIENT_ID = '9d1c250a-e61b-44d9-88ed-5944d1962f5e'
@@ -237,5 +239,68 @@ export async function syncSubAccountProfiles(
     }
   }
 
+  // Gemini: refresh, then read the quota. The quota call is both the auth
+  // probe and the plan reading — a spent daily window is not a dead token,
+  // so only 401 / 403 marks the account invalid.
+  const geminiProviders = (await providersForKind(prisma, 'gemini')).filter(inScope)
+  for (const p of geminiProviders) {
+    const accounts = await prisma.subAccount.findMany({ where: { providerId: p.id } })
+    for (const account of accounts) {
+      const rawAccessToken = decryptString(account.accessTokenEnc, key)
+      if (!rawAccessToken) {
+        await recordAuthStatus(prisma, account.id, AuthStatus.invalid, 'No access token stored')
+        failedAccountIds.push(account.id)
+        continue
+      }
+      const project = account.codeAssistProjectId
+      if (project === null) {
+        await recordAuthStatus(prisma, account.id, AuthStatus.invalid, 'No Cloud project on this account')
+        failedAccountIds.push(account.id)
+        continue
+      }
+      const accessToken = await ensureFreshGeminiAccessToken({
+        subAccountId: account.id,
+        accessToken: rawAccessToken,
+        refreshToken: decryptString(account.refreshTokenEnc, key),
+        expiresAt: account.expiresAt
+      })
+      const buckets = await retrieveUserQuota(accessToken, project)
+      // `retrieveUserQuota` answers [] for any failure, so it cannot say
+      // why. Ask userinfo when nothing came back: its 401 / 403 is the one
+      // verdict worth recording as invalid.
+      if (buckets.length === 0) {
+        const status = await googleStatus(accessToken)
+        if (status === 401 || status === 403) {
+          await recordAuthStatus(prisma, account.id, AuthStatus.invalid, `Google auth rejected (HTTP ${status})`)
+        }
+        failedAccountIds.push(account.id)
+        continue
+      }
+      await prisma.subAccount.update({
+        where: { id: account.id },
+        data: {
+          authStatus: AuthStatus.live,
+          authCheckedAt: dayjs().toDate(),
+          authError: null,
+          lastSyncedAt: dayjs().toDate()
+        }
+      })
+      updated++
+    }
+  }
+
   return { updated, failed: failedAccountIds.length, failedAccountIds }
+}
+
+// Status of the userinfo call, or null when it did not answer.
+const googleStatus = async (accessToken: string): Promise<number | null> => {
+  try {
+    const res = await fetch('https://openidconnect.googleapis.com/v1/userinfo', {
+      headers: { authorization: `Bearer ${accessToken}` }
+    })
+    await res.body?.cancel().catch(() => {})
+    return res.status
+  } catch {
+    return null
+  }
 }

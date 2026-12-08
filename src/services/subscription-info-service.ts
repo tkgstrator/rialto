@@ -2,17 +2,15 @@ import type { z } from '@hono/zod-openapi'
 import { getPrismaClient } from '../db/client'
 import type { PrismaClient } from '../generated/prisma/client'
 import type { SubscriptionInfoSchema, SubscriptionProviderInfoSchema } from '../schemas/api/subscriptions'
+import { subscriptionKindOfBaseUrl } from '../shared/subscription-kind'
 
 export type SubscriptionAccountInfo = z.infer<typeof SubscriptionInfoSchema>
 export type SubscriptionInfo = z.infer<typeof SubscriptionProviderInfoSchema>
 
-// Map a provider's apiBaseUrl to a vendor family for the UI. Mirrors the
-// substring matching in getSubAccountTokensForKind so the two stay in sync.
-const providerKind = (apiBaseUrl: string): 'claude' | 'codex' | 'other' => {
-  if (apiBaseUrl.includes('anthropic.com')) return 'claude'
-  if (apiBaseUrl.includes('chatgpt.com') || apiBaseUrl.includes('openai.com/v1')) return 'codex'
-  return 'other'
-}
+// Map a provider's apiBaseUrl to a vendor family for the UI. Shares the
+// one definition getSubAccountTokensForKind uses so the two stay in sync.
+const providerKind = (apiBaseUrl: string): 'claude' | 'codex' | 'gemini' | 'other' =>
+  subscriptionKindOfBaseUrl(apiBaseUrl) ?? 'other'
 
 const toAccountInfo = (a: {
   id: string

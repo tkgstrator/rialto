@@ -11,7 +11,7 @@ import type { DiscoveredAccount } from '../../schemas/domain/subscription'
 import type { ClaudeOAuthProfile } from '../../schemas/wire/oauth'
 import { codexAccessTokenExpiry, codexIdentityFrom } from '../codex-auth/claims'
 import { encryptString, firstString } from './crypto'
-import { claudeMonthlyPrice, codexMonthlyPrice } from './pricing'
+import { claudeMonthlyPrice, codexMonthlyPrice, geminiMonthlyPrice } from './pricing'
 
 // Identity key used to match a discovered account against an existing
 // SubAccount row. Stable across the synthetic sourcePath churn we used
@@ -34,6 +34,7 @@ export const buildAccountPayload = (providerName: string, account: DiscoveredAcc
   expiresAt: account.expiresAt,
   subscriptionEndsAt: account.subscriptionEndsAt,
   scopes: account.scopes,
+  codeAssistProjectId: account.codeAssistProjectId,
   accessTokenEnc: encryptString(account.accessToken, key),
   refreshTokenEnc: encryptString(account.refreshToken, key),
   idTokenEnc: encryptString(account.idToken, key),
@@ -73,6 +74,7 @@ export const claudeAccountFromProfile = (
     // Anthropic exposes no subscription end date on the profile.
     subscriptionEndsAt: null,
     scopes: tokens.scopes,
+    codeAssistProjectId: null,
     accessToken: tokens.accessToken,
     refreshToken: tokens.refreshToken,
     idToken: null
@@ -120,8 +122,45 @@ export const buildCodexDiscoveredAccount = (tokens: {
     expiresAt: codexAccessTokenExpiry(tokens.accessToken),
     subscriptionEndsAt: identity !== null ? identity.subscriptionEndsAt : null,
     scopes: [],
+    codeAssistProjectId: null,
     accessToken: tokens.accessToken,
     refreshToken: tokens.refreshToken,
     idToken: tokens.idToken
   }
 }
+
+// A Google account, keyed on the userinfo `sub`. The plan is the gemini
+// CLI's own word for it (`free` / `ai-pro` / `ai-ultra`), and the project is
+// whatever `:loadCodeAssist` resolved — Google provisions one for a managed
+// plan, and a Standard / Enterprise account carries the operator's own.
+//
+// `projectId` is required: the quota endpoint needs it, so an account
+// without one would connect and then never show a reading.
+export const buildGeminiDiscoveredAccount = (tokens: {
+  accessToken: string
+  refreshToken: string
+  idToken: string | null
+  scopes: string[]
+  expiresAt: Date | null
+  userInfo: { sub: string; email?: string; name?: string }
+  plan: string | null
+  projectId: string
+}): DiscoveredAccount => ({
+  sourcePath: `oauth:gemini:${tokens.userInfo.sub}`,
+  label: 'web-oauth',
+  userName: firstString(tokens.userInfo.name),
+  userEmail: firstString(tokens.userInfo.email),
+  userId: tokens.userInfo.sub,
+  accountId: null,
+  plan: tokens.plan,
+  rateLimitTier: null,
+  monthlyPriceUsd: geminiMonthlyPrice(tokens.plan),
+  expiresAt: tokens.expiresAt,
+  // Google exposes no subscription end date.
+  subscriptionEndsAt: null,
+  scopes: tokens.scopes,
+  codeAssistProjectId: tokens.projectId,
+  accessToken: tokens.accessToken,
+  refreshToken: tokens.refreshToken,
+  idToken: tokens.idToken
+})

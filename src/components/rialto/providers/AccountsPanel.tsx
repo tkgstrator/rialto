@@ -240,7 +240,7 @@ export function AccountsPanel({
       <div className='px-4 pt-5 pb-2 md:px-6'>
         <h3 className='text-sm font-semibold'>{t('providers.accounts.title')}</h3>
       </div>
-      {reauthenticating !== null && subscription !== undefined && (kind === 'claude' || kind === 'codex') ? (
+      {reauthenticating !== null && subscription !== undefined && kind !== null ? (
         <ReauthenticateAccount
           key={reauthenticating.id}
           account={reauthenticating}
@@ -267,7 +267,7 @@ export function AccountsPanel({
               editing={editing}
               onToggle={onToggle}
               onUseReset={onUseReset}
-              onReauthenticate={kind === 'claude' || kind === 'codex' ? setReauthenticating : undefined}
+              onReauthenticate={kind === null ? undefined : setReauthenticating}
             />
           ))}
         </div>

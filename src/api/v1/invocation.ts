@@ -240,7 +240,13 @@ export function resolveInvocationForModel(
   // Subscription path: subscriptions route through *-oauth transformers.
   // Reshape the anthropic-beta header (add oauth beta; drop context-1m
   // only when this provider/account is known to lack the entitlement).
-  if (typeof soleUseName === 'string' && soleUseName.endsWith('-oauth')) {
+  // Anthropic surfaces only — a Gemini client sends no beta header, and
+  // stamping one on would put an Anthropic-only field on every request.
+  if (
+    typeof soleUseName === 'string' &&
+    soleUseName.endsWith('-oauth') &&
+    inboundTypeForPath(plan.path) === 'anthropic'
+  ) {
     prepareSubscriptionBetas(headers, longContextDeniedFor(plan.accountSessionKey, providerName))
   }
 
