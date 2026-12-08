@@ -13,6 +13,7 @@ export const apiStyleForVendor = (providerName: string): ApiStyle => {
   const name = apiKeyVendorName(providerName)
   if (name === 'anthropic' || name.startsWith('claude-code')) return ApiStyle.anthropic
   if (name === 'google') return ApiStyle.gemini
+  if (name === 'gemini-cli') return ApiStyle.gemini_code_assist
   if (name === 'codex') return ApiStyle.openai_responses
   return ApiStyle.openai_chat
 }

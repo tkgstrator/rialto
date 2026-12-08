@@ -89,7 +89,8 @@ describe('providerWindows — grouping', () => {
     // grid, so a row could hold one of each with nothing saying which.
     const usage: UsageWire = {
       claude: [claudeAccount({ subAccountId: 'c1' }), claudeAccount({ subAccountId: 'c2' })],
-      codex: [codexAccount({ subAccountId: 'x1' })]
+      codex: [codexAccount({ subAccountId: 'x1' })],
+      gemini: []
     }
     const groups = providerWindows(
       usage,
@@ -105,7 +106,8 @@ describe('providerWindows — grouping', () => {
   test('two providers on one vendor stay apart, and the row name is what tells them apart', () => {
     const usage: UsageWire = {
       claude: [claudeAccount({ subAccountId: 'a' }), claudeAccount({ subAccountId: 'b' })],
-      codex: []
+      codex: [],
+      gemini: []
     }
     const groups = providerWindows(
       usage,
@@ -121,7 +123,7 @@ describe('providerWindows — grouping', () => {
 
   test('a provider with nothing in the usage response is left out', () => {
     const groups = providerWindows(
-      { claude: [], codex: [codexAccount({ subAccountId: 'x1' })] },
+      { claude: [], codex: [codexAccount({ subAccountId: 'x1' })], gemini: [] },
       [provider('claude-code', 'claude', [seat('c1')]), provider('codex', 'codex', [seat('x1')])],
       t
     )
@@ -131,20 +133,20 @@ describe('providerWindows — grouping', () => {
   test('an account no provider lists is still shown, under its vendor', () => {
     // The subscriptions read failed, or the account went between the two
     // reads. Dropping it would hide a window that is really being spent.
-    const groups = providerWindows({ claude: [claudeAccount({ subAccountId: 'lost' })], codex: [] }, [], t)
+    const groups = providerWindows({ claude: [claudeAccount({ subAccountId: 'lost' })], codex: [], gemini: [] }, [], t)
     expect(groups).toHaveLength(1)
     expect(groups[0].label).toBe('Claude')
     expect(groups[0].accounts.map((a) => a.subAccountId)).toEqual(['lost'])
   })
 
   test('no connected accounts is an empty list, not a throw', () => {
-    expect(providerWindows({ claude: [], codex: [] }, [], t)).toEqual([])
+    expect(providerWindows({ claude: [], codex: [], gemini: [] }, [], t)).toEqual([])
   })
 })
 
 describe('providerWindows — plan names', () => {
   test('Claude Max takes its multiplier from the rate limit tier', () => {
-    const usage: UsageWire = { claude: [claudeAccount({ subAccountId: 'c1' })], codex: [] }
+    const usage: UsageWire = { claude: [claudeAccount({ subAccountId: 'c1' })], codex: [], gemini: [] }
     const [group] = providerWindows(
       usage,
       [
@@ -158,19 +160,52 @@ describe('providerWindows — plan names', () => {
   test('Codex reads the live plan_type over the stored plan', () => {
     // The stored plan dates from the last sign-in; a seat moved to Pro 5x
     // since then shows the answer the vendor gives now.
-    const usage: UsageWire = { claude: [], codex: [codexAccount({ subAccountId: 'x1', planType: 'prolite' })] }
+    const usage: UsageWire = {
+      claude: [],
+      codex: [codexAccount({ subAccountId: 'x1', planType: 'prolite' })],
+      gemini: []
+    }
     const [group] = providerWindows(usage, [provider('codex', 'codex', [seat('x1', { plan: 'pro' })])], t)
     expect(group.accounts[0].plan).toBe('Pro 5x')
   })
 
   test('Codex falls back to the stored plan when the usage response carries none', () => {
-    const usage: UsageWire = { claude: [], codex: [codexAccount({ subAccountId: 'x1', planType: null })] }
+    const usage: UsageWire = { claude: [], codex: [codexAccount({ subAccountId: 'x1', planType: null })], gemini: [] }
     const [group] = providerWindows(usage, [provider('codex', 'codex', [seat('x1', { plan: 'pro' })])], t)
     expect(group.accounts[0].plan).toBe('Pro 20x')
   })
 
+  test('a Gemini account with no provider is grouped under its vendor, one daily row per model', () => {
+    // Every Gemini window is per model and resets daily, so the label is
+    // the day and the model is the scope — there is no account-wide one.
+    const usage: UsageWire = {
+      claude: [],
+      codex: [],
+      gemini: [
+        {
+          subAccountId: 'g1',
+          accountLabel: 'me@example.com',
+          plan: 'ai-ultra',
+          windows: [
+            { modelId: 'gemini-3-pro', utilization: 12, resetsAt: '2026-09-05T00:00:00Z' },
+            { modelId: 'gemini-3-flash', utilization: 3, resetsAt: '2026-09-05T00:00:00Z' }
+          ],
+          capturedAt: '2026-09-04T01:20:00Z'
+        }
+      ]
+    }
+    const [group] = providerWindows(usage, [], t)
+    expect(group.key).toBe('vendor:gemini')
+    expect(group.kind).toBe('gemini')
+    expect(group.accounts[0].plan).toBe('Ai Ultra')
+    expect(group.accounts[0].windows.map((w) => [w.label, w.scope, w.pct])).toEqual([
+      ['activity.usage.windowDailyScoped', 'gemini-3-pro', 12],
+      ['activity.usage.windowDailyScoped', 'gemini-3-flash', 3]
+    ])
+  })
+
   test('an account that reports no plan gets no pill rather than an empty one', () => {
-    const usage: UsageWire = { claude: [claudeAccount({ subAccountId: 'c1' })], codex: [] }
+    const usage: UsageWire = { claude: [claudeAccount({ subAccountId: 'c1' })], codex: [], gemini: [] }
     const [group] = providerWindows(usage, [provider('claude-code', 'claude', [seat('c1')])], t)
     expect(group.accounts[0].plan).toBeNull()
   })
@@ -182,7 +217,8 @@ describe('providerWindows — windows', () => {
       claude: [
         claudeAccount({ weeklyScoped: [{ modelName: 'Fable', utilization: 11, resetsAt: '2026-09-05T15:00:00Z' }] })
       ],
-      codex: []
+      codex: [],
+      gemini: []
     })
     const scoped = windows.filter((w) => w.scope !== null)
     expect(scoped).toHaveLength(1)
@@ -195,7 +231,8 @@ describe('providerWindows — windows', () => {
     // first; a per-model row above it answers a narrower question.
     const windows = windowsOf({
       claude: [claudeAccount({ weeklyScoped: [{ modelName: 'Fable', utilization: 11, resetsAt: null }] })],
-      codex: []
+      codex: [],
+      gemini: []
     })
     expect(windows.map((w) => w.scope)).toEqual([null, null, 'Fable'])
   })
@@ -203,7 +240,7 @@ describe('providerWindows — windows', () => {
   test('an absent window is omitted rather than drawn as 0%', () => {
     // Null means the vendor did not report the window. A 0% meter would
     // claim the opposite — that it is reported and untouched.
-    const windows = windowsOf({ claude: [claudeAccount({ fiveHour: null })], codex: [] })
+    const windows = windowsOf({ claude: [claudeAccount({ fiveHour: null })], codex: [], gemini: [] })
     expect(windows).toHaveLength(1)
     expect(windows[0].label).toBe('activity.usage.windowSevenDay')
   })
@@ -211,7 +248,8 @@ describe('providerWindows — windows', () => {
   test('the legacy sonnet/opus fields render as scoped windows when present', () => {
     const windows = windowsOf({
       claude: [claudeAccount({ sevenDayOpus: { utilization: 64, resetsAt: null } })],
-      codex: []
+      codex: [],
+      gemini: []
     })
     expect(windows.map((w) => w.scope)).toEqual([null, null, 'Opus'])
   })
@@ -219,7 +257,7 @@ describe('providerWindows — windows', () => {
   test("Codex windows are named by their length, the way Claude's are", () => {
     // Codex calls them primary and secondary. Beside Claude's 5-hour and
     // 7-day rows, that made the same two limits look like different ones.
-    const windows = windowsOf({ claude: [], codex: [codexAccount()] })
+    const windows = windowsOf({ claude: [], codex: [codexAccount()], gemini: [] })
     expect(windows.map((w) => w.label)).toEqual(['activity.usage.windowFiveHour', 'activity.usage.windowSevenDay'])
     expect(windows.map((w) => w.pct)).toEqual([88, 22])
   })
@@ -232,7 +270,8 @@ describe('providerWindows — windows', () => {
           capturedAt: dayjs().toISOString()
         })
       ],
-      codex: []
+      codex: [],
+      gemini: []
     })
     expect(windows[0].pct).toBe(60)
     expect(windows[0].projectedPct).toBe(120)
@@ -247,7 +286,8 @@ describe('providerWindows — windows', () => {
           secondary: { usedPercent: 40, resetAt: null, windowSeconds: 604_800 },
           capturedAt: dayjs().toISOString()
         })
-      ]
+      ],
+      gemini: []
     })
     expect(windows[0].projectedPct).toBe(40)
     expect(windows[1].projectedPct).toBeNull()
@@ -262,7 +302,8 @@ describe('providerWindows — windows', () => {
           secondary: null,
           capturedAt: dayjs().toISOString()
         })
-      ]
+      ],
+      gemini: []
     })
     expect(windows[0].projectedPct).toBeCloseTo(400)
   })
@@ -276,7 +317,8 @@ describe('providerWindows — windows', () => {
           capturedAt: dayjs(now - 16 * 60_000).toISOString()
         })
       ],
-      codex: []
+      codex: [],
+      gemini: []
     })
     expect(windows[0].pct).toBe(60)
     expect(windows[0].projectedPct).toBeNull()
@@ -285,7 +327,8 @@ describe('providerWindows — windows', () => {
   test('a Codex window of any other length keeps its rank', () => {
     const windows = windowsOf({
       claude: [],
-      codex: [codexAccount({ primary: { usedPercent: 5, resetAt: null, windowSeconds: 3_600 }, secondary: null })]
+      codex: [codexAccount({ primary: { usedPercent: 5, resetAt: null, windowSeconds: 3_600 }, secondary: null })],
+      gemini: []
     })
     expect(windows.map((w) => w.label)).toEqual(['activity.usage.windowPrimary'])
   })

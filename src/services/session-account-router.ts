@@ -45,6 +45,7 @@
 
 import dayjs from '../lib/dayjs'
 import { tierOf } from '../shared/model-tier'
+import type { SubscriptionKind } from '../shared/subscription-kind'
 import { isAccountExhausted } from './failover-state'
 import {
   type AccountUsageMap,
@@ -75,8 +76,12 @@ const lastResolved = new Map<string, string>()
 // The short rolling window each kind meters alongside the weekly one. It
 // gates (a 429 is a 429) but is never balanced on: its horizon is hours,
 // so it would dominate the burn-rate arithmetic every time.
-const isShortWindow = (metric: Metric, kind: 'claude' | 'codex'): boolean =>
-  kind === 'claude' ? metric === CLAUDE_METRICS.five_hour : metric === CODEX_METRICS.primary
+// Gemini's windows are all daily and per model, so each one is both the
+// gate and the thing to balance on: none of them is "the short one".
+const isShortWindow = (metric: Metric, kind: SubscriptionKind): boolean => {
+  if (kind === 'gemini') return false
+  return kind === 'claude' ? metric === CLAUDE_METRICS.five_hour : metric === CODEX_METRICS.primary
+}
 
 // Ranking tiers. A single numeric scale cannot express "no reading":
 // this used to be `+Infinity`, and because a real burn rate is ~1e-7,
@@ -119,8 +124,10 @@ const remember = (sessionId: string, account: SubAccountTokenInfo, now: number):
 // differ. A model no tier can be read off shares the account-wide slot:
 // with no tier there is no per-model window to bind, so it passes the
 // same gates as account-wide traffic anyway.
-const slotOf = (kind: 'claude' | 'codex', requestedModel: string | undefined): string => {
+const slotOf = (kind: SubscriptionKind, requestedModel: string | undefined): string => {
   if (kind === 'codex') return 'codex'
+  // Gemini binds per model the same way Claude's tiers do.
+  if (kind === 'gemini') return requestedModel === undefined ? 'gemini' : `gemini:${requestedModel}`
   const tier = requestedModel === undefined ? undefined : tierOf(requestedModel)
   return tier === undefined ? 'claude' : `claude:${tier}`
 }
@@ -162,7 +169,7 @@ const HARD_LIMIT_PCT = 99
 // "spent" means.
 export const accountHasHardLimitHit = (
   usage: AccountUsageMap,
-  kind: 'claude' | 'codex',
+  kind: SubscriptionKind,
   requestedModel: string | undefined,
   now: number
 ): boolean => {
@@ -200,7 +207,7 @@ const burnRateOf = (window: { percent: number; resetAt: Date | null }, now: numb
 // drag the account down for traffic it would serve fine.
 const rankAccount = (
   usage: AccountUsageMap,
-  kind: 'claude' | 'codex',
+  kind: SubscriptionKind,
   requestedModel: string | undefined,
   now: number
 ): AccountRank => {
@@ -238,7 +245,7 @@ const outranks = (a: RankedAccount, b: RankedAccount): boolean => {
 // it and get the actual wall clock.
 export async function resolveAccountForSession(
   sessionId: string,
-  kind: 'claude' | 'codex',
+  kind: SubscriptionKind,
   requestedModel: string | undefined,
   now: number = dayjs().valueOf(),
   providerName?: string

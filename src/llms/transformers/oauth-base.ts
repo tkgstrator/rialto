@@ -16,6 +16,7 @@ import { logger } from '../../logger'
 import { withRefreshLock } from '../../services/oauth/refresh-lock'
 import { resolveAccountForSession } from '../../services/session-account-router'
 import { getUsableSubAccountAuth, updateSubAccountAccessToken } from '../../services/subscription-account-sync-service'
+import type { SubscriptionKind } from '../../shared/subscription-kind'
 import { Transformer } from './base'
 
 export type { OauthCredentials } from '@/schemas/wire/oauth'
@@ -96,7 +97,7 @@ export abstract class OAuthTransformer extends Transformer {
   protected async resolveSubscriptionAuth(
     provider: RuntimeProvider | null | undefined,
     sessionId?: string | null,
-    kind?: 'claude' | 'codex',
+    kind?: SubscriptionKind,
     request?: unknown,
     context?: TransformerContext
   ): Promise<OauthCredentials> {

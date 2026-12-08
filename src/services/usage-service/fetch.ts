@@ -12,14 +12,22 @@ import type {
   CodexResetCredits,
   CodexUsage,
   CodexUsageWindowValue,
+  GeminiUsage,
   GetUsageInput,
   GetUsageOutput,
   UsageResponse
 } from '../../schemas/api/usage'
 import { ClaudeUsageWireSchema, CodexUsageWireSchema } from '../../schemas/wire/usage'
+import type { SubscriptionKind } from '../../shared/subscription-kind'
+import { retrieveUserQuota } from '../code-assist/client'
 import { ensureFreshCodexAccessToken } from '../codex-auth/token'
-import { getSubAccountTokensForKind, type SubAccountTokenInfo } from '../subscription-account-sync-service'
-import { claudeCache, codexCache, TTL_MS } from './cache'
+import { ensureFreshGeminiAccessToken } from '../gemini-auth/token'
+import {
+  getSubAccountProject,
+  getSubAccountTokensForKind,
+  type SubAccountTokenInfo
+} from '../subscription-account-sync-service'
+import { claudeCache, codexCache, geminiCache, TTL_MS } from './cache'
 
 const windowOf = (v: unknown): { utilization: number; resetsAt: string | null } | null => {
   if (v === null || typeof v !== 'object') return null
@@ -152,7 +160,7 @@ const pollAccounts = async <T>(
 
 // The same pool the account picker draws from, so an account on a
 // switched-off provider is never polled either.
-const accountsOf = (kind: 'claude' | 'codex'): Promise<SubAccountTokenInfo[]> =>
+const accountsOf = (kind: SubscriptionKind): Promise<SubAccountTokenInfo[]> =>
   getSubAccountTokensForKind(kind).catch(() => [])
 
 const fetchClaudeUsage = async (input: GetUsageInput): Promise<PollOutcome<ClaudeUsage>> =>
@@ -224,14 +232,66 @@ const requestCodexUsage = async (info: SubAccountTokenInfo): Promise<CodexUsage 
 const fetchCodexUsage = async (input: GetUsageInput): Promise<PollOutcome<CodexUsage>> =>
   pollAccounts(await accountsOf('codex'), codexCache, requestCodexUsage, input.forceRefresh === true)
 
+// Gemini answers with per-model daily buckets instead of rolling windows.
+// Only the request counters are kept: a bucket with no model or no fraction
+// says nothing a router could use.
+const requestGeminiUsage = async (info: SubAccountTokenInfo): Promise<GeminiUsage | null> => {
+  try {
+    const project = await getSubAccountProject(info.subAccountId)
+    if (project === null) return null
+    const accessToken = await ensureFreshGeminiAccessToken({
+      subAccountId: info.subAccountId,
+      accessToken: info.accessToken,
+      refreshToken: info.refreshToken,
+      expiresAt: info.expiresAt
+    })
+    const buckets = await retrieveUserQuota(accessToken, project)
+    return {
+      subAccountId: info.subAccountId,
+      accountLabel: info.displayName,
+      plan: null,
+      windows: buckets.flatMap((b) =>
+        b.modelId === undefined || b.remainingFraction === undefined
+          ? []
+          : [
+              {
+                modelId: b.modelId,
+                // The vendor reports what is LEFT; every other window here is
+                // what is USED, and the panels divide by 100.
+                utilization: Math.max(0, Math.min(100, Math.round((1 - b.remainingFraction) * 100))),
+                resetsAt: b.resetTime === undefined ? null : b.resetTime
+              }
+            ]
+      ),
+      capturedAt: dayjs().toISOString()
+    }
+  } catch (e) {
+    logger.warn({ err: e }, '[gemini] retrieveUserQuota threw')
+    return null
+  }
+}
+
+const fetchGeminiUsage = async (input: GetUsageInput): Promise<PollOutcome<GeminiUsage>> =>
+  pollAccounts(await accountsOf('gemini'), geminiCache, requestGeminiUsage, input.forceRefresh === true)
+
 const pollUsage = async (input: GetUsageInput) => {
-  const [claude, codex] = await Promise.all([fetchClaudeUsage(input), fetchCodexUsage(input)])
-  return { claude, codex }
+  const [claude, codex, gemini] = await Promise.all([
+    fetchClaudeUsage(input),
+    fetchCodexUsage(input),
+    fetchGeminiUsage(input)
+  ])
+  return { claude, codex, gemini }
 }
 
 export async function fetchUsageSnapshot(input: GetUsageInput = {}): Promise<GetUsageOutput> {
-  const { claude, codex } = await pollUsage(input)
-  return { usage: { claude: claude.results.map((r) => r.usage), codex: codex.results.map((r) => r.usage) } }
+  const { claude, codex, gemini } = await pollUsage(input)
+  return {
+    usage: {
+      claude: claude.results.map((r) => r.usage),
+      codex: codex.results.map((r) => r.usage),
+      gemini: gemini.results.map((r) => r.usage)
+    }
+  }
 }
 
 export async function getUsage(): Promise<UsageResponse> {
@@ -247,10 +307,16 @@ export async function getUsage(): Promise<UsageResponse> {
 export async function fetchUsageSnapshotWithAccountIds(input: GetUsageInput = {}): Promise<{
   claude: Array<{ subAccountId: string; usage: ClaudeUsage }>
   codex: Array<{ subAccountId: string; usage: CodexUsage }>
+  gemini: Array<{ subAccountId: string; usage: GeminiUsage }>
   failed: string[]
 }> {
-  const { claude, codex } = await pollUsage(input)
-  return { claude: claude.results, codex: codex.results, failed: [...claude.failed, ...codex.failed] }
+  const { claude, codex, gemini } = await pollUsage(input)
+  return {
+    claude: claude.results,
+    codex: codex.results,
+    gemini: gemini.results,
+    failed: [...claude.failed, ...codex.failed, ...gemini.failed]
+  }
 }
 
 type AccountUsagePoll = Awaited<ReturnType<typeof fetchUsageSnapshotWithAccountIds>>
@@ -264,12 +330,20 @@ type AccountUsagePoll = Awaited<ReturnType<typeof fetchUsageSnapshotWithAccountI
 export async function fetchUsageForTokens(accounts: {
   claude: readonly SubAccountTokenInfo[]
   codex: readonly SubAccountTokenInfo[]
+  gemini?: readonly SubAccountTokenInfo[]
 }): Promise<AccountUsagePoll> {
-  const [claude, codex] = await Promise.all([
+  const gemini = accounts.gemini === undefined ? [] : accounts.gemini
+  const [claude, codex, geminiPoll] = await Promise.all([
     pollAccounts(accounts.claude, claudeCache, requestClaudeUsage, true),
-    pollAccounts(accounts.codex, codexCache, requestCodexUsage, true)
+    pollAccounts(accounts.codex, codexCache, requestCodexUsage, true),
+    pollAccounts(gemini, geminiCache, requestGeminiUsage, true)
   ])
-  return { claude: claude.results, codex: codex.results, failed: [...claude.failed, ...codex.failed] }
+  return {
+    claude: claude.results,
+    codex: codex.results,
+    gemini: geminiPoll.results,
+    failed: [...claude.failed, ...codex.failed, ...geminiPoll.failed]
+  }
 }
 
 // Force-poll only the named accounts. A newly connected account's windows
@@ -277,8 +351,8 @@ export async function fetchUsageForTokens(accounts: {
 // switched-off provider is skipped here as everywhere else.
 export async function fetchUsageForAccounts(subAccountIds: readonly string[]): Promise<AccountUsagePoll> {
   const wanted = new Set(subAccountIds)
-  const named = async (kind: 'claude' | 'codex'): Promise<SubAccountTokenInfo[]> =>
+  const named = async (kind: SubscriptionKind): Promise<SubAccountTokenInfo[]> =>
     (await accountsOf(kind)).filter((a) => wanted.has(a.subAccountId))
-  const [claude, codex] = await Promise.all([named('claude'), named('codex')])
-  return fetchUsageForTokens({ claude, codex })
+  const [claude, codex, gemini] = await Promise.all([named('claude'), named('codex'), named('gemini')])
+  return fetchUsageForTokens({ claude, codex, gemini })
 }

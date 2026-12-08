@@ -105,6 +105,7 @@ export class ProviderRegistry {
       // explicit normalisation rather than trusting the input.
       models: config.models ? config.models : []
     }
+    if (config.project_id) resolved.project_id = config.project_id
     if (config.modelReasoningEfforts) resolved.modelReasoningEfforts = config.modelReasoningEfforts
     if (config.modelSupportedEfforts) resolved.modelSupportedEfforts = config.modelSupportedEfforts
     if (config.modelThinkingOff) resolved.modelThinkingOff = config.modelThinkingOff

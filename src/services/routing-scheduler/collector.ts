@@ -23,7 +23,7 @@ import { getPrismaClient } from '../../db/client'
 import { Prisma } from '../../generated/prisma/client'
 import dayjs from '../../lib/dayjs'
 import { logger } from '../../logger'
-import type { ClaudeUsage, CodexUsage } from '../../schemas/api/usage'
+import type { ClaudeUsage, CodexUsage, GeminiUsage } from '../../schemas/api/usage'
 import { fetchUsageSnapshotWithAccountIds } from '../usage-service'
 
 export interface CollectorResult {
@@ -36,6 +36,8 @@ export interface CollectorResult {
 // `drainTarget()` and similar helpers do not have to guess later.
 const CLAUDE_FIVE_HOUR_SECONDS = 5 * 60 * 60
 const CLAUDE_WEEKLY_SECONDS = 7 * 24 * 60 * 60
+// Code Assist allowances reset daily.
+const GEMINI_DAY_SECONDS = 24 * 60 * 60
 
 // Fixed pct-based unit convention (see the schema comment on
 // `SubAccountQuota`): upstreams only report percentages today, so we
@@ -132,6 +134,38 @@ export function mapCodexToQuota(usage: CodexUsage, now: Date): QuotaUpdate {
   }
 }
 
+// Pure. Maps a fetched Gemini snapshot into the SubAccountQuota payload.
+//
+// Gemini reports what is LEFT, per model and per day, with no account-wide
+// window. Two projections follow from that and both are needed:
+//   - the account-wide slots carry the TIGHTEST model's remaining (used as
+//     a percentage, so the pct convention holds), which is what the
+//     scheduler's budget and the Overview panels read — an account whose
+//     last usable model is spent must not look free;
+//   - `scopedWindows` carries every model separately, so the account picker
+//     can hold one model's window against a request for another model.
+export function mapGeminiToQuota(usage: GeminiUsage, now: Date): QuotaUpdate {
+  const used = usage.windows.map((w) => Math.max(0, Math.min(100, w.utilization)))
+  const tightest = used.length === 0 ? null : Math.max(...used)
+  const tightestWindow = tightest === null ? undefined : usage.windows[used.indexOf(tightest)]
+  const scoped: Record<string, { used: number; limit: number; resetAt: string | null }> = {}
+  for (const w of usage.windows) {
+    scoped[modelSlug(w.modelId)] = { used: w.utilization, limit: PCT_LIMIT, resetAt: w.resetsAt }
+  }
+  return {
+    fiveHourUsed: tightest,
+    fiveHourLimit: tightest === null ? null : PCT_LIMIT,
+    fiveHourResetAt: toDate(tightestWindow?.resetsAt),
+    fiveHourWindowSeconds: tightest === null ? null : GEMINI_DAY_SECONDS,
+    weeklyUsed: tightest,
+    weeklyLimit: tightest === null ? null : PCT_LIMIT,
+    weeklyResetAt: toDate(tightestWindow?.resetsAt),
+    weeklyWindowSeconds: tightest === null ? null : GEMINI_DAY_SECONDS,
+    scopedWindows: usage.windows.length === 0 ? Prisma.JsonNull : scoped,
+    quotaRefreshedAt: now
+  }
+}
+
 // Upsert one SubAccountQuota row. Returns true on success, false when
 // the write threw (e.g. the SubAccount was deleted between the usage
 // fetch and this write). Never propagates the error.
@@ -152,6 +186,7 @@ async function upsertOne(subAccountId: string, data: QuotaUpdate, prisma = getPr
 export interface CollectorInput {
   claude?: ReadonlyArray<{ subAccountId: string; usage: ClaudeUsage }>
   codex?: ReadonlyArray<{ subAccountId: string; usage: CodexUsage }>
+  gemini?: ReadonlyArray<{ subAccountId: string; usage: GeminiUsage }>
 }
 
 // Phase 1 entry point. Called from
@@ -169,12 +204,17 @@ export async function refreshQuotaSnapshots(
 ): Promise<CollectorResult> {
   const claude = input?.claude
   const codex = input?.codex
+  const gemini = input?.gemini
   const paired =
-    claude !== undefined || codex !== undefined
-      ? { claude: claude ? claude : [], codex: codex ? codex : [] }
+    claude !== undefined || codex !== undefined || gemini !== undefined
+      ? { claude: claude ? claude : [], codex: codex ? codex : [], gemini: gemini ? gemini : [] }
       : await fetchUsageSnapshotWithAccountIds().catch((err) => {
           logger.warn({ err }, '[routing-scheduler] fetchUsageSnapshotWithAccountIds failed')
-          return { claude: [] as CollectorInput['claude'] extends undefined ? never : never[], codex: [] as never[] }
+          return {
+            claude: [] as Array<{ subAccountId: string; usage: ClaudeUsage }>,
+            codex: [] as Array<{ subAccountId: string; usage: CodexUsage }>,
+            gemini: [] as Array<{ subAccountId: string; usage: GeminiUsage }>
+          }
         })
   const now = dayjs().toDate()
   const out: CollectorResult = { refreshed: 0, failed: 0 }
@@ -185,6 +225,11 @@ export async function refreshQuotaSnapshots(
   }
   for (const x of paired.codex) {
     const ok = await upsertOne(x.subAccountId, mapCodexToQuota(x.usage, now), prisma)
+    if (ok) out.refreshed += 1
+    else out.failed += 1
+  }
+  for (const g of paired.gemini) {
+    const ok = await upsertOne(g.subAccountId, mapGeminiToQuota(g.usage, now), prisma)
     if (ok) out.refreshed += 1
     else out.failed += 1
   }

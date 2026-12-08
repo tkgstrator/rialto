@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
-import type { ClaudeUsage, CodexUsage } from '../../../src/schemas/api/usage'
-import { mapClaudeToQuota, mapCodexToQuota } from '../../../src/services/routing-scheduler/collector'
+import { Prisma } from '../../../src/generated/prisma/client'
+import type { ClaudeUsage, CodexUsage, GeminiUsage } from '../../../src/schemas/api/usage'
+import { mapClaudeToQuota, mapCodexToQuota, mapGeminiToQuota } from '../../../src/services/routing-scheduler/collector'
 
 const NOW = new Date('2026-08-11T21:00:00.000Z')
 const CLAUDE_FIVE_HOUR_SECONDS = 5 * 60 * 60
@@ -137,4 +138,46 @@ test('mapClaudeToQuota tolerates a malformed resetsAt string by mapping to null'
   const out = mapClaudeToQuota(bad, NOW)
   expect(out.fiveHourUsed).toBe(10)
   expect(out.fiveHourResetAt).toBeNull()
+})
+
+const geminiUsage = (over: Partial<GeminiUsage> = {}): GeminiUsage => ({
+  subAccountId: 'sa_3',
+  accountLabel: 'me@example.com',
+  plan: 'ai-ultra',
+  windows: [
+    { modelId: 'gemini-3-pro', utilization: 20, resetsAt: '2026-08-12T00:00:00.000Z' },
+    { modelId: 'gemini-3-flash', utilization: 75, resetsAt: '2026-08-12T00:00:00.000Z' }
+  ],
+  capturedAt: NOW.toISOString(),
+  ...over
+})
+
+test('mapGeminiToQuota: the account-wide slots carry the tightest model', () => {
+  // An account whose last usable model is spent must not look free to the
+  // budget, so the widest used percentage stands for the account.
+  const out = mapGeminiToQuota(geminiUsage(), NOW)
+  expect(out.fiveHourUsed).toBe(75)
+  expect(out.fiveHourLimit).toBe(100)
+  expect(out.weeklyUsed).toBe(75)
+  expect(out.fiveHourResetAt).toEqual(new Date('2026-08-12T00:00:00.000Z'))
+  // Daily allowance, not Claude's 5h / 7d.
+  expect(out.fiveHourWindowSeconds).toBe(86_400)
+  expect(out.weeklyWindowSeconds).toBe(86_400)
+  expect(out.quotaRefreshedAt).toBe(NOW)
+})
+
+test('mapGeminiToQuota: every model keeps its own window, keyed by slug', () => {
+  const out = mapGeminiToQuota(geminiUsage(), NOW)
+  expect(out.scopedWindows).toEqual({
+    gemini_3_pro: { used: 20, limit: 100, resetAt: '2026-08-12T00:00:00.000Z' },
+    gemini_3_flash: { used: 75, limit: 100, resetAt: '2026-08-12T00:00:00.000Z' }
+  })
+})
+
+test('mapGeminiToQuota with no windows → nulls, not zeros', () => {
+  const out = mapGeminiToQuota(geminiUsage({ windows: [] }), NOW)
+  expect(out.fiveHourUsed).toBeNull()
+  expect(out.weeklyUsed).toBeNull()
+  expect(out.fiveHourResetAt).toBeNull()
+  expect(out.scopedWindows).toBe(Prisma.JsonNull)
 })
