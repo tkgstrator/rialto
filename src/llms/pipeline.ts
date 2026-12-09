@@ -38,9 +38,41 @@ import { processRequestTransformers, shouldBypass } from './pipeline/request-cha
 import { processResponseTransformers } from './pipeline/response-chain'
 import { resolveSessionId } from './pipeline/session-id'
 import type { PipelineDeps, PipelineInput } from './pipeline/types'
+import { isObject } from './utils/guards'
 
 export type { MessageRecord, UsageRecord } from '@/schemas/domain/usage-record'
 export type { PipelineDeps, PipelineInput } from './pipeline/types'
+
+function hasCacheControl(value: unknown): boolean {
+  return isObject(value) && Object.hasOwn(value, 'cache_control')
+}
+
+function countCacheControls(blocks: unknown): number {
+  return Array.isArray(blocks) ? blocks.filter(hasCacheControl).length : 0
+}
+
+function logInboundAnthropicCacheControl(input: PipelineInput, log: PipelineDeps['log']): void {
+  const { body, context, transformer } = input
+  if (transformer.name !== 'anthropic') return
+  // Only inspect positions defined by the wire format. A tool's arguments
+  // or schema can legitimately contain an unrelated property of this name.
+  const locations = {
+    request: Number(hasCacheControl(body)),
+    system: countCacheControls(body.system),
+    tools: countCacheControls(body.tools),
+    messages: Array.isArray(body.messages)
+      ? body.messages.reduce((count: number, message: unknown) => {
+          return count + (isObject(message) ? countCacheControls(message.content) : 0)
+        }, 0)
+      : 0
+  }
+  const count = locations.request + locations.system + locations.tools + locations.messages
+  if (count === 0) return
+  log.info(
+    { event: 'anthropic_cache_control_received', reqId: context.req?.reqId, count, locations },
+    'inbound Anthropic cache control'
+  )
+}
 
 /**
  * Run the pipeline and return the upstream Response. The caller is
@@ -49,6 +81,7 @@ export type { PipelineDeps, PipelineInput } from './pipeline/types'
  */
 export async function runPipeline(input: PipelineInput, deps: PipelineDeps): Promise<Response> {
   const { provider, transformer } = input
+  logInboundAnthropicCacheControl(input, deps.log)
 
   // Capture at the client wire boundary, not between vendor transforms: Codex
   // replaces messages with input and returns Responses events, not tool_use.

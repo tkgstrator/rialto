@@ -34,7 +34,12 @@ const classifierResponse = {
   usage: { input_tokens: 128, output_tokens: 8 }
 }
 
-async function exchange(body: Record<string, unknown>, upstream: Response, extraHeaders: Record<string, string> = {}) {
+async function exchange(
+  body: Record<string, unknown>,
+  upstream: Response,
+  extraHeaders: Record<string, string> = {},
+  requestLog = log
+) {
   const received: Array<{ method: string; path: string; headers: Headers; body: unknown }> = []
   const server = Bun.serve({
     hostname: '127.0.0.1',
@@ -93,7 +98,7 @@ async function exchange(body: Record<string, unknown>, upstream: Response, extra
           }
         }
       },
-      { log }
+      { log: requestLog }
     )
     return {
       received,
@@ -107,6 +112,32 @@ async function exchange(body: Record<string, unknown>, upstream: Response, extra
 }
 
 describe('Anthropic API-key native pipeline', () => {
+  test('logs inbound cache control locations before the SDK prefix adds a breakpoint', async () => {
+    const lines: string[] = []
+    const requestLog = pino({ level: 'info' }, { write: (line) => lines.push(line) })
+    const cache_control = { type: 'ephemeral', extra: 'private-cache-value' }
+    const body = {
+      ...classifierRequest,
+      cache_control,
+      system: [
+        { type: 'text', text: 'x-anthropic-billing-header: cc_entrypoint=t3-code;' },
+        { type: 'text', text: 'private-system-prompt', cache_control }
+      ],
+      tools: [{ name: 'private-tool-name', input_schema: { type: 'object' }, cache_control }],
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'private-message', cache_control }] }]
+    }
+    const result = await exchange(body, Response.json(classifierResponse), {}, requestLog)
+    expect(JSON.stringify(result.received[0].body).match(/"cache_control"/g)).toHaveLength(5)
+    const entry = lines.find((line) => line.includes('"event":"anthropic_cache_control_received"'))
+    if (entry === undefined) throw new Error('Inbound cache control log is missing')
+    expect(JSON.parse(entry)).toMatchObject({
+      count: 4,
+      locations: { request: 1, system: 1, tools: 1, messages: 1 }
+    })
+    expect(entry).not.toContain('private-')
+    expect(entry).not.toContain('client-rialto-token')
+  })
+
   test('preserves the complete classifier request and native JSON response', async () => {
     const result = await exchange(classifierRequest, Response.json(classifierResponse))
     expect(result.received).toHaveLength(1)
