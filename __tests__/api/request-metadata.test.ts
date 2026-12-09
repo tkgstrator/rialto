@@ -98,11 +98,17 @@ test.skipIf(!HAS_DB)('completion records metadata and only the first user input'
     const response = await complete('First user prompt')
     expect(response.status).toBe(200)
     expect((await response.json()).content).toEqual(assistant)
-    expect((await complete('Later user prompt')).status).toBe(200)
-    for (const _ of Array.from({ length: 40 })) {
-      if ((await prisma.requestLog.count()) >= 2) break
-      await Bun.sleep(10)
+    // Usage is recorded after the response is returned. Without waiting, the
+    // second request's session upsert can land first and become "first".
+    const waitForLogs = async (count: number) => {
+      for (const _ of Array.from({ length: 40 })) {
+        if ((await prisma.requestLog.count()) >= count) return
+        await Bun.sleep(10)
+      }
     }
+    await waitForLogs(1)
+    expect((await complete('Later user prompt')).status).toBe(200)
+    await waitForLogs(2)
     const log = await prisma.requestLog.findFirstOrThrow()
     expect(log).toMatchObject({ model: 'claude-test', inputTokens: 12, outputTokens: 3 })
     expect(await prisma.session.findUnique({ where: { id: log.sessionId } })).toMatchObject({
