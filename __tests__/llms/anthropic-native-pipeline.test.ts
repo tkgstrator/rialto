@@ -112,19 +112,21 @@ async function exchange(
 }
 
 describe('Anthropic API-key native pipeline', () => {
-  test('logs inbound cache control locations before the SDK prefix adds a breakpoint', async () => {
+  test('logs inbound cache control values and locations before the SDK prefix adds a breakpoint', async () => {
     const lines: string[] = []
     const requestLog = pino({ level: 'info' }, { write: (line) => lines.push(line) })
-    const cache_control = { type: 'ephemeral', extra: 'private-cache-value' }
+    const cache_control = { type: 'ephemeral', ttl: '1h', extra: 'private-cache-value' }
     const body = {
       ...classifierRequest,
       cache_control,
       system: [
         { type: 'text', text: 'x-anthropic-billing-header: cc_entrypoint=t3-code;' },
-        { type: 'text', text: 'private-system-prompt', cache_control }
+        { type: 'text', text: 'private-system-prompt', cache_control: { type: 'ephemeral', ttl: '5m' } }
       ],
       tools: [{ name: 'private-tool-name', input_schema: { type: 'object' }, cache_control }],
-      messages: [{ role: 'user', content: [{ type: 'text', text: 'private-message', cache_control }] }]
+      messages: [
+        { role: 'user', content: [{ type: 'text', text: 'private-message', cache_control: { type: 'ephemeral' } }] }
+      ]
     }
     const result = await exchange(body, Response.json(classifierResponse), {}, requestLog)
     expect(JSON.stringify(result.received[0].body).match(/"cache_control"/g)).toHaveLength(5)
@@ -132,7 +134,13 @@ describe('Anthropic API-key native pipeline', () => {
     if (entry === undefined) throw new Error('Inbound cache control log is missing')
     expect(JSON.parse(entry)).toMatchObject({
       count: 4,
-      locations: { request: 1, system: 1, tools: 1, messages: 1 }
+      locations: { request: 1, system: 1, tools: 1, messages: 1 },
+      cacheControls: [
+        { path: 'cache_control', value: { type: 'ephemeral', ttl: '1h' } },
+        { path: 'system[1].cache_control', value: { type: 'ephemeral', ttl: '5m' } },
+        { path: 'tools[0].cache_control', value: { type: 'ephemeral', ttl: '1h' } },
+        { path: 'messages[0].content[0].cache_control', value: { type: 'ephemeral' } }
+      ]
     })
     expect(entry).not.toContain('private-')
     expect(entry).not.toContain('client-rialto-token')

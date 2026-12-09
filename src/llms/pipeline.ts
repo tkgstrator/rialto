@@ -43,12 +43,15 @@ import { isObject } from './utils/guards'
 export type { MessageRecord, UsageRecord } from '@/schemas/domain/usage-record'
 export type { PipelineDeps, PipelineInput } from './pipeline/types'
 
-function hasCacheControl(value: unknown): boolean {
-  return isObject(value) && Object.hasOwn(value, 'cache_control')
-}
-
-function countCacheControls(blocks: unknown): number {
-  return Array.isArray(blocks) ? blocks.filter(hasCacheControl).length : 0
+function cacheControlLogValue(value: unknown): Record<string, string> | null {
+  if (!isObject(value)) return null
+  const fields: Record<string, string> = {}
+  // Log cache directives, not arbitrary metadata embedded in a request.
+  for (const key of ['type', 'ttl', 'scope']) {
+    const field = value[key]
+    if (typeof field === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(field)) fields[key] = field
+  }
+  return fields
 }
 
 function logInboundAnthropicCacheControl(input: PipelineInput, log: PipelineDeps['log']): void {
@@ -56,20 +59,31 @@ function logInboundAnthropicCacheControl(input: PipelineInput, log: PipelineDeps
   if (transformer.name !== 'anthropic') return
   // Only inspect positions defined by the wire format. A tool's arguments
   // or schema can legitimately contain an unrelated property of this name.
-  const locations = {
-    request: Number(hasCacheControl(body)),
-    system: countCacheControls(body.system),
-    tools: countCacheControls(body.tools),
-    messages: Array.isArray(body.messages)
-      ? body.messages.reduce((count: number, message: unknown) => {
-          return count + (isObject(message) ? countCacheControls(message.content) : 0)
-        }, 0)
-      : 0
+  const locations = { request: 0, system: 0, tools: 0, messages: 0 }
+  const cacheControls: Array<{ path: string; value: ReturnType<typeof cacheControlLogValue> }> = []
+  const record = (section: keyof typeof locations, path: string, block: unknown): void => {
+    if (!isObject(block) || !Object.hasOwn(block, 'cache_control')) return
+    locations[section]++
+    cacheControls.push({ path, value: cacheControlLogValue(block.cache_control) })
   }
-  const count = locations.request + locations.system + locations.tools + locations.messages
+  const recordBlocks = (section: keyof typeof locations, path: string, blocks: unknown): void => {
+    if (!Array.isArray(blocks)) return
+    blocks.forEach((block: unknown, index) => {
+      record(section, `${path}[${index}].cache_control`, block)
+    })
+  }
+  record('request', 'cache_control', body)
+  recordBlocks('system', 'system', body.system)
+  recordBlocks('tools', 'tools', body.tools)
+  if (Array.isArray(body.messages)) {
+    body.messages.forEach((message: unknown, index) => {
+      if (isObject(message)) recordBlocks('messages', `messages[${index}].content`, message.content)
+    })
+  }
+  const count = cacheControls.length
   if (count === 0) return
   log.info(
-    { event: 'anthropic_cache_control_received', reqId: context.req?.reqId, count, locations },
+    { event: 'anthropic_cache_control_received', reqId: context.req?.reqId, count, locations, cacheControls },
     'inbound Anthropic cache control'
   )
 }
