@@ -112,7 +112,7 @@ async function exchange(
 }
 
 describe('Anthropic API-key native pipeline', () => {
-  test('logs inbound cache control values and locations before the SDK prefix adds a breakpoint', async () => {
+  test('preserves four client cache controls without adding a fifth to the SDK prefix', async () => {
     const lines: string[] = []
     const requestLog = pino({ level: 'info' }, { write: (line) => lines.push(line) })
     const cache_control = { type: 'ephemeral', ttl: '1h', extra: 'private-cache-value' }
@@ -129,7 +129,14 @@ describe('Anthropic API-key native pipeline', () => {
       ]
     }
     const result = await exchange(body, Response.json(classifierResponse), {}, requestLog)
-    expect(JSON.stringify(result.received[0].body).match(/"cache_control"/g)).toHaveLength(5)
+    expect(result.received[0].body).toEqual({
+      ...body,
+      system: [
+        { type: 'text', text: 'x-anthropic-billing-header: cc_version=2.1.332.47c; cc_entrypoint=sdk-ts;' },
+        { type: 'text', text: "You are a Claude agent, built on Anthropic's Claude Agent SDK." },
+        body.system[1]
+      ]
+    })
     const entry = lines.find((line) => line.includes('"event":"anthropic_cache_control_received"'))
     if (entry === undefined) throw new Error('Inbound cache control log is missing')
     expect(JSON.parse(entry)).toMatchObject({
