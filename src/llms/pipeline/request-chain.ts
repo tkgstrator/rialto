@@ -16,6 +16,7 @@ import {
 } from '@/schemas/domain'
 import type { ResolvedProviderTransformer } from '../registry/provider'
 import type { Transformer } from '../transformers/base'
+import { isObject } from '../utils/guards'
 import type { PipelineInput } from './types'
 
 // Inbound headers that MUST NOT reach the upstream provider on the
@@ -81,6 +82,25 @@ const CLAUDE_CODE_IDENTITY =
   "You are Claude Code, Anthropic's official CLI for Claude, running within the Claude Agent SDK."
 const AGENT_SDK_BILLING_MARKER = 'x-anthropic-billing-header: cc_version=2.1.332.47c; cc_entrypoint=sdk-ts;'
 const AGENT_SDK_IDENTITY = "You are a Claude agent, built on Anthropic's Claude Agent SDK."
+const ANTHROPIC_MAX_CACHE_BREAKPOINTS = 4
+
+function hasCacheControl(block: unknown): boolean {
+  return isObject(block) && Object.hasOwn(block, 'cache_control')
+}
+
+function countCacheControls(blocks: unknown): number {
+  return Array.isArray(blocks) ? blocks.filter(hasCacheControl).length : 0
+}
+
+function countAnthropicCacheBreakpoints(body: Record<string, unknown>, system: unknown[]): number {
+  let count = Number(hasCacheControl(body)) + countCacheControls(system) + countCacheControls(body.tools)
+  if (Array.isArray(body.messages)) {
+    for (const message of body.messages) {
+      if (isObject(message)) count += countCacheControls(message.content)
+    }
+  }
+  return count
+}
 
 function withAgentSdkMarkers(body: Record<string, unknown>): Record<string, unknown> {
   const system = body.system
@@ -96,13 +116,16 @@ function withAgentSdkMarkers(body: Record<string, unknown>): Record<string, unkn
     removed++
   }
   if (removed === 0) return body
+  const remainingSystem = system.slice(removed)
+  // Count only fields that will reach Anthropic. Never displace a client's
+  // breakpoint to make room for the optional one on the SDK identity.
+  const breakpoints = countAnthropicCacheBreakpoints(body, remainingSystem)
+  const identity = { type: 'text', text: AGENT_SDK_IDENTITY }
+  const identityBlock =
+    breakpoints < ANTHROPIC_MAX_CACHE_BREAKPOINTS ? { ...identity, cache_control: { type: 'ephemeral' } } : identity
   return {
     ...body,
-    system: [
-      { type: 'text', text: AGENT_SDK_BILLING_MARKER },
-      { type: 'text', text: AGENT_SDK_IDENTITY, cache_control: { type: 'ephemeral' } },
-      ...system.slice(removed)
-    ]
+    system: [{ type: 'text', text: AGENT_SDK_BILLING_MARKER }, identityBlock, ...remainingSystem]
   }
 }
 
