@@ -169,15 +169,22 @@ describe('Anthropic API-key native pipeline', () => {
     const headers = result.received[0].headers
     expect(headers.get('x-api-key')).toBe('upstream-test-key')
     expect(headers.get('anthropic-version')).toBe('2023-06-01')
+    expect(headers.get('anthropic-beta')).toBeNull()
     expect(headers.get('authorization')).toBeNull()
     expect(headers.get('host')).not.toBe('inbound.example.test')
     expect(headers.get('cf-ray')).toBeNull()
   })
 
-  test('does not forward client headers on the Anthropic API-key path', async () => {
-    const result = await exchange(classifierRequest, Response.json(classifierResponse), {
+  test('forwards native feature betas without forwarding client credentials or runtime headers', async () => {
+    const beta = 'mid-conversation-output-config-2026-07-01, thinking-display-updates-2026-08-18'
+    const body = {
+      ...classifierRequest,
+      thinking: { type: 'adaptive', display: 'updates' },
+      messages: [...classifierRequest.messages, { role: 'system', content: [], output_config: { effort: 'low' } }]
+    }
+    const result = await exchange(body, Response.json(classifierResponse), {
       'user-agent': 'claude-cli/2.1.330 (cli)',
-      'anthropic-beta': 'claude-code-20250219',
+      'Anthropic-Beta': beta,
       'x-stainless-runtime': 'bun',
       'x-client-trace': 'client-only'
     })
@@ -187,9 +194,10 @@ describe('Anthropic API-key native pipeline', () => {
     expect(headers.get('authorization')).toBeNull()
     expect(headers.get('content-type')).toContain('application/json')
     expect(headers.get('user-agent')).not.toBe('claude-cli/2.1.330 (cli)')
-    expect(headers.get('anthropic-beta')).toBeNull()
+    expect(headers.get('anthropic-beta')).toBe(beta)
     expect(headers.get('x-stainless-runtime')).toBeNull()
     expect(headers.get('x-client-trace')).toBeNull()
+    expect(result.received[0].body).toEqual(body)
   })
 
   test('replaces a client billing marker with the SDK system prefix and preserves instructions', async () => {
