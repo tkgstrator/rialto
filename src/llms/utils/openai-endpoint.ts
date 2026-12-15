@@ -14,19 +14,23 @@
  * does not go through `new URL`.
  */
 
-export type OpenAIEndpoint = 'chat' | 'responses'
+export type OpenAIEndpoint = 'chat' | 'responses' | 'images' | 'embeddings' | 'speech'
 
 const TAIL: Readonly<Record<OpenAIEndpoint, string>> = {
   chat: '/chat/completions',
-  responses: '/responses'
+  responses: '/responses',
+  images: '/images/generations',
+  embeddings: '/embeddings',
+  speech: '/audio/speech'
 }
 
-// Head, one of the two tails, an optional trailing slash, then the query or
+// Head, one of the known tails, an optional trailing slash, then the query or
 // fragment (possibly empty, so every group always matches a string). The
 // tail is anchored to the end of the path: a `/responses` in the middle of
 // it (`/v1/responses-proxy/x`) is a directory name, not the endpoint. The
 // lazy head makes the last tail win when the path somehow holds both.
-const NAMED_ENDPOINT = /^([^?#]*?)\/(?:chat\/completions|responses)(\/?)([?#].*|)$/
+const NAMED_ENDPOINT =
+  /^([^?#]*?)\/(?:chat\/completions|responses|images\/generations|embeddings|audio\/speech)(\/?)([?#].*|)$/
 
 /**
  * The URL with its endpoint tail swapped for `endpoint`'s. Already pointing
