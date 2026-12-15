@@ -8,7 +8,7 @@
 
 import { describe, expect, test } from 'bun:test'
 import dayjs from '../../../src/lib/dayjs'
-import { buildCodexRequest } from '../../../src/services/model-test/subscription-probe'
+import { buildCodexImageRequest, buildCodexRequest } from '../../../src/services/model-test/subscription-probe'
 
 const BASE = 'https://chatgpt.com/backend-api/codex'
 const MODEL = 'gpt-5.6-terra'
@@ -42,5 +42,23 @@ describe('buildCodexRequest', () => {
     expect(built.headers.Authorization).toBe('Bearer tok-codex')
     expect(built.headers['chatgpt-account-id']).toBe('chatgpt-account-1')
     expect(built.headers.originator).toBe('codex_exec')
+  })
+})
+
+describe('buildCodexImageRequest', () => {
+  test('goes to the backend /images/generations endpoint with Codex headers and minimal image options', async () => {
+    const built = await buildCodexImageRequest(overlay, BASE, 'gpt-image-2.5-flare')
+    expect(built.url).toBe(`${BASE}/images/generations`)
+    expect(built.headers.Authorization).toBe('Bearer tok-codex')
+    expect(built.headers['chatgpt-account-id']).toBe('chatgpt-account-1')
+    expect(built.headers.originator).toBe('codex_exec')
+    expect(built.headers.accept).toBe('application/json')
+    expect(JSON.parse(built.body)).toEqual({
+      model: 'gpt-image-2.5-flare',
+      prompt: 'a red dot',
+      size: '1024x1024',
+      quality: 'low',
+      n: 1
+    })
   })
 })

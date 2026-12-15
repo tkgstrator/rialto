@@ -78,3 +78,116 @@ test('a Responses probe on a Base URL naming neither endpoint appends /responses
     'https://proxy.example/v1/responses'
   ])
 })
+
+test('an OpenAI GPT Image probe sends a low-quality streaming request to /images/generations', async () => {
+  const seen: { url: string; body: Record<string, unknown> }[] = []
+  const fake = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+    seen.push({ url, body: JSON.parse(typeof init?.body === 'string' ? init.body : '{}') })
+    return new Response('event: image_generation.partial_image\n\n', { status: 200 })
+  }
+  globalThis.fetch = Object.assign(fake, { preconnect: originalFetch.preconnect })
+
+  const result = await probeInference(ApiStyle.openai_chat, CHAT, 'sk-test', 'gpt-image-2.6-flare')
+
+  expect(result).toEqual({ ok: true })
+  expect(seen).toEqual([
+    {
+      url: 'https://api.openai.com/v1/images/generations',
+      body: {
+        model: 'gpt-image-2.6-flare',
+        prompt: 'a red dot',
+        size: '1024x1024',
+        quality: 'low',
+        n: 1,
+        stream: true
+      }
+    }
+  ])
+})
+
+test('an OpenAI GPT Image probe retries without stream when the upstream rejects stream', async () => {
+  const seen: { url: string; body: Record<string, unknown> }[] = []
+  const fake = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+    seen.push({ url, body: JSON.parse(typeof init?.body === 'string' ? init.body : '{}') })
+    if (seen.length === 1) {
+      return new Response(JSON.stringify({ error: { message: "Unknown parameter: 'stream'" } }), { status: 400 })
+    }
+    return new Response(JSON.stringify({ data: [{ b64_json: 'AA==' }] }), { status: 200 })
+  }
+  globalThis.fetch = Object.assign(fake, { preconnect: originalFetch.preconnect })
+
+  const result = await probeInference(ApiStyle.openai_responses, RESPONSES, 'sk-test', 'gpt-image-2.6-sunburst')
+
+  expect(result).toEqual({ ok: true })
+  expect(seen.map((s) => s.url)).toEqual([
+    'https://api.openai.com/v1/images/generations',
+    'https://api.openai.com/v1/images/generations'
+  ])
+  expect(seen[0].body.stream).toBe(true)
+  expect(seen[1].body.stream).toBeUndefined()
+})
+
+test('a legacy dall-e probe omits stream and low quality', async () => {
+  const seen: { url: string; body: Record<string, unknown> }[] = []
+  const fake = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+    seen.push({ url, body: JSON.parse(typeof init?.body === 'string' ? init.body : '{}') })
+    return new Response('{}', { status: 200 })
+  }
+  globalThis.fetch = Object.assign(fake, { preconnect: originalFetch.preconnect })
+
+  const result = await probeInference(ApiStyle.openai_chat, CHAT, 'sk-test', 'dall-e-3')
+
+  expect(result).toEqual({ ok: true })
+  expect(seen).toEqual([
+    {
+      url: 'https://api.openai.com/v1/images/generations',
+      body: { model: 'dall-e-3', prompt: 'a red dot', n: 1 }
+    }
+  ])
+})
+
+test('OpenAI embedding and speech probes hit /embeddings and /audio/speech', async () => {
+  const seen: { url: string; body: Record<string, unknown> }[] = []
+  const fake = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+    seen.push({ url, body: JSON.parse(typeof init?.body === 'string' ? init.body : '{}') })
+    return new Response('{}', { status: 200 })
+  }
+  globalThis.fetch = Object.assign(fake, { preconnect: originalFetch.preconnect })
+
+  expect(await probeInference(ApiStyle.openai_chat, CHAT, 'sk-test', 'text-embedding-3-small')).toEqual({ ok: true })
+  expect(await probeInference(ApiStyle.openai_chat, CHAT, 'sk-test', 'tts-1')).toEqual({ ok: true })
+
+  expect(seen).toEqual([
+    { url: 'https://api.openai.com/v1/embeddings', body: { model: 'text-embedding-3-small', input: 'ping' } },
+    { url: 'https://api.openai.com/v1/audio/speech', body: { model: 'tts-1', input: 'hi', voice: 'alloy' } }
+  ])
+})
+
+test('Gemini embedding and Imagen probes hit :embedContent and :predict', async () => {
+  const seen: { url: string; body: Record<string, unknown> }[] = []
+  const fake = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+    seen.push({ url, body: JSON.parse(typeof init?.body === 'string' ? init.body : '{}') })
+    return new Response('{}', { status: 200 })
+  }
+  globalThis.fetch = Object.assign(fake, { preconnect: originalFetch.preconnect })
+
+  const geminiBase = 'https://generativelanguage.googleapis.com/v1beta/models/'
+  expect(await probeInference(ApiStyle.gemini, geminiBase, 'gm-key', 'gemini-embedding-001')).toEqual({ ok: true })
+  expect(await probeInference(ApiStyle.gemini, geminiBase, 'gm-key', 'imagen-3.0-generate-002')).toEqual({ ok: true })
+
+  expect(seen).toEqual([
+    {
+      url: 'https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-001:embedContent?key=gm-key',
+      body: { content: { parts: [{ text: 'ping' }] } }
+    },
+    {
+      url: 'https://generativelanguage.googleapis.com/v1beta/models/imagen-3.0-generate-002:predict?key=gm-key',
+      body: { instances: [{ prompt: 'a red dot' }], parameters: { sampleCount: 1 } }
+    }
+  ])
+})
