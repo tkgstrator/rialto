@@ -7,14 +7,18 @@
  * request the proxy never sends says nothing about the one it does.
  */
 
+import { randomUUID } from 'node:crypto'
 import { isTransformerHookResult, type RuntimeProvider } from '@/schemas/domain/pipeline'
 import type { UnifiedChatRequest } from '@/schemas/domain/unified'
 import type { OauthSubscriptionAuthBlock } from '@/schemas/wire/oauth'
 import { ApiStyle } from '../../generated/prisma/client'
 import { ClaudeCodeOauthTransformer } from '../../llms/transformers/anthropic'
 import { CodexOauthTransformer, OpenAIResponsesTransformer } from '../../llms/transformers/openai'
+import { CODEX_ORIGINATOR, CODEX_USER_AGENT } from '../../llms/transformers/openai/codex-oauth'
+import { isImageOnlyModel } from '../../shared/data/openai-images'
+import { ensureFreshCodexAccessToken } from '../codex-auth/token'
 import { getUsableSubAccountAuth } from '../subscription-account-sync-service'
-import { fetchWithTimeout, formatHttpError, type ProbeResult, reachable } from './http'
+import { fetchWithTimeout, formatHttpError, IMAGE_PROBE_TIMEOUT_MS, type ProbeResult, reachable } from './http'
 
 const NO_ACCOUNT = 'no usable subscription account on this provider'
 
@@ -168,6 +172,69 @@ const probeCodexSubscription = async (
   }
 }
 
+/**
+ * The upstream request for a Codex image subscription ping. Mirrors
+ * `sendImage` in `api/v1/images.ts` so the probe hits `/images/generations`
+ * with the same Codex client headers and refreshed bearer token.
+ */
+export const buildCodexImageRequest = async (
+  overlay: OauthSubscriptionAuthBlock,
+  apiBaseUrl: string,
+  model: string
+): Promise<{ url: string; headers: Record<string, string>; body: string }> => {
+  const token = await ensureFreshCodexAccessToken({
+    subAccountId: overlay.subAccountId,
+    accessToken: overlay.accessToken,
+    refreshToken: overlay.refreshToken === undefined ? null : overlay.refreshToken,
+    expiresAt: overlay.expiresAt
+  })
+  return {
+    url: `${apiBaseUrl.replace(/\/$/, '')}/images/generations`,
+    headers: {
+      'content-type': 'application/json',
+      accept: 'application/json',
+      Authorization: `Bearer ${token}`,
+      ...(overlay.accountId ? { 'chatgpt-account-id': overlay.accountId } : {}),
+      originator: CODEX_ORIGINATOR,
+      'user-agent': CODEX_USER_AGENT,
+      'x-client-request-id': randomUUID()
+    },
+    body: JSON.stringify({
+      model,
+      prompt: 'a red dot',
+      size: '1024x1024',
+      quality: 'low',
+      n: 1
+    })
+  }
+}
+
+const probeCodexImageSubscription = async (
+  providerName: string,
+  apiBaseUrl: string,
+  model: string
+): Promise<ProbeResult> => {
+  const overlay = credentialBlock(await getUsableSubAccountAuth(providerName))
+  if (overlay === null) return { ok: false, error: NO_ACCOUNT }
+  try {
+    const built = await buildCodexImageRequest(overlay, apiBaseUrl, model)
+    const res = await fetchWithTimeout(
+      built.url,
+      { method: 'POST', headers: built.headers, body: built.body },
+      IMAGE_PROBE_TIMEOUT_MS
+    )
+    if (res.ok) {
+      await res.body?.cancel().catch(() => {})
+      return { ok: true }
+    }
+    const ab = (await res.text()).slice(0, 300)
+    if (reachable(res.status, ab)) return { ok: true }
+    return { ok: false, error: formatHttpError(res.status, ab) }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'fetch failed' }
+  }
+}
+
 // Subscription probe dispatch, by the provider's wire format.
 export const probeSubscription = async (
   style: ApiStyle,
@@ -176,7 +243,10 @@ export const probeSubscription = async (
   modelName: string
 ): Promise<ProbeResult> => {
   if (style === ApiStyle.anthropic) return probeClaudeCodeSubscription(providerName, apiBaseUrl, modelName)
-  if (style === ApiStyle.openai_responses) return probeCodexSubscription(providerName, apiBaseUrl, modelName)
+  if (style === ApiStyle.openai_responses) {
+    if (isImageOnlyModel(modelName)) return probeCodexImageSubscription(providerName, apiBaseUrl, modelName)
+    return probeCodexSubscription(providerName, apiBaseUrl, modelName)
+  }
   // No other style has a subscription auth step in this build
   // (shared/transformer-chain.ts), so the proxy cannot serve such a
   // provider either; saying so beats probing with a request it never sends.

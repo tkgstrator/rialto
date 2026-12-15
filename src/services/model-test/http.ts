@@ -6,10 +6,15 @@
 export type ProbeResult = { ok: boolean; error?: string }
 
 const TIMEOUT_MS = 20_000
+export const IMAGE_PROBE_TIMEOUT_MS = 60_000
 
-export const fetchWithTimeout = async (url: string, init: RequestInit): Promise<Response> => {
+export const fetchWithTimeout = async (
+  url: string,
+  init: RequestInit,
+  timeoutMs: number = TIMEOUT_MS
+): Promise<Response> => {
   const ac = new AbortController()
-  const timer = setTimeout(() => ac.abort(), TIMEOUT_MS)
+  const timer = setTimeout(() => ac.abort(), timeoutMs)
   try {
     return await fetch(url, { ...init, signal: ac.signal })
   } finally {
