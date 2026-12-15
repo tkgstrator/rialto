@@ -67,6 +67,14 @@ describe('retargetOpenAIUrl', () => {
       'https://proxy.example/responses/responses'
     )
   })
+
+  test('swaps to images, embeddings, and speech endpoints and back', () => {
+    expect(retargetOpenAIUrl(chat, 'images')).toBe('https://api.openai.com/v1/images/generations')
+    expect(retargetOpenAIUrl(responses, 'images')).toBe('https://api.openai.com/v1/images/generations')
+    expect(retargetOpenAIUrl(chat, 'embeddings')).toBe('https://api.openai.com/v1/embeddings')
+    expect(retargetOpenAIUrl(chat, 'speech')).toBe('https://api.openai.com/v1/audio/speech')
+    expect(retargetOpenAIUrl('https://api.openai.com/v1/images/generations', 'chat')).toBe(chat)
+  })
 })
 
 describe('redirectedOpenAIUrl', () => {
