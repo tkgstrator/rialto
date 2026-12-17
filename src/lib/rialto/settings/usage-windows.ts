@@ -1,19 +1,12 @@
 /**
  * Pure logic behind a token's "Usage windows" field.
  *
- * The server reports each window as it stands — open or not, counts,
- * limits — and leaves the judgement to the reader. The gate refuses a
- * request when any open window has reached any of its limits, so that is
- * the rule reproduced here: a spent window is named with the measure that
- * spent it, and the block lasts until the latest of the spent windows
- * resets (an available 5-hour window cannot lift a spent 7-day one).
+ * A window blocks requests once recorded spend reaches its cap.
+ * When both windows are spent, requests resume after the later reset.
  */
 
 import type { TokenUsageWindowsWire, UsageWindowWire } from '@/lib/api-types'
 import dayjs from '@/lib/dayjs'
-
-/** Which of a window's two limits it has reached. */
-export type SpentMeasure = 'requests' | 'spend'
 
 export interface Measure {
   used: number
@@ -28,10 +21,8 @@ export interface WindowView {
   /** False before the first counted request, after a reset, or once the window has lapsed. */
   started: boolean
   resetsAt: string | null
-  requests: Measure
   spend: Measure
-  /** The limits this window has reached, in the order the page lists them. */
-  spentBy: SpentMeasure[]
+  spent: boolean
 }
 
 /** A measure's reading, its bar capped at full. */
@@ -43,17 +34,12 @@ const measureOf = (used: number, limit: number | null): Measure => ({
 
 export function windowView(row: UsageWindowWire): WindowView {
   const started = row.resetsAt !== null
-  const reached: readonly (readonly [SpentMeasure, boolean])[] = [
-    ['requests', row.requestLimit !== null && row.requests >= row.requestLimit],
-    ['spend', row.spendLimitUsd !== null && row.costUsd >= row.spendLimitUsd]
-  ]
   return {
     window: row.window,
     started,
     resetsAt: row.resetsAt,
-    requests: measureOf(row.requests, row.requestLimit),
     spend: measureOf(row.costUsd, row.spendLimitUsd),
-    spentBy: started ? reached.filter(([, hit]) => hit).map(([measure]) => measure) : []
+    spent: started && row.spendLimitUsd !== null && row.costUsd >= row.spendLimitUsd
   }
 }
 
@@ -61,7 +47,7 @@ export interface UsageBlock {
   /** When requests resume: the latest reset among the spent windows. */
   until: string
   /** Every reached limit, window by window. */
-  reasons: { window: UsageWindowWire['window']; measure: SpentMeasure }[]
+  windows: UsageWindowWire['window'][]
 }
 
 /** What the field shows, as one of the states the mock draws. */
@@ -84,14 +70,11 @@ export function usageWindowsView(planName: string | null, usage: TokenUsageWindo
   if (usage === null) return { kind: 'loading' }
   if (!usage.limited) return { kind: 'unlimited', planName }
   const windows = usage.windows.map(windowView)
-  const spent = windows.filter((w) => w.spentBy.length > 0)
+  const spent = windows.filter((w) => w.spent)
   const until = spent
     .flatMap((w) => (w.resetsAt === null ? [] : [w.resetsAt]))
     .reduce<string | null>((latest, at) => (latest === null || dayjs(at).isAfter(dayjs(latest)) ? at : latest), null)
-  const block =
-    until === null
-      ? null
-      : { until, reasons: spent.flatMap((w) => w.spentBy.map((measure) => ({ window: w.window, measure }))) }
+  const block = until === null ? null : { until, windows: spent.map((w) => w.window) }
   return { kind: 'limited', windows, block, resettable: windows.some((w) => w.started) }
 }
 
@@ -144,5 +127,12 @@ export function fmtResetAt(iso: string, locale: string, timeZone?: string): stri
   return `${clock.replace(/ at /, ', ')} ${zoneName(iso, locale, timeZone)}`
 }
 
-/** Spend as the windows show it, always to the cent: "$0.84", "$10.00". */
-export const fmtUsd = (usd: number): string => `$${usd.toFixed(2)}`
+const USD_FMT = new Intl.NumberFormat('en-US', {
+  style: 'currency',
+  currency: 'USD',
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2
+})
+
+/** Spend as the windows show it, always to the cent: "$0.84", "$10.00", "$1,000.00". */
+export const fmtUsd = (usd: number): string => USD_FMT.format(usd)

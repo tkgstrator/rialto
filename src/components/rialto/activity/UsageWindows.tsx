@@ -7,18 +7,10 @@ import type {
   WindowRow
 } from '@/components/rialto/activity/usage-derive'
 import { Meter, Pill } from '@/components/rialto/primitives'
+import { ProviderMark } from '@/components/rialto/providers/ProviderMark'
 import type { OverviewAccountUsage } from '@/lib/api-types'
 import { fmtUntil, fmtValueRatio } from '@/lib/rialto/format'
 import { fmtCost, fmtTokens } from '@/lib/sessions/format'
-
-// The vendor mark beside a provider's name — the same glyphs the Add
-// provider rail draws. A hand-added provider has no vendor to draw.
-const KIND_ICON: Record<ProviderWindows['kind'], string> = {
-  claude: 'ri-sparkling-line',
-  codex: 'ri-terminal-line',
-  gemini: 'ri-gemini-line',
-  other: 'ri-plug-line'
-}
 
 // One line per window rather than a stacked block: six windows across two
 // accounts is the common shape, and three lines each pushed the two
@@ -126,7 +118,7 @@ function AccountBlock({
   const { t } = useTranslation()
   return (
     <div className='min-w-0'>
-      <div className='flex items-baseline gap-2 px-6 pb-1'>
+      <div className='flex items-center gap-2 px-6 pb-1'>
         <span className='truncate text-xs font-medium'>{account.account}</span>
         {account.plan === null ? null : <Pill tone='info'>{account.plan}</Pill>}
         <span className='ml-auto text-[12px] text-muted-foreground/70'>{t('activity.usage.resetsIn')}</span>
@@ -162,7 +154,7 @@ export function ProviderGroup({
   return (
     <div className='@container border-t border-border/60 pt-3 first:border-t-0 first:pt-0'>
       <div className='flex items-center gap-2 px-6 pb-2'>
-        <i className={`${KIND_ICON[group.kind]} text-sm leading-none text-muted-foreground`} />
+        <ProviderMark provider={group.key} label={group.label} />
         <span className='text-[12px] font-semibold uppercase tracking-wider text-muted-foreground'>{group.label}</span>
         {group.name === null ? null : <span className='font-mono text-[12px] text-muted-foreground'>{group.name}</span>}
         <span className='text-[12px] text-muted-foreground/70'>

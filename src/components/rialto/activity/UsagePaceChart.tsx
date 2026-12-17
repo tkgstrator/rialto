@@ -45,15 +45,38 @@ const SERIES_DOT = [
  * reads a week in, so the axis is built from them rather than from the
  * sampling rate.
  */
-const dayTicks = (points: readonly ChartPoint[]): number[] => {
+const xAxisTicks = (points: readonly ChartPoint[], hours: number): number[] => {
   const first = points.at(0)
   const last = points.at(-1)
   if (first === undefined || last === undefined) return []
+  if (hours <= 6) {
+    const start = dayjs(first.t).startOf('hour')
+    const count = dayjs(last.t).diff(start, 'hour') + 2
+    return Array.from({ length: Math.max(0, count) }, (_, i) => start.add(i, 'hour').valueOf()).filter(
+      (tick) => tick >= first.t && tick <= last.t
+    )
+  }
+  if (hours <= 24) {
+    const start = dayjs(first.t).startOf('hour')
+    const alignedHour = Math.floor(start.hour() / 4) * 4
+    const base = start.hour(alignedHour)
+    const count = Math.ceil(dayjs(last.t).diff(base, 'hour') / 4) + 2
+    return Array.from({ length: Math.max(0, count) }, (_, i) => base.add(i * 4, 'hour').valueOf()).filter(
+      (tick) => tick >= first.t && tick <= last.t
+    )
+  }
   const start = dayjs(first.t).startOf('day')
   const days = dayjs(last.t).diff(start, 'day') + 1
-  return Array.from({ length: Math.max(0, days) }, (_, i) => start.add(i, 'day').valueOf()).filter(
-    (tick) => tick >= first.t && tick <= last.t
-  )
+  const step = hours > 24 * 14 ? Math.max(1, Math.ceil(days / 7)) : 1
+  return Array.from({ length: Math.max(0, Math.ceil(days / step)) }, (_, i) =>
+    start.add(i * step, 'day').valueOf()
+  ).filter((tick) => tick >= first.t && tick <= last.t)
+}
+
+const formatXTick = (value: number, hours: number): string => {
+  if (hours <= 24) return dayjs(value).format('HH:mm')
+  if (hours <= 24 * 7) return dayjs(value).format('ddd')
+  return dayjs(value).format('MM/DD')
 }
 
 const seriesClass = (index: number): string =>
@@ -100,9 +123,29 @@ function ChartTooltip({
   )
 }
 
-export function UtilizationChart({ points, series }: { points: ChartPoint[]; series: readonly UsageSeries[] }) {
-  const ticks = useMemo(() => dayTicks(points), [points])
+export function UtilizationChart({
+  points,
+  series,
+  windowHours = 24 * 7
+}: {
+  points: ChartPoint[]
+  series: readonly UsageSeries[]
+  windowHours?: number
+}) {
+  const ticks = useMemo(() => xAxisTicks(points, windowHours), [points, windowHours])
   const plottedPoints = useMemo(() => capPacePoints(points, series), [points, series])
+  const { yMax, yTicks } = useMemo(() => {
+    let maxVal = 0
+    for (const pt of plottedPoints) {
+      for (const s of series) {
+        const v = pt[s.metric]
+        if (typeof v === 'number' && v > maxVal) maxVal = v
+      }
+    }
+    if (maxVal <= 100) return { yMax: 100, yTicks: [0, 25, 50, 75, 100] }
+    if (maxVal <= 200) return { yMax: 200, yTicks: [0, 50, 100, 150, 200] }
+    return { yMax: PACE_CHART_MAX, yTicks: [0, 100, 200, PACE_CHART_MAX] }
+  }, [plottedPoints, series])
   return (
     <>
       {/* Identity never rests on colour alone: the legend names every
@@ -117,9 +160,12 @@ export function UtilizationChart({ points, series }: { points: ChartPoint[]; ser
           </span>
         ))}
       </div>
-      <div className='px-6 pb-5' style={{ height: 200 }}>
+      <div
+        className='px-6 pb-5 [&_.recharts-surface]:outline-none [&_.recharts-wrapper]:outline-none [&_*:focus]:outline-none [&_svg]:outline-none'
+        style={{ height: 200 }}
+      >
         <ResponsiveContainer width='100%' height='100%'>
-          <LineChart data={plottedPoints} margin={{ top: 8, right: 16, bottom: 0, left: 0 }}>
+          <LineChart data={plottedPoints} margin={{ top: 8, right: 16, bottom: 0, left: 0 }} accessibilityLayer={false}>
             <CartesianGrid vertical={false} className='stroke-border' strokeWidth={1} />
             {/* 12px, the floor everything else on these screens uses.
                 The axes were at 10 and were the only text under it. */}
@@ -129,15 +175,15 @@ export function UtilizationChart({ points, series }: { points: ChartPoint[]; ser
               scale='time'
               domain={['dataMin', 'dataMax']}
               ticks={ticks}
-              tickFormatter={(value: number) => dayjs(value).format('ddd')}
+              tickFormatter={(value: number) => formatXTick(value, windowHours)}
               tickLine={false}
               axisLine={false}
               className='fill-muted-foreground'
               tick={{ fontSize: 12 }}
             />
             <YAxis
-              domain={[0, PACE_CHART_MAX]}
-              ticks={[0, 100, 200, PACE_CHART_MAX]}
+              domain={[0, yMax]}
+              ticks={yTicks}
               allowDataOverflow
               tickFormatter={(value: number) => `${value}%`}
               tickLine={false}

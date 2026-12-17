@@ -10,6 +10,7 @@ import { type Provider, ProviderSchema } from '@/schemas/domain/provider'
 import { getPrismaClient } from '../../db/client'
 import { ModelTestStatus, type PrismaClient } from '../../generated/prisma/client'
 import { resetLlmsContext } from '../../llms'
+import type { ScrapedPriceEntry } from '../../vendors/base'
 import { captureModelCapabilities } from '../model-capability-service'
 import { applyProviderRow } from './apply'
 import { toProvider } from './compose'
@@ -35,7 +36,8 @@ export async function getProviders(prisma: PrismaClient = getPrismaClient()): Pr
 
 export async function upsertProvider(
   incoming: Provider,
-  addApiKey = false
+  addApiKey = false,
+  prices: readonly ScrapedPriceEntry[] = []
 ): Promise<{ provider: Provider; warnings: string[] }> {
   // Parse to fill in defaults (e.g. `enabled`) and to keep external
   // callers honest. ProviderSchema rejects anything off-shape — the
@@ -71,7 +73,13 @@ export async function upsertProvider(
       where: { name: parsed.name },
       include: { models: true }
     })
-    await applyProviderRow(tx, parsed, prevProvider ?? undefined, warnings)
+    await applyProviderRow(
+      tx,
+      parsed,
+      prevProvider ?? undefined,
+      warnings,
+      new Map(prices.map((model) => [model.apiId, model]))
+    )
   })
   await syncToConfigFile()
   resetLlmsContext()

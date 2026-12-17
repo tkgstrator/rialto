@@ -1,7 +1,10 @@
+import { useId } from 'react'
 import { useTranslation } from 'react-i18next'
 import { RButton } from '@/components/rialto/primitives'
 import { PlanEditorBody } from '@/components/rialto/settings/access/PlanEditorBody'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Label } from '@/components/ui/label'
 import type { PlanWire } from '@/lib/api'
 import { type PlanDraft, planInputOf } from '@/lib/rialto/settings/plans'
 
@@ -27,7 +30,9 @@ export function PlanDialog({
   onCancel: () => void
 }) {
   const { t } = useTranslation()
+  const backfillId = useId()
   const inUse = plan !== null && plan.tokenCount > 0
+  const hasDraftLimit = Object.values(draft.limits).some((value) => value.trim() !== '')
 
   return (
     <Dialog
@@ -45,6 +50,23 @@ export function PlanDialog({
 
         <div className='grid gap-4'>
           <PlanEditorBody draft={draft} available={available} autoFocusName={plan === null} onChange={onChange} />
+          {inUse && hasDraftLimit ? (
+            <div className='grid gap-1.5'>
+              <Label htmlFor={backfillId} className='text-xs'>
+                <Checkbox
+                  id={backfillId}
+                  aria-describedby={`${backfillId}-hint`}
+                  checked={draft.backfillUsage === true}
+                  disabled={saving}
+                  onCheckedChange={(checked) => onChange({ ...draft, backfillUsage: checked === true })}
+                />
+                {t('access.plans.backfillUsage')}
+              </Label>
+              <p id={`${backfillId}-hint`} className='text-xs text-muted-foreground'>
+                {t('access.plans.backfillUsageHint')}
+              </p>
+            </div>
+          ) : null}
         </div>
 
         <div className='flex flex-col-reverse gap-2 sm:flex-row sm:items-center'>

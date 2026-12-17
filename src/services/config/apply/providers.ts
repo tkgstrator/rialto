@@ -12,6 +12,7 @@ import {
   type Provider as DbProvider,
   ModelTestStatus
 } from '../../../generated/prisma/client'
+import type { ScrapedPriceEntry } from '../../../vendors/base'
 import { providerApiStyle } from '../api-style'
 import type { Tx } from '../apply'
 import { apiKeyForStorage } from './fields'
@@ -48,7 +49,8 @@ export async function applyProviderRow(
   tx: Tx,
   inc: Provider,
   prevProvider: (DbProvider & { models: DbModel[] }) | undefined,
-  warnings: string[]
+  warnings: string[],
+  modelPrices?: ReadonlyMap<string, ScrapedPriceEntry>
 ): Promise<void> {
   const authMode: AuthMode = inc.auth_mode === 'subscription' ? AuthMode.subscription : AuthMode.api_key
   const prevEnabledByName = new Map<string, boolean>(
@@ -101,7 +103,7 @@ export async function applyProviderRow(
   // provider's account.
   await applySubscriptionAccountToggles(tx, provider, inc, warnings)
 
-  await reconcileModelRows(tx, provider, inc)
+  await reconcileModelRows(tx, provider, inc, modelPrices)
 
   // Per-model wire format (Chat vs Responses). After reconcileModelRows so
   // the rows it just created exist to be written, and with `provider` still

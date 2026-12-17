@@ -29,9 +29,7 @@ const FREE = {
   name: 'Free',
   models: ['codex,gpt-6-luna', 'google,gemini-3-flash'],
   defaultModel: 'codex,gpt-6-luna',
-  fiveHourRequestLimit: 100,
   fiveHourSpendLimitUsd: 2.5,
-  sevenDayRequestLimit: null,
   sevenDaySpendLimitUsd: 20
 }
 
@@ -54,21 +52,26 @@ describe.skipIf(!HAS_DB)('/api/plans', () => {
     expect(listed.plans.map((p: { name: string }) => p.name)).toEqual(['Free'])
 
     const edited = await send('PATCH', `/api/plans/${plan.id}`, {
-      sevenDayRequestLimit: 1500,
-      fiveHourSpendLimitUsd: null
+      fiveHourSpendLimitUsd: null,
+      sevenDaySpendLimitUsd: 25
     })
     expect(edited.status).toBe(200)
     expect(await edited.json()).toMatchObject({
-      fiveHourRequestLimit: 100,
       fiveHourSpendLimitUsd: null,
-      sevenDayRequestLimit: 1500,
-      sevenDaySpendLimitUsd: 20
+      sevenDaySpendLimitUsd: 25
     })
   })
 
-  test('answers 400 for a request limit that is not a whole number above zero, or a spend limit not above zero', async () => {
-    expect((await send('POST', '/api/plans', { ...FREE, fiveHourRequestLimit: 0 })).status).toBe(400)
-    expect((await send('POST', '/api/plans', { ...FREE, sevenDayRequestLimit: 1.5 })).status).toBe(400)
+  test('an older client can still save a plan, with retired fields discarded', async () => {
+    const response = await send('POST', '/api/plans', { ...FREE, fiveHourRequestLimit: 1, sevenDayRequestLimit: 2 })
+    expect(response.status).toBe(200)
+    const plan = await response.json()
+    expect(plan).toMatchObject(FREE)
+    expect(plan).not.toHaveProperty('fiveHourRequestLimit')
+    expect(plan).not.toHaveProperty('sevenDayRequestLimit')
+  })
+
+  test('answers 400 for a spend limit not above zero', async () => {
     expect((await send('POST', '/api/plans', { ...FREE, fiveHourSpendLimitUsd: 0 })).status).toBe(400)
     expect((await send('POST', '/api/plans', { ...FREE, sevenDaySpendLimitUsd: -1 })).status).toBe(400)
   })

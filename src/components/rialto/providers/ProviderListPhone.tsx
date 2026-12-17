@@ -6,10 +6,12 @@
  * Plan, account count, host and the model tally ride on the second line;
  * the masked key and the sort headers stay on the desktop table.
  */
+
 import { useTranslation } from 'react-i18next'
 import { Meter, PhoneRow, Pill } from '@/components/rialto/primitives'
 import { enabledCountOf, listedModelsOf, planOf, providerQuotaPct, type QuotaIndex } from './derive'
 import { ProviderAccountId } from './ProviderAccountId'
+import { ProviderMark } from './ProviderMark'
 import { accountsOf, hostOf, type ListedProvider, STATE_LABEL_KEYS, STATE_TONE, seatKindOf } from './ProviderTable'
 
 const hrefOf = (entry: ListedProvider): string => `/providers/${encodeURIComponent(entry.provider.name)}`
@@ -26,7 +28,12 @@ function SubscriptionRow({ entry, quota }: { entry: ListedProvider; quota: Quota
   return (
     <PhoneRow
       href={hrefOf(entry)}
-      primary={<span className='font-medium'>{entry.label}</span>}
+      primary={
+        <span className='inline-flex min-w-0 items-center gap-2 font-medium'>
+          <ProviderMark provider={entry.provider.name} label={entry.label} />
+          <span className='truncate'>{entry.label}</span>
+        </span>
+      }
       trailing={
         pct === null ? (
           '—'
@@ -67,7 +74,10 @@ function ApiKeyRow({ entry }: { entry: ListedProvider }) {
       href={hrefOf(entry)}
       primary={
         <>
-          <span className='font-medium'>{entry.label}</span>
+          <span className='inline-flex min-w-0 items-center gap-2 font-medium'>
+            <ProviderMark provider={entry.provider.name} label={entry.label} />
+            <span className='truncate'>{entry.label}</span>
+          </span>
           <ProviderAccountId provider={entry.provider} />
         </>
       }

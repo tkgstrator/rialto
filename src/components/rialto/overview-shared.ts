@@ -11,7 +11,12 @@ export const deltaTone = (ratio: number): 'warn' | 'ok' | 'mute' => {
   return 'mute'
 }
 
-export const fmtDelta = (ratio: number): string => `${ratio > 0 ? '+' : ''}${Math.round(ratio * 100)}%`
+export const fmtDelta = (ratio: number): string => {
+  const pct = Math.round(ratio * 100)
+  if (pct > 999) return '>+999%'
+  if (pct < -999) return '<-999%'
+  return `${pct > 0 ? '+' : ''}${pct}%`
+}
 
 export const SPEND_LABEL_KEYS: Record<OverviewSpendRow['label'], string> = {
   today: 'overview.spendToday',

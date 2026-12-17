@@ -13,7 +13,8 @@ import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { useConfig } from '@/components/ConfigProvider'
 import { useConfirm } from '@/components/rialto/ConfirmDialog'
-import { Mono, Pill, RButton } from '@/components/rialto/primitives'
+import { Pill, RButton } from '@/components/rialto/primitives'
+import { modelPickerProviderLabel } from '@/components/rialto/providers/vendor-labels'
 import { Screen } from '@/components/rialto/Screen'
 import { PlanDialog } from '@/components/rialto/settings/access/PlanDialog'
 import { SectionHead } from '@/components/rialto/settings/fields'
@@ -23,7 +24,14 @@ import { api, type PlanWire } from '@/lib/api'
 import { enabledTargets } from '@/lib/models/enabled-targets'
 import { splitConfirmMessage } from '@/lib/rialto/confirm-message'
 import { fmtCount } from '@/lib/rialto/format'
-import { emptyPlanDraft, type PlanDraft, planDraftOf, planInputOf } from '@/lib/rialto/settings/plans'
+import {
+  emptyPlanDraft,
+  modelOf,
+  type PlanDraft,
+  planDraftOf,
+  planInputOf,
+  providerOf
+} from '@/lib/rialto/settings/plans'
 import { fmtUsd } from '@/lib/rialto/settings/usage-windows'
 
 type PlanSortKey = 'name' | 'models' | 'fiveHour' | 'sevenDay' | 'tokens'
@@ -31,33 +39,17 @@ type PlanSortKey = 'name' | 'models' | 'fiveHour' | 'sevenDay' | 'tokens'
 const planSortValue = (plan: PlanWire, key: PlanSortKey): SortValue => {
   if (key === 'name') return plan.name
   if (key === 'models') return plan.models.length
-  // A window sorts by its request limit, the cell's first line. No limit
-  // is null, which the sort keeps below every number in either direction.
-  if (key === 'fiveHour') return plan.fiveHourRequestLimit
-  if (key === 'sevenDay') return plan.sevenDayRequestLimit
+  if (key === 'fiveHour') return plan.fiveHourSpendLimitUsd
+  if (key === 'sevenDay') return plan.sevenDaySpendLimitUsd
   return plan.tokenCount
 }
 
-/**
- * One window's two limits, a line each: requests over spend. Each says
- * "No … limit" in words rather than leaving a blank, because a blank
- * cell reads as a value that failed to load.
- */
-function WindowCell({ requests, spendUsd }: { requests: number | null; spendUsd: number | null }) {
+function WindowCell({ spendUsd }: { spendUsd: number | null }) {
   const { t } = useTranslation()
   return (
-    <>
-      <div>
-        {requests === null ? (
-          <span className='text-muted-foreground'>{t('access.plans.noRequestLimit')}</span>
-        ) : (
-          t('access.plans.windowRequests', { n: requests.toLocaleString('en-US') })
-        )}
-      </div>
-      <div className='text-muted-foreground'>
-        {spendUsd === null ? t('access.plans.noSpendLimit') : t('access.plans.windowSpend', { usd: fmtUsd(spendUsd) })}
-      </div>
-    </>
+    <span className={spendUsd === null ? 'text-muted-foreground' : 'tabular-nums'}>
+      {spendUsd === null ? t('access.plans.noLimit') : fmtUsd(spendUsd)}
+    </span>
   )
 }
 
@@ -66,14 +58,26 @@ function WindowCell({ requests, spendUsd }: { requests: number | null; spendUsd:
  * models and the column would wrap. The rest is a hover away, and the
  * dialog lists them all.
  */
+function formatTargetLabel(target: string): string {
+  const provider = providerOf(target)
+  const model = modelOf(target)
+  if (!provider) return target
+  return `${modelPickerProviderLabel(provider)} / ${model}`
+}
+
 function ModelsCell({ plan }: { plan: PlanWire }) {
   const { t } = useTranslation()
   const rest = plan.models.length - 1
   return (
-    <span className='inline-flex min-w-0 items-center gap-1.5' title={plan.models.join(' · ')}>
-      <Mono className='truncate'>{plan.defaultModel}</Mono>
-      <Pill tone='mute'>{t('access.plans.default')}</Pill>
-      {rest > 0 ? <span className='shrink-0 font-mono text-[12px] text-muted-foreground/70'>+{rest}</span> : null}
+    <span
+      className='inline-flex max-w-full min-w-0 items-center gap-1.5'
+      title={plan.models.map(formatTargetLabel).join(' · ')}
+    >
+      <span className='min-w-0 truncate text-muted-foreground'>{formatTargetLabel(plan.defaultModel)}</span>
+      <Pill tone='mute' className='shrink-0 text-xs'>
+        {t('access.plans.default')}
+      </Pill>
+      {rest > 0 ? <span className='shrink-0 tabular-nums text-muted-foreground'>+{rest}</span> : null}
     </span>
   )
 }
@@ -85,17 +89,17 @@ function PlanTable({ plans, onOpen }: { plans: PlanWire[]; onOpen: (plan: PlanWi
     return <div className='px-6 pb-6 text-[12px] text-muted-foreground'>{t('access.plans.empty')}</div>
   }
   return (
-    <table className='w-full table-fixed'>
+    <table className='w-full table-fixed font-sans text-xs leading-5'>
       <colgroup>
         <col className='w-24' />
         <col />
         <col className='w-40' />
         <col className='w-40' />
         <col className='w-20' />
-        <col className='w-10' />
+        <col className='w-24' />
       </colgroup>
       <thead>
-        <tr className='text-[12px] uppercase tracking-wider text-muted-foreground/70 [&>th]:h-9 [&>th]:whitespace-nowrap [&>th]:align-bottom [&>th]:pb-2'>
+        <tr className='text-muted-foreground [&>th]:h-9 [&>th]:whitespace-nowrap [&>th]:align-bottom [&>th]:pb-2'>
           <SortTh sortKey='name' sort={sort} className='pl-6 pr-3 text-left'>
             {t('access.plans.colPlan')}
           </SortTh>
@@ -121,20 +125,29 @@ function PlanTable({ plans, onOpen }: { plans: PlanWire[]; onOpen: (plan: PlanWi
             className='cursor-pointer border-t border-border/60 transition-colors hover:bg-muted/50'
             onClick={() => onOpen(plan)}
           >
-            <td className='py-2.5 pl-6 pr-3 text-xs font-medium'>{plan.name}</td>
+            <td className='py-2.5 pl-6 pr-3 font-medium'>{plan.name}</td>
             <td className='px-3'>
               <ModelsCell plan={plan} />
             </td>
-            <td className='px-3 text-right font-mono text-xs tabular-nums'>
-              <WindowCell requests={plan.fiveHourRequestLimit} spendUsd={plan.fiveHourSpendLimitUsd} />
+            <td className='px-3 text-right'>
+              <WindowCell spendUsd={plan.fiveHourSpendLimitUsd} />
             </td>
-            <td className='px-3 text-right font-mono text-xs tabular-nums'>
-              <WindowCell requests={plan.sevenDayRequestLimit} spendUsd={plan.sevenDaySpendLimitUsd} />
+            <td className='px-3 text-right'>
+              <WindowCell spendUsd={plan.sevenDaySpendLimitUsd} />
             </td>
-            <td className='px-3 text-right font-mono text-xs tabular-nums'>{fmtCount(plan.tokenCount)}</td>
+            <td className='px-3 text-right tabular-nums'>{fmtCount(plan.tokenCount)}</td>
             <td className='py-2.5 pl-3 pr-6'>
-              <div className='flex justify-end text-muted-foreground/50'>
-                <i className='ri-pencil-line text-sm' />
+              <div className='flex justify-end'>
+                <RButton
+                  variant='outline'
+                  icon='ri-pencil-line'
+                  onClick={(event) => {
+                    event.stopPropagation()
+                    onOpen(plan)
+                  }}
+                >
+                  {t('common.edit')}
+                </RButton>
               </div>
             </td>
           </tr>
@@ -147,8 +160,8 @@ function PlanTable({ plans, onOpen }: { plans: PlanWire[]; onOpen: (plan: PlanWi
 /**
  * The plan table at phone width: a plan per row, its default model on
  * the second line and its two windows side by side under that. Six
- * columns at 390px overlapped each other; stacked, a window keeps both
- * of its limits and still reads as a pair with the other one.
+ * columns at 390px overlapped each other. Stacking keeps each spend
+ * cap beside its window label.
  */
 function PlanListPhone({ plans, onOpen }: { plans: PlanWire[]; onOpen: (plan: PlanWire) => void }) {
   const { t } = useTranslation()
@@ -162,14 +175,14 @@ function PlanListPhone({ plans, onOpen }: { plans: PlanWire[]; onOpen: (plan: Pl
           key={plan.id}
           type='button'
           onClick={() => onOpen(plan)}
-          className='block w-full border-t border-border/60 px-4 py-3 text-left transition-colors active:bg-muted/50'
+          className='block w-full border-t border-border/60 px-4 py-3 text-left font-sans text-xs leading-5 transition-colors active:bg-muted/50'
         >
           <div className='flex items-baseline gap-3'>
-            <span className='min-w-0 flex-1 truncate text-xs font-medium'>{plan.name}</span>
+            <span className='min-w-0 flex-1 truncate font-medium'>{plan.name}</span>
             {/* The token count, marked by the icon the section itself uses
                 rather than a word: "3 tokens" beside "Tokens" in the tab
                 strip above read twice. */}
-            <span className='flex shrink-0 items-center gap-1 font-mono text-xs tabular-nums'>
+            <span className='flex shrink-0 items-center gap-1 tabular-nums'>
               <i aria-hidden className='ri-key-2-line text-muted-foreground' />
               {fmtCount(plan.tokenCount)}
             </span>
@@ -177,18 +190,14 @@ function PlanListPhone({ plans, onOpen }: { plans: PlanWire[]; onOpen: (plan: Pl
           <div className='mt-1 flex min-w-0'>
             <ModelsCell plan={plan} />
           </div>
-          <div className='mt-2 grid grid-cols-2 gap-3 font-mono text-[12px] tabular-nums'>
+          <div className='mt-2 grid grid-cols-2 gap-3'>
             <div className='min-w-0'>
-              <div className='font-sans text-[11px] uppercase tracking-wider text-muted-foreground/70'>
-                {t('access.plans.col5h')}
-              </div>
-              <WindowCell requests={plan.fiveHourRequestLimit} spendUsd={plan.fiveHourSpendLimitUsd} />
+              <div className='text-muted-foreground'>{t('access.plans.col5h')}</div>
+              <WindowCell spendUsd={plan.fiveHourSpendLimitUsd} />
             </div>
             <div className='min-w-0'>
-              <div className='font-sans text-[11px] uppercase tracking-wider text-muted-foreground/70'>
-                {t('access.plans.col7d')}
-              </div>
-              <WindowCell requests={plan.sevenDayRequestLimit} spendUsd={plan.sevenDaySpendLimitUsd} />
+              <div className='text-muted-foreground'>{t('access.plans.col7d')}</div>
+              <WindowCell spendUsd={plan.sevenDaySpendLimitUsd} />
             </div>
           </div>
         </button>
@@ -240,7 +249,10 @@ export function AccessPlans() {
     const input = planInputOf(editing.draft)
     if (input === null) return
     setSaving(true)
-    const request = editing.plan === null ? api.createPlan(input) : api.updatePlan(editing.plan.id, input)
+    const request =
+      editing.plan === null
+        ? api.createPlan(input)
+        : api.updatePlan(editing.plan.id, { ...input, backfillUsage: editing.draft.backfillUsage === true })
     request
       .then((plan) => {
         toast.success(t('access.plans.saved', { name: plan.name }))

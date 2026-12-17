@@ -93,14 +93,7 @@ export function ProvidersScreen({ kind }: { kind: Kind }) {
   )
 
   return (
-    <Screen
-      // The sidebar's own sub-entry (Subscriptions / API keys) already
-      // says which list this is, so the header repeating it as
-      // "Providers / Subscriptions" spelled the leaf twice — the mocks
-      // call renderShell with crumbs: [] for exactly this reason.
-      hideChildCrumb
-      actions={phone ? actions : undefined}
-    >
+    <Screen actions={phone ? actions : undefined}>
       {error !== null ? (
         <div className='px-6 py-6 text-xs text-destructive'>{error}</div>
       ) : data === null ? (

@@ -13,6 +13,7 @@ import { TraceListPhone } from '@/components/rialto/activity/SessionPhone'
 import { DASH, ScreenMessage, StatusPill } from '@/components/rialto/activity/shared'
 import { useSessionPage } from '@/components/rialto/activity/use-session-page'
 import { Pager } from '@/components/rialto/Pager'
+import { modelPickerProviderLabel } from '@/components/rialto/providers/vendor-labels'
 import { usePhone } from '@/hooks/use-phone'
 import dayjs from '@/lib/dayjs'
 import { fmtCost } from '@/lib/sessions/format'
@@ -20,22 +21,28 @@ import { fmtCost } from '@/lib/sessions/format'
 // Same page size as Sessions and Requests, which page the same archive.
 const PAGE_SIZE = 25
 
-function CallRow({ call }: { call: ActivityRequestLog }) {
+function CallRow({ call, showRequested }: { call: ActivityRequestLog; showRequested: boolean }) {
   const { t } = useTranslation()
   const requested = call.requestedModel === null ? t('activity.common.untracked') : call.requestedModel
+  const sentLabel = `${modelPickerProviderLabel(call.provider)} / ${call.model}`
   return (
     <tr className='border-t border-border/60 transition-colors hover:bg-muted/50'>
-      <td className='py-2.5 pl-6 pr-3 font-mono text-[12px] tabular-nums text-muted-foreground'>
+      <td
+        className='py-2.5 pl-6 pr-3 font-mono text-[12px] tabular-nums text-muted-foreground'
+        title={dayjs(call.createdAt).format('YYYY-MM-DD HH:mm:ss Z')}
+      >
         {dayjs(call.createdAt).format('HH:mm:ss')}
       </td>
       <td className='px-3'>
         <StatusPill status={call.status} />
       </td>
-      <td className='truncate px-3 font-mono text-[12px] text-muted-foreground' title={requested}>
-        {requested}
-      </td>
-      <td className='truncate px-3 font-mono text-[12px]' title={`${call.provider},${call.model}`}>
-        {`${call.provider},${call.model}`}
+      {showRequested ? (
+        <td className='truncate px-3 font-mono text-[12px] text-muted-foreground' title={requested}>
+          {requested}
+        </td>
+      ) : null}
+      <td className='truncate px-3 font-mono text-[12px]' title={sentLabel}>
+        {sentLabel}
       </td>
       <td className='truncate px-3 font-mono text-[12px] text-muted-foreground'>
         {call.reasoningEffort === null ? DASH : call.reasoningEffort}
@@ -73,12 +80,13 @@ function TraceTable({ calls }: { calls: ActivityRequestLog[] }) {
   if (calls.length === 0) {
     return <ScreenMessage>{t('activity.session.noCalls')}</ScreenMessage>
   }
+  const showRequested = calls.some((call) => call.requestedModel !== null)
   return (
     <table className='w-full table-fixed'>
       <colgroup>
         <col className='w-24' />
         <col className='w-20' />
-        <col />
+        {showRequested ? <col /> : null}
         <col />
         <col className='w-20' />
         <col className='w-20' />
@@ -90,7 +98,7 @@ function TraceTable({ calls }: { calls: ActivityRequestLog[] }) {
         <tr className='text-[12px] uppercase tracking-wider text-muted-foreground/70 [&>th]:h-9 [&>th]:whitespace-nowrap [&>th]:align-bottom [&>th]:pb-2 [&>th]:font-medium'>
           <th className='pl-6 pr-3 text-left'>{t('activity.requests.colTime')}</th>
           <th className='px-3 text-left'>{t('activity.requests.colStatus')}</th>
-          <th className='px-3 text-left'>{t('activity.requests.colRequested')}</th>
+          {showRequested ? <th className='px-3 text-left'>{t('activity.requests.colRequested')}</th> : null}
           <th className='px-3 text-left'>{t('activity.requests.colSent')}</th>
           <th className='px-3 text-left'>{t('activity.requests.colEffort')}</th>
           <th className='px-3 text-right'>{t('activity.requests.colInput')}</th>
@@ -101,7 +109,7 @@ function TraceTable({ calls }: { calls: ActivityRequestLog[] }) {
       </thead>
       <tbody>
         {calls.map((call) => (
-          <CallRow key={call.id} call={call} />
+          <CallRow key={call.id} call={call} showRequested={showRequested} />
         ))}
       </tbody>
     </table>

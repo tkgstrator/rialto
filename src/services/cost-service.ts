@@ -7,7 +7,7 @@ export type PriceEntry = {
 }
 
 export async function buildPriceMap(
-  prisma: ReturnType<typeof getPrismaClient>,
+  prisma: Pick<ReturnType<typeof getPrismaClient>, 'model'>,
   pairs: string[]
 ): Promise<Map<string, PriceEntry>> {
   if (pairs.length === 0) return new Map()

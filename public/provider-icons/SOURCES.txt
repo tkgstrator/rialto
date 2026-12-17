@@ -1,0 +1,9 @@
+antigravity.svg comes from Google Antigravity Press Assets
+https://antigravity.google/press
+
+opencode-light.svg and opencode-dark.svg come from OpenCode Brand Guidelines
+https://opencode.ai/brand
+
+Other SVGs come from @lobehub/icons-static-svg 1.107.0
+https://github.com/lobehub/lobe-icons
+See LICENSE-lobehub.txt for the LobeHub license. Brand marks belong to their respective owners.

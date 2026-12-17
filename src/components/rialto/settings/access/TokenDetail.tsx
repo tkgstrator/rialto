@@ -157,6 +157,7 @@ function TokenSettingsFields({
             {t('settings.access.issueExpires')}
           </FieldLabel>
           <LockedField id={`${id}-expires`} value={expiresLabel} />
+          <p className='text-[11px] text-muted-foreground'>{t('settings.access.expiresLockedHint')}</p>
         </Field>
       </FieldGroup>
       <FieldGroup className='min-w-0 gap-3'>
@@ -166,7 +167,6 @@ function TokenSettingsFields({
           </FieldLabel>
           <PlanSelector
             id={`${id}-plan`}
-            showLabel={false}
             showSummary={false}
             value={planValue}
             plans={plans}
@@ -506,8 +506,26 @@ export function TokenDetail() {
     )
   }
 
+  const canDiscard = (dirty || creating) && !busy
+  const canSave = draft.name.trim().length > 0 && dirty && !busy && !creating
+
   return (
-    <Screen crumbs={[{ label: token.name }]}>
+    <Screen
+      crumbs={[{ label: token.name }]}
+      actions={
+        <>
+          {creating ? (
+            <span className='text-[12px] text-muted-foreground'>{t('access.token.creatingPlanFirst')}</span>
+          ) : null}
+          <RButton variant='outline' onClick={discard} disabled={!canDiscard}>
+            {t('common.discard')}
+          </RButton>
+          <RButton variant='primary' icon='ri-check-line' type='submit' form={formId} disabled={!canSave}>
+            {t('common.save')}
+          </RButton>
+        </>
+      }
+    >
       <div className='min-w-0'>
         <TokenDetailHeader
           token={token}
@@ -523,14 +541,6 @@ export function TokenDetail() {
 
         <TokenReadings token={token} now={now} />
 
-        <SaveBar
-          dirty={dirty}
-          valid={draft.name.trim().length > 0}
-          creating={creating}
-          busy={busy}
-          onDiscard={discard}
-          formId={formId}
-        />
         <div className='h-8' />
 
         {rotatedDialog}

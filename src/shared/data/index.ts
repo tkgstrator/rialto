@@ -29,6 +29,7 @@ export const LLM_PRICES_SEED: PriceSnapshot = seed
 export type VendorAuth = 'bearer' | 'x-api-key' | 'google-key-param'
 
 export interface VendorDefaults {
+  displayName?: string
   /** Provider.apiBaseUrl */
   baseUrl: string
   /** GET endpoint returning the vendor's live model catalog */
@@ -36,6 +37,23 @@ export interface VendorDefaults {
   /** How to attach the apiKey when calling modelsEndpoint */
   modelsAuth?: VendorAuth
 }
+
+export const OPENCODE_CONSOLE_VENDOR = 'opencode-console'
+export const OPENCODE_GO_VENDOR = 'opencode-go'
+
+export const OPENCODE_CONSOLE_DEFAULTS = {
+  displayName: 'OpenCode',
+  baseUrl: 'https://opencode.ai/inference/openai/v1/chat/completions',
+  modelsEndpoint: 'https://opencode.ai/inference/v1/models',
+  modelsAuth: 'bearer'
+} satisfies VendorDefaults
+
+export const OPENCODE_GO_DEFAULTS = {
+  displayName: 'OpenCode Go',
+  baseUrl: 'https://opencode.ai/inference/go/openai/v1/chat/completions',
+  modelsEndpoint: 'https://opencode.ai/inference/go/v1/models',
+  modelsAuth: 'bearer'
+} satisfies VendorDefaults
 
 // Vendors absent from this map are skipped: we can't infer a safe public
 // endpoint for them (e.g. amazon needs per-region Bedrock signing).
@@ -71,6 +89,8 @@ export const VENDOR_DEFAULTS: Record<string, VendorDefaults> = {
     modelsEndpoint: 'https://api.openai.com/v1/models',
     modelsAuth: 'bearer'
   },
+  [OPENCODE_CONSOLE_VENDOR]: OPENCODE_CONSOLE_DEFAULTS,
+  [OPENCODE_GO_VENDOR]: OPENCODE_GO_DEFAULTS,
   qwen: {
     baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions',
     modelsEndpoint: 'https://dashscope.aliyuncs.com/compatible-mode/v1/models',

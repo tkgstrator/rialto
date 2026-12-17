@@ -223,6 +223,7 @@ export function NavItem({
 }) {
   const { t } = useTranslation()
   const isActive = item.id === activeSection
+  const childHighlighted = isActive && open && item.children.length > 0 && activeChild !== undefined
 
   // Folded, a section with a second level opens it beside the rail; one
   // without is still just a link with its label moved into a tooltip.
@@ -260,7 +261,9 @@ export function NavItem({
             'flex items-center gap-2.5 rounded-md py-1.5 pr-2.5 pl-2.5 text-sm transition-colors',
             item.children.length > 0 ? 'pr-8' : '',
             isActive
-              ? 'bg-sidebar-accent text-sidebar-accent-foreground font-medium'
+              ? childHighlighted
+                ? 'text-sidebar-foreground font-medium hover:bg-sidebar-accent/60'
+                : 'bg-sidebar-accent text-sidebar-accent-foreground font-medium'
               : 'text-sidebar-foreground/70 hover:bg-sidebar-accent/60 hover:text-sidebar-foreground'
           )}
         >

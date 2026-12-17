@@ -272,10 +272,10 @@ export function ActivityLogs() {
   ) : null
 
   useEffect(() => {
-    if (!follow) return
+    if (!follow || fileLogOff) return
     const timer = setInterval(loadLines, FOLLOW_INTERVAL_MS)
     return () => clearInterval(timer)
-  }, [follow, loadLines])
+  }, [follow, fileLogOff, loadLines])
 
   const lines = useMemo(() => parseLogLines(rawLines === undefined ? [] : rawLines), [rawLines])
 
@@ -287,9 +287,10 @@ export function ActivityLogs() {
         <RButton
           variant='outline'
           icon='ri-broadcast-line'
-          aria-pressed={follow}
+          aria-pressed={!fileLogOff && follow}
+          disabled={fileLogOff}
           onClick={() => setFollow((v) => !v)}
-          className={follow ? 'bg-muted/60' : ''}
+          className={!fileLogOff && follow ? 'bg-muted/60' : ''}
         >
           {t('activity.logs.follow')}
         </RButton>

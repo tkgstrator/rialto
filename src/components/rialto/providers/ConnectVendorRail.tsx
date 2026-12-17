@@ -4,26 +4,12 @@
  */
 
 import { cn } from 'cn'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Pill } from '@/components/rialto/primitives'
+import { ProviderMark } from './ProviderMark'
 import type { CatalogEntry } from './types'
 import { sortVendors, vendorHint, vendorLabel } from './vendor-labels'
-
-// Marks the mock assigns to the vendors it names. Anything else falls
-// back to the generic key glyph rather than guessing at a brand.
-const VENDOR_ICON: Record<string, string> = {
-  'claude-code': 'ri-sparkling-line',
-  codex: 'ri-terminal-line',
-  groq: 'ri-flashlight-line',
-  openrouter: 'ri-shuffle-line',
-  custom: 'ri-add-box-line'
-}
-
-const iconFor = (entry: CatalogEntry): string => {
-  const named = VENDOR_ICON[entry.name]
-  if (named !== undefined) return named
-  return entry.authMode === 'subscription' ? 'ri-user-shared-line' : 'ri-key-2-line'
-}
 
 function VendorCard({ entry, selected, onSelect }: { entry: CatalogEntry; selected: boolean; onSelect: () => void }) {
   const { t } = useTranslation()
@@ -33,25 +19,29 @@ function VendorCard({ entry, selected, onSelect }: { entry: CatalogEntry; select
       type='button'
       onClick={onSelect}
       className={cn(
-        'flex w-full items-start gap-3 border-l-2 px-4 py-3 text-left transition-colors',
-        selected ? 'border-l-foreground bg-muted/60' : 'border-l-transparent hover:border-l-border hover:bg-muted/50'
+        'block w-full min-w-0 border-l-2 px-4 py-3 text-left transition-colors',
+        selected ? 'border-l-foreground bg-muted' : 'border-l-transparent hover:border-l-border hover:bg-muted/50'
       )}
     >
-      <i className={cn(iconFor(entry), 'mt-0.5 text-base leading-none text-muted-foreground')} />
-      <div className='min-w-0 flex-1'>
-        <div className='flex items-center gap-2'>
-          <span className='text-xs font-medium'>{vendorLabel(entry.name, entry.displayName)}</span>
-          {entry.authMode === 'subscription' ? (
-            <Pill tone='info'>{t('providers.rail.oauth')}</Pill>
-          ) : (
-            <Pill tone='mute'>{t('providers.rail.apiKey')}</Pill>
-          )}
-          {entry.enabled ? (
-            <span className='ml-auto text-[12px] text-muted-foreground'>{t('providers.connect.added')}</span>
-          ) : null}
-        </div>
-        <div className='mt-0.5 text-[12px] text-muted-foreground'>{t(hint.key, hint.values)}</div>
+      <div className='flex min-w-0 items-center gap-2'>
+        <ProviderMark provider={entry.name} label={entry.displayName} />
+        <span className='min-w-0 truncate text-xs font-medium'>{vendorLabel(entry.name, entry.displayName)}</span>
+        {entry.authMode === 'subscription' ? (
+          <Pill tone='info' className='shrink-0'>
+            {t('providers.rail.oauth')}
+          </Pill>
+        ) : (
+          <Pill tone='mute' className='shrink-0'>
+            {t('providers.rail.apiKey')}
+          </Pill>
+        )}
+        {entry.enabled ? (
+          <Pill tone='ok' className='ml-auto shrink-0'>
+            {t('providers.connect.added')}
+          </Pill>
+        ) : null}
       </div>
+      <div className='mt-0.5 pl-6 text-[12px] text-muted-foreground'>{t(hint.key, hint.values)}</div>
     </button>
   )
 }
@@ -66,21 +56,45 @@ export function ConnectVendorRail({
   onSelect: (entry: CatalogEntry) => void
 }) {
   const { t } = useTranslation()
+  const [query, setQuery] = useState('')
+  const needle = query.trim().toLowerCase()
+  const visible = sortVendors(entries).filter((entry) => {
+    if (needle === '') return true
+    const label = vendorLabel(entry.name, entry.displayName).toLowerCase()
+    const hint = vendorHint(entry)
+    const hintText = t(hint.key, hint.values).toLowerCase()
+    return label.includes(needle) || entry.name.toLowerCase().includes(needle) || hintText.includes(needle)
+  })
   return (
     <aside className='min-w-0 overflow-y-auto border-border md:border-r'>
-      <div className='px-4 pt-5 pb-2'>
+      <div className='space-y-2 px-4 pt-5 pb-2'>
         <h2 className='text-[12px] font-semibold uppercase tracking-wider text-muted-foreground'>
           {t('providers.connect.vendor')}
         </h2>
+        <div className='flex h-8 items-center gap-2 rounded-md border border-border px-2.5'>
+          <i aria-hidden className='ri-search-line text-sm text-muted-foreground' />
+          <input
+            type='search'
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder={t('providers.connect.filterVendors')}
+            aria-label={t('providers.connect.filterVendors')}
+            className='min-w-0 flex-1 bg-transparent text-xs outline-none placeholder:text-muted-foreground'
+          />
+        </div>
       </div>
-      {sortVendors(entries).map((entry) => (
-        <VendorCard
-          key={entry.name}
-          entry={entry}
-          selected={entry.name === selectedName}
-          onSelect={() => onSelect(entry)}
-        />
-      ))}
+      {visible.length === 0 ? (
+        <div className='px-4 py-4 text-xs text-muted-foreground'>{t('shell.searchEmpty')}</div>
+      ) : (
+        visible.map((entry) => (
+          <VendorCard
+            key={entry.name}
+            entry={entry}
+            selected={entry.name === selectedName}
+            onSelect={() => onSelect(entry)}
+          />
+        ))
+      )}
     </aside>
   )
 }

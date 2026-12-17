@@ -34,16 +34,15 @@ const TONE_LABEL_KEYS: Record<CheckTone, string> = {
 const INPUT_CLASS =
   'flex h-8 w-full max-w-md items-center rounded-md border border-border bg-transparent px-3 font-mono text-xs outline-none focus:border-foreground/40'
 
-// The reading takes the input's exact box, so pressing Edit swaps one for
-// the other without moving anything on the page.
-const READING_CLASS = 'flex h-8 w-full max-w-md items-center rounded-md border border-border px-3 font-mono text-xs'
+const READING_CLASS =
+  'flex h-8 w-full max-w-md items-center rounded-md border border-border/60 bg-muted/30 px-3 font-mono text-xs'
 
 function Reading({ value }: { value: string }) {
   const { t } = useTranslation()
   return (
     <div className={READING_CLASS} title={value === '' ? undefined : value}>
       {value === '' ? (
-        <span className='font-sans text-muted-foreground'>{t('settings.access.notSet')}</span>
+        <span className='font-sans italic text-muted-foreground'>{t('settings.access.notSet')}</span>
       ) : (
         <span className='truncate'>{value}</span>
       )}

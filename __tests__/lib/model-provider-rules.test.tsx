@@ -27,9 +27,7 @@ const plan = (models: string[]): PlanWire => ({
   name: 'Plan',
   models,
   defaultModel: models[0],
-  fiveHourRequestLimit: null,
   fiveHourSpendLimitUsd: null,
-  sevenDayRequestLimit: null,
   sevenDaySpendLimitUsd: null,
   tokenCount: 0,
   createdAt: '2026-11-24T00:00:00.000Z',
@@ -76,7 +74,7 @@ describe('ModelProviderRules', () => {
       ...DEFAULT_TOKEN_POLICY,
       modelProviderRules: [{ model: 'gpt-6-sol', mode: 'api_key_first' }]
     })
-    expect(html).toContain('>Override<')
+    expect(html).toContain('>Billing method by model<')
     expect(html).toContain('gpt-6-sol')
     // Only a model served both ways can be added, so the rule does not repeat its methods.
     expect(html).not.toContain('subscription · API key')

@@ -219,6 +219,7 @@ function ServerFields({ draft, onChange }: { draft: ServerDraft; onChange: (next
         hint={t('settings.server.requestTimeoutHint')}
         value={draft.API_TIMEOUT_MS}
         inputMode='numeric'
+        placeholder={t('settings.server.requestTimeoutPlaceholder')}
         onChange={(v) => set('API_TIMEOUT_MS', v)}
       />
       <TextField
