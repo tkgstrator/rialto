@@ -27,24 +27,30 @@ const randomSessionByContext = new WeakMap<object, string>()
 // `metadata.user_id`. Real Claude Code sends it as a JSON string
 // `{ device_id, account_uuid, session_id }`; older traffic used the
 // "<user>_session_<id>" shape. Returns undefined when neither is present.
+function sessionFromUserId(userId: string): string | undefined {
+  const parts = userId.split('_session_')
+  if (parts.length > 1 && parts[1].length > 0) return parts[1]
+  if (!userId.startsWith('{')) return undefined
+  try {
+    const parsed: unknown = JSON.parse(userId)
+    const sid = parsed !== null && typeof parsed === 'object' ? Reflect.get(parsed, 'session_id') : undefined
+    return typeof sid === 'string' && sid.length > 0 ? sid : undefined
+  } catch {
+    // user_id is not JSON — fall through to the remaining body signals.
+    return undefined
+  }
+}
+
 function sessionFromBody(body: unknown): string | undefined {
   if (body === null || typeof body !== 'object') return undefined
   const metadata = Reflect.get(body, 'metadata')
-  if (metadata === null || typeof metadata !== 'object') return undefined
-  const userId = Reflect.get(metadata, 'user_id')
-  if (typeof userId !== 'string' || userId.length === 0) return undefined
-  const parts = userId.split('_session_')
-  if (parts.length > 1 && parts[1].length > 0) return parts[1]
-  if (userId.startsWith('{')) {
-    try {
-      const parsed: unknown = JSON.parse(userId)
-      const sid = parsed !== null && typeof parsed === 'object' ? Reflect.get(parsed, 'session_id') : undefined
-      if (typeof sid === 'string' && sid.length > 0) return sid
-    } catch {
-      // user_id is not JSON — fall through to the random fallback.
-    }
+  const userId = metadata !== null && typeof metadata === 'object' ? Reflect.get(metadata, 'user_id') : undefined
+  if (typeof userId === 'string' && userId.length > 0) {
+    const fromUser = sessionFromUserId(userId)
+    if (fromUser !== undefined) return fromUser
   }
-  return undefined
+  const cacheKey = Reflect.get(body, 'prompt_cache_key')
+  return typeof cacheKey === 'string' && cacheKey.length > 0 ? cacheKey : undefined
 }
 
 /**
@@ -60,10 +66,15 @@ export function sessionIdFromRequest(headers: Record<string, string> | undefined
   const h = headers !== undefined ? headers : {}
   // Codex CLI 0.158 spells it `thread-id`; earlier releases, and the Codex
   // MCP server's in-process requests, `thread_id`.
-  const threadId = [h['thread-id'], h.thread_id].find((value) => typeof value === 'string' && value.length > 0)
-  if (threadId) return threadId
-  const ccSession = typeof h['x-claude-code-session-id'] === 'string' ? h['x-claude-code-session-id'] : undefined
-  if (ccSession) return ccSession
+  const headerId = [
+    h['thread-id'],
+    h.thread_id,
+    h['session-id'],
+    h.session_id,
+    h['x-session-id'],
+    h['x-claude-code-session-id']
+  ].find((value) => typeof value === 'string' && value.length > 0)
+  if (headerId) return headerId
   return sessionFromBody(body)
 }
 
