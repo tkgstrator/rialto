@@ -501,6 +501,55 @@ describe('the markers Codex CLI identifies itself with', () => {
     expect(await id('sub_a')).toBe(await id('sub_a'))
     expect(await id('sub_a')).not.toBe(await id('sub_b'))
   })
+
+  test('headerless chat turns in one conversation share a stable thread id, while a new conversation gets its own', async () => {
+    const tools = [
+      { type: 'function', function: { name: 'Read', description: 'Read a file', parameters: { type: 'object' } } }
+    ]
+    const turn1 = {
+      model: 'gpt-6.3-astra',
+      tools,
+      messages: [
+        { role: 'system', content: 'You are OpenCode.' },
+        { role: 'user', content: 'inspect src/index.ts' }
+      ]
+    }
+    const turn2 = {
+      model: 'gpt-6.3-astra',
+      tools,
+      messages: [
+        ...turn1.messages,
+        {
+          role: 'assistant',
+          content: null,
+          tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'Read', arguments: '{"path":"a"}' } }]
+        },
+        { role: 'tool', tool_call_id: 'call_1', content: 'file contents' }
+      ]
+    }
+    const otherConversation = {
+      model: 'gpt-6.3-astra',
+      tools,
+      messages: [
+        { role: 'system', content: 'You are OpenCode.' },
+        { role: 'user', content: 'inspect package.json instead' }
+      ]
+    }
+
+    const first = await toCodex(structuredClone(turn1), contextFor('openai-chat', {}))
+    const second = await toCodex(structuredClone(turn2), contextFor('openai-chat', {}))
+    const other = await toCodex(structuredClone(otherConversation), contextFor('openai-chat', {}))
+
+    expect(first.headers['session-id']).toMatch(/^[0-9a-f-]{36}$/)
+    expect(second.headers['session-id']).toBe(first.headers['session-id'])
+    expect(second.headers['thread-id']).toBe(first.headers['thread-id'])
+    expect(second.headers['x-codex-window-id']).toBe(first.headers['x-codex-window-id'])
+    expect(second.body.prompt_cache_key).toBe(first.body.prompt_cache_key)
+    expect(JSON.parse(second.headers['x-codex-turn-metadata']).context_window_id).toBe(
+      JSON.parse(first.headers['x-codex-turn-metadata']).context_window_id
+    )
+    expect(other.headers['session-id']).not.toBe(first.headers['session-id'])
+  })
 })
 
 // ─── Encrypted reasoning, there and back ──────────────────────────────

@@ -30,6 +30,20 @@ test('resolveSessionId: extracts session_id from the legacy _session_ form', () 
   expect(resolveSessionId(ctx({ headers: {}, body }))).toBe('sess-legacy')
 })
 
+test('resolveSessionId: reads session-id, x-session-id, and body.prompt_cache_key', () => {
+  expect(resolveSessionId(ctx({ headers: { 'session-id': 'sess-hdr' }, body: {} }))).toBe('sess-hdr')
+  expect(resolveSessionId(ctx({ headers: { 'x-session-id': 'sess-xhdr' }, body: {} }))).toBe('sess-xhdr')
+  expect(resolveSessionId(ctx({ headers: {}, body: { prompt_cache_key: 'cache-key-1' } }))).toBe('cache-key-1')
+  expect(
+    resolveSessionId(
+      ctx({
+        headers: {},
+        body: { metadata: { user_id: 'user_session_sess-meta' }, prompt_cache_key: 'cache-key-1' }
+      })
+    )
+  ).toBe('sess-meta')
+})
+
 test('resolveSessionId: no session info yields one memoized id per request context', () => {
   const c = ctx({ headers: {}, body: {} })
   const first = resolveSessionId(c)
