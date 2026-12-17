@@ -210,7 +210,7 @@ export function SettingsLogging() {
       active='logging'
       heading={t('settings.logging.serverLog')}
       headerActions={
-        <RButton variant='outline' icon='ri-external-link-line' onClick={() => navigate('/activity/logs')}>
+        <RButton variant='outline' icon='ri-arrow-right-line' onClick={() => navigate('/activity/logs')}>
           {t('settings.logging.openInActivity')}
         </RButton>
       }

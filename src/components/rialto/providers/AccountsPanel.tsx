@@ -147,7 +147,9 @@ function AccountRow({
   const plan = planLabel(kind, account.plan, account.rateLimitTier)
   const switchLabel = t('providers.accounts.toggleAccount', { account: accountLabel(account) })
   return (
-    <div className={cn('px-4 py-3 transition-colors hover:bg-muted/50', account.enabled ? '' : 'opacity-45')}>
+    <div
+      className={cn('px-4 py-3 transition-colors hover:bg-muted/50', account.enabled ? '' : 'bg-muted/20 opacity-80')}
+    >
       <div className='flex items-center gap-2'>
         <span className='min-w-0 truncate text-xs font-medium' title={accountLabel(account)}>
           {accountLabel(account)}

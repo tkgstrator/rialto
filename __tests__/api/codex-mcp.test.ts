@@ -16,6 +16,7 @@ import { clearAccountExhaustion } from '../../src/services/failover-state'
 import { invalidateSurfaceCache } from '../../src/services/inbound-surface-service'
 import { setModelProviderPriorities } from '../../src/services/model-provider-preference'
 import { encryptionKey, encryptString } from '../../src/services/subscription-account-sync/crypto'
+import { addSpend } from '../../src/services/usage-window-service'
 import { HAS_DB, resetDbTables, teardownPrisma } from '../db/helpers'
 
 // ─── Pure pieces (no database) ─────────────────────────────────────────
@@ -367,7 +368,12 @@ describe.skipIf(!HAS_DB)('Codex MCP server at /codex', () => {
   test('a plan limit is spent by work, not by the MCP handshake or status', async () => {
     await seedCodex()
     const plan = await getPrismaClient().plan.create({
-      data: { name: 'one-per-5h', models: ['codex,gpt-5.5'], defaultModel: 'codex,gpt-5.5', fiveHourRequestLimit: 1 }
+      data: {
+        name: 'one-dollar-per-5h',
+        models: ['codex,gpt-5.5'],
+        defaultModel: 'codex,gpt-5.5',
+        fiveHourSpendLimitUsd: 1
+      }
     })
     const limited = await issue(['codex-mcp'], plan.id)
     const capped = limited.plaintext
@@ -384,25 +390,24 @@ describe.skipIf(!HAS_DB)('Codex MCP server at /codex', () => {
         startedAt: null,
         resetsAt: null,
         requests: 0,
-        requestLimit: 1,
         costUsd: 0,
-        spendLimitUsd: null
+        spendLimitUsd: 1
       },
       {
         window: '7d',
         startedAt: null,
         resetsAt: null,
         requests: 0,
-        requestLimit: null,
         costUsd: 0,
         spendLimitUsd: null
       }
     ])
 
     expect((await callTool(capped, 'ask', { prompt: 'one' })).isError).toBeUndefined()
+    await addSpend(limited.token.id, 1)
     const second = await callTool(capped, 'ask', { prompt: 'two' })
     expect(second.isError).toBe(true)
-    expect(textOf(second)).toContain('5-hour request limit')
+    expect(textOf(second)).toContain('5-hour spend limit')
     expect(upstream).toHaveLength(1)
 
     const after = JSON.parse(textOf(await callTool(capped, 'status', {}))).yourToken

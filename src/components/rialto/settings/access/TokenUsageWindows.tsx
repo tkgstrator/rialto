@@ -25,7 +25,6 @@ import {
   fmtResetAt,
   fmtUsd,
   type Measure,
-  type SpentMeasure,
   type UsageWindowsView,
   type WindowView
 } from '@/lib/rialto/settings/usage-windows'
@@ -37,9 +36,9 @@ const WINDOW_LABEL: Readonly<Record<WindowId, string>> = {
   '7d': 'access.token.window7d'
 }
 
-const REACHED: Readonly<Record<WindowId, Readonly<Record<SpentMeasure, string>>>> = {
-  '5h': { requests: 'access.token.reached5hRequests', spend: 'access.token.reached5hSpend' },
-  '7d': { requests: 'access.token.reached7dRequests', spend: 'access.token.reached7dSpend' }
+const REACHED: Readonly<Record<WindowId, string>> = {
+  '5h': 'access.token.reached5hSpend',
+  '7d': 'access.token.reached7dSpend'
 }
 
 /**
@@ -107,8 +106,6 @@ function MeasureLine({ label, measure, format }: { label: string; measure: Measu
   )
 }
 
-const fmtRequests = (n: number): string => n.toLocaleString('en-US')
-
 function WindowBlock({ view, now }: { view: WindowView; now: number }) {
   const { t, i18n } = useTranslation()
   const resets = (resetsAt: string) => {
@@ -120,12 +117,11 @@ function WindowBlock({ view, now }: { view: WindowView; now: number }) {
     <div className='border-t border-border/60 py-3 first:border-t-0 first:pt-0'>
       <div className='flex items-center gap-2 text-xs'>
         <span className='font-medium'>{t(WINDOW_LABEL[view.window])}</span>
-        {view.spentBy.length > 0 ? <Pill tone='bad'>{t('access.token.spent')}</Pill> : null}
+        {view.spent ? <Pill tone='bad'>{t('access.token.spent')}</Pill> : null}
         <span className='ml-auto text-[12px] text-muted-foreground'>
           {view.resetsAt === null ? t('access.token.notStarted') : resets(view.resetsAt)}
         </span>
       </div>
-      <MeasureLine label={t('access.token.measureRequests')} measure={view.requests} format={fmtRequests} />
       <MeasureLine label={t('access.token.measureSpend')} measure={view.spend} format={fmtUsd} />
     </div>
   )
@@ -191,7 +187,7 @@ export function TokenUsageWindowsBody({ token, view, now, onReset }: TokenUsageW
             <div className='mb-3 rounded-md border border-destructive/20 bg-destructive/5 px-3 py-2 text-[12px] text-destructive'>
               {[
                 t('access.token.blockedUntil', { at: fmtResetAt(view.block.until, i18n.language) }),
-                ...view.block.reasons.map((reason) => t(REACHED[reason.window][reason.measure])),
+                ...view.block.windows.map((window) => t(REACHED[window])),
                 t('access.token.blockedTail')
               ].join(' ')}
             </div>
@@ -199,6 +195,9 @@ export function TokenUsageWindowsBody({ token, view, now, onReset }: TokenUsageW
           {view.windows.map((row) => (
             <WindowBlock key={row.window} view={row} now={now} />
           ))}
+          {view.windows.every((row) => row.resetsAt === null) ? (
+            <p className='mt-2 text-xs text-muted-foreground'>{t('access.token.windowsNoteIdle')}</p>
+          ) : null}
           {view.resettable ? (
             <div className='flex justify-end border-t border-border/60 pt-3'>
               <RButton variant='outline' icon='ri-restart-line' onClick={reset} disabled={busy}>

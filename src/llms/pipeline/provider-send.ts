@@ -20,7 +20,9 @@ import type { ResolvedProvider } from '../registry/provider'
 import type { Transformer } from '../transformers/base'
 import { applyAdaptiveEffort, applyBypassManualEffort } from './adaptive-effort'
 import { captureSafeguardResultMetadata, hasSafeguards, hasStructuredOutput } from './classifier-diagnostics'
+import { openCodeGoHeaders } from './opencode-go'
 import { shouldStripInboundHeader } from './request-chain'
+import { resolveSessionId } from './session-id'
 import { fitThinkingOff } from './thinking-off'
 import type { PipelineDeps } from './types'
 import { captureUsage } from './usage-extraction'
@@ -65,7 +67,17 @@ export async function sendToProvider(
     }
   }
 
-  const headers = buildRequestHeaders(provider, outConfig)
+  const headers = {
+    ...buildRequestHeaders(provider, outConfig),
+    ...openCodeGoHeaders(
+      url,
+      () => {
+        const carried = context.req?.headers?.['x-opencode-session']
+        return carried ? carried : resolveSessionId(context)
+      },
+      context.req?.accessTokenId
+    )
+  }
 
   if (adaptive !== null) {
     reqLog.info(

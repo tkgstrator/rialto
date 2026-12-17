@@ -36,10 +36,14 @@ export interface ProviderGroup {
  * — its provider was switched off, or the model was — is still listed, so
  * it can be seen and unticked rather than lingering on the plan invisibly.
  */
-export function groupTargets(available: readonly string[], selected: readonly string[]): ProviderGroup[] {
+export function groupTargets(
+  available: readonly string[],
+  selected: readonly string[],
+  groupOf: (target: string) => string = providerOf
+): ProviderGroup[] {
   const groups = new Map<string, string[]>()
   for (const target of [...available, ...selected]) {
-    const provider = providerOf(target)
+    const provider = groupOf(target)
     const targets = groups.get(provider)
     if (targets === undefined) groups.set(provider, [target])
     else if (!targets.includes(target)) targets.push(target)
@@ -47,18 +51,10 @@ export function groupTargets(available: readonly string[], selected: readonly st
   return [...groups.entries()].map(([provider, targets]) => ({ provider, targets }))
 }
 
-/** The plan's four usage-window limits, by their wire names. */
-export const LIMIT_FIELDS = [
-  'fiveHourRequestLimit',
-  'fiveHourSpendLimitUsd',
-  'sevenDayRequestLimit',
-  'sevenDaySpendLimitUsd'
-] as const
+/** The plan's two spend limits, by their wire names. */
+export const LIMIT_FIELDS = ['fiveHourSpendLimitUsd', 'sevenDaySpendLimitUsd'] as const
 
 export type LimitField = (typeof LIMIT_FIELDS)[number]
-
-/** Whether a limit counts requests (a whole number) or USD (an amount). */
-export const isSpendField = (field: LimitField): boolean => field.endsWith('SpendLimitUsd')
 
 export interface PlanDraft {
   name: string
@@ -67,12 +63,11 @@ export interface PlanDraft {
   defaultModel: string
   /** Each limit field's text. Empty means no limit. */
   limits: Record<LimitField, string>
+  backfillUsage?: boolean
 }
 
 const emptyLimits = (): Record<LimitField, string> => ({
-  fiveHourRequestLimit: '',
   fiveHourSpendLimitUsd: '',
-  sevenDayRequestLimit: '',
   sevenDaySpendLimitUsd: ''
 })
 
@@ -85,9 +80,7 @@ export const planDraftOf = (plan: PlanInputWire): PlanDraft => ({
   models: [...plan.models],
   defaultModel: plan.defaultModel,
   limits: {
-    fiveHourRequestLimit: limitText(plan.fiveHourRequestLimit),
     fiveHourSpendLimitUsd: limitText(plan.fiveHourSpendLimitUsd),
-    sevenDayRequestLimit: limitText(plan.sevenDayRequestLimit),
     sevenDaySpendLimitUsd: limitText(plan.sevenDaySpendLimitUsd)
   }
 })
@@ -106,6 +99,29 @@ const keepDefault = (draft: PlanDraft, models: string[]): PlanDraft => ({
   models,
   defaultModel: models.includes(draft.defaultModel) ? draft.defaultModel : ''
 })
+
+export interface PlanModelChoice {
+  model: string
+  targets: readonly string[]
+  selectable: readonly string[]
+}
+
+/** A newly selected model enables every eligible connection in its group. */
+export function replaceGroupedModels(
+  draft: PlanDraft,
+  choices: readonly PlanModelChoice[],
+  selected: readonly string[]
+): PlanDraft {
+  const selectedModels = new Set(selected)
+  const previous = new Set(draft.models)
+  const removed = new Set(
+    choices.filter((choice) => !selectedModels.has(choice.model)).flatMap((choice) => choice.targets)
+  )
+  const added = choices
+    .filter((choice) => selectedModels.has(choice.model) && !choice.targets.some((target) => previous.has(target)))
+    .flatMap((choice) => choice.selectable)
+  return keepDefault(draft, [...draft.models.filter((target) => !removed.has(target)), ...added])
+}
 
 /** Tick or untick one model. Never picks a default. */
 export function toggleModel(draft: PlanDraft, target: string): PlanDraft {
@@ -159,15 +175,6 @@ export function toggleProvider(draft: PlanDraft, group: ProviderGroup): PlanDraf
 
 export type LimitReading = { ok: true; value: number | null } | { ok: false }
 
-/** A request limit's text as the wire's value: empty is no limit, anything else a whole number above zero. */
-export function readCap(text: string): LimitReading {
-  const trimmed = text.trim().replaceAll(',', '')
-  if (trimmed.length === 0) return { ok: true, value: null }
-  if (!/^\d+$/.test(trimmed)) return { ok: false }
-  const value = Number(trimmed)
-  return Number.isInteger(value) && value >= 1 && value <= 2_147_483_647 ? { ok: true, value } : { ok: false }
-}
-
 /** A spend limit's text as USD: empty is no limit, anything else an amount above zero ("$" allowed). */
 export function readSpend(text: string): LimitReading {
   const trimmed = text.trim().replaceAll(',', '').replace(/^\$/, '')
@@ -177,17 +184,13 @@ export function readSpend(text: string): LimitReading {
   return Number.isFinite(value) && value > 0 ? { ok: true, value } : { ok: false }
 }
 
-/** One limit field's text, read the way its kind requires. */
-export const readLimit = (field: LimitField, text: string): LimitReading =>
-  isSpendField(field) ? readSpend(text) : readCap(text)
-
 /**
  * The draft as the body to send, or null while it could not be saved.
  * Mirrors the server's own check so Save is disabled rather than
  * answered with a 400.
  */
 export function planInputOf(draft: PlanDraft): PlanInputWire | null {
-  const read = LIMIT_FIELDS.map((field) => readLimit(field, draft.limits[field]))
+  const read = LIMIT_FIELDS.map((field) => readSpend(draft.limits[field]))
   const values = read.flatMap((reading) => (reading.ok ? [reading.value] : []))
   if (values.length !== LIMIT_FIELDS.length) return null
   if (draft.name.trim().length === 0) return null
@@ -196,9 +199,7 @@ export function planInputOf(draft: PlanDraft): PlanInputWire | null {
     name: draft.name.trim(),
     models: draft.models,
     defaultModel: draft.defaultModel,
-    fiveHourRequestLimit: values[0],
-    fiveHourSpendLimitUsd: values[1],
-    sevenDayRequestLimit: values[2],
-    sevenDaySpendLimitUsd: values[3]
+    fiveHourSpendLimitUsd: values[0],
+    sevenDaySpendLimitUsd: values[1]
   }
 }

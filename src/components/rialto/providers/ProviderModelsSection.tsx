@@ -114,10 +114,14 @@ export function ProviderModelsSection({
   const hidesLegacy = !isApiKey && !showLegacy
   const legacyHidden = hidesLegacy ? rows.filter(hidesAsLegacy).length : 0
   const needle = query.trim().toLowerCase()
-  const filtered = rows.filter(
-    (r) =>
-      r.name.toLowerCase().includes(needle) && (!isApiKey || passesShow(r, show)) && (!hidesLegacy || !hidesAsLegacy(r))
-  )
+  const filtered = rows
+    .filter(
+      (r) =>
+        r.name.toLowerCase().includes(needle) &&
+        (!isApiKey || passesShow(r, show)) &&
+        (!hidesLegacy || !hidesAsLegacy(r))
+    )
+    .sort((a, b) => Number(b.enabled) - Number(a.enabled))
   // Subscription providers list a curated handful; only the api_key side
   // is long enough that paging earns its footer row.
   //

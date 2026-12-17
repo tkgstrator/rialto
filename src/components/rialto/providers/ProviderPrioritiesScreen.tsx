@@ -8,6 +8,7 @@ import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from '@/
 import { Button } from '@/components/ui/button'
 import { api } from '@/lib/api'
 import type { ProviderPriorityGroup } from '@/shared/provider-priority'
+import { ProviderMark } from './ProviderMark'
 import { vendorLabel } from './vendor-labels'
 
 const ENDPOINT = '/providers/priorities'
@@ -52,26 +53,32 @@ function GroupOrder({
                 <div className='break-all font-mono text-muted-foreground'>{organizationId}</div>
               )}
             </div>
-            <Button
-              type='button'
-              variant='outline'
-              size='icon-sm'
-              aria-label={t('providers.priorities.moveUp', { provider: accessibleLabel })}
-              disabled={saving || index === 0}
-              onClick={() => move(index, -1)}
-            >
-              <i aria-hidden className='ri-arrow-up-line' />
-            </Button>
-            <Button
-              type='button'
-              variant='outline'
-              size='icon-sm'
-              aria-label={t('providers.priorities.moveDown', { provider: accessibleLabel })}
-              disabled={saving || index === providers.length - 1}
-              onClick={() => move(index, 1)}
-            >
-              <i aria-hidden className='ri-arrow-down-line' />
-            </Button>
+            {providers.length > 1 ? (
+              <>
+                <Button
+                  type='button'
+                  variant='outline'
+                  size='icon-sm'
+                  aria-label={t('providers.priorities.moveUp', { provider: accessibleLabel })}
+                  disabled={saving || index === 0}
+                  onClick={() => move(index, -1)}
+                >
+                  <i aria-hidden className='ri-arrow-up-line' />
+                </Button>
+                <Button
+                  type='button'
+                  variant='outline'
+                  size='icon-sm'
+                  aria-label={t('providers.priorities.moveDown', { provider: accessibleLabel })}
+                  disabled={saving || index === providers.length - 1}
+                  onClick={() => move(index, 1)}
+                >
+                  <i aria-hidden className='ri-arrow-down-line' />
+                </Button>
+              </>
+            ) : (
+              <span className='text-[11px] text-muted-foreground'>{t('providers.priorities.singleHint')}</span>
+            )}
           </li>
         )
       })}
@@ -113,13 +120,14 @@ export function ProviderPrioritiesScreen() {
   }
 
   return (
-    <Screen>
+    <Screen
+      actions={
+        <RButton variant='outline' icon='ri-refresh-line' onClick={reload} disabled={saving}>
+          {t('providers.screen.refresh')}
+        </RButton>
+      }
+    >
       <div className='space-y-4 px-4 py-4 md:px-6'>
-        <div className='flex justify-end'>
-          <RButton variant='outline' icon='ri-refresh-line' onClick={reload} disabled={saving}>
-            {t('providers.screen.refresh')}
-          </RButton>
-        </div>
         {error ? (
           <p role='alert' className='text-xs text-destructive'>
             {error}
@@ -133,7 +141,12 @@ export function ProviderPrioritiesScreen() {
         >
           {groups?.map((group) => (
             <AccordionItem key={group.group} value={group.group} className='border-b-0'>
-              <AccordionTrigger className='px-3 py-3'>{vendorLabel(group.group, group.group)}</AccordionTrigger>
+              <AccordionTrigger className='px-3 py-3'>
+                <span className='flex items-center gap-2'>
+                  <ProviderMark provider={group.group} />
+                  {vendorLabel(group.group, group.group)}
+                </span>
+              </AccordionTrigger>
               <AccordionContent>
                 <GroupOrder group={group} saving={saving} onSave={save} />
               </AccordionContent>

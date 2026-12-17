@@ -25,8 +25,8 @@
  */
 
 import type { z } from '@hono/zod-openapi'
-import { isCustomApiStyle, isCustomProvider } from '@/shared/custom-provider'
-import { isDeprecatedModel, LLM_PRICES_SEED } from '@/shared/data'
+import { apiKeyVendorName, isCustomApiStyle, isCustomProvider } from '@/shared/custom-provider'
+import { isDeprecatedModel, LLM_PRICES_SEED, OPENCODE_CONSOLE_VENDOR, OPENCODE_GO_VENDOR } from '@/shared/data'
 import { getPrismaClient } from '../db/client'
 import { AuthMode, type Prisma } from '../generated/prisma/client'
 import { resetLlmsContext } from '../llms'
@@ -201,8 +201,14 @@ async function refreshContextWindows(p: ProviderRow, ids: string[]): Promise<num
 async function refreshOneProvider(p: ProviderRow, catalog: VendorCatalog): Promise<RefreshOutcome> {
   const prisma = getPrismaClient()
   const live = await fetchLiveCatalog(p)
+  const vendor = apiKeyVendorName(p.name)
   const desired = new Set<string>(
-    p.name === 'codex' || p.name === 'claude-code' ? live.ids : [...catalog.listed.map((s) => s.apiId), ...live.ids]
+    p.name === 'codex' ||
+      p.name === 'claude-code' ||
+      vendor === OPENCODE_CONSOLE_VENDOR ||
+      vendor === OPENCODE_GO_VENDOR
+      ? live.ids
+      : [...catalog.listed.map((s) => s.apiId), ...live.ids]
   )
   const existing = new Set(p.models.map((m) => m.name))
   const toAdd = [...desired].filter((id) => !existing.has(id))
@@ -387,14 +393,17 @@ export async function refreshModelsForAllProviders(): Promise<RefreshOutcome[]> 
 // a catalog vendor charges for the same name.
 async function backfillStaticPrices(): Promise<void> {
   const prisma = getPrismaClient()
-  const customNames = (
+  const unpricedFallbackExcluded = (
     await prisma.provider.findMany({ where: { authMode: AuthMode.api_key }, select: { name: true } })
   )
     .map((row) => row.name)
-    .filter((name) => isCustomProvider(name, 'api_key'))
+    .filter((name) => {
+      const vendor = apiKeyVendorName(name)
+      return isCustomProvider(name, 'api_key') || vendor === OPENCODE_CONSOLE_VENDOR || vendor === OPENCODE_GO_VENDOR
+    })
   for (const p of LLM_PRICES_SEED.prices) {
     await prisma.model.updateMany({
-      where: { name: p.id, inputPer1M: null, provider: { name: { notIn: customNames } } },
+      where: { name: p.id, inputPer1M: null, provider: { name: { notIn: unpricedFallbackExcluded } } },
       data: { inputPer1M: p.input, outputPer1M: p.output, cachedInputPer1M: p.input_cached }
     })
   }

@@ -9,28 +9,23 @@ import {
   planInputOf,
   providerOf,
   providerSelection,
-  readCap,
   readSpend,
+  replaceGroupedModels,
   selectAllModels,
   toggleModel,
   toggleProvider
 } from '../../../../src/lib/rialto/settings/plans'
+import { tokenProviderGroup } from '../../../../src/shared/access-token-policy'
 
 const FREE = {
   name: 'Free',
   models: ['codex,gpt-6-luna', 'google,gemini-3-flash'],
   defaultModel: 'codex,gpt-6-luna',
-  fiveHourRequestLimit: 100,
   fiveHourSpendLimitUsd: 2.5,
-  sevenDayRequestLimit: null,
   sevenDaySpendLimitUsd: 20
 }
 
 describe('plan targets', () => {
-  test('request limits fit the database integer column', () => {
-    expect(readCap('2147483647')).toEqual({ ok: true, value: 2_147_483_647 })
-    expect(readCap('2147483648')).toEqual({ ok: false })
-  })
   test('splits provider and model at the first comma', () => {
     expect(providerOf('codex,gpt-6-luna')).toBe('codex')
     expect(modelOf('openrouter,a,b')).toBe('a,b')
@@ -47,6 +42,34 @@ describe('plan targets', () => {
 })
 
 describe('plan draft', () => {
+  test('same-vendor keys share a group and selecting a model allows every eligible connection', () => {
+    const key = 'anthropic-key-1234567890abcdef1234567890abcdef'
+    const original = 'anthropic,claude-sonnet'
+    const duplicate = `${key},claude-sonnet`
+    const unavailable = `${key},claude-opus`
+    const codex = FREE.defaultModel
+    expect(
+      groupTargets([original, duplicate, codex], [], (target) => {
+        const provider = providerOf(target)
+        return tokenProviderGroup(provider, provider === 'codex' ? 'subscription' : 'api_key')
+      })
+    ).toEqual([
+      { provider: 'anthropic', targets: [original, duplicate] },
+      { provider: 'codex', targets: [codex] }
+    ])
+    const choices = [
+      { model: 'claude-sonnet', targets: [original, duplicate], selectable: [original, duplicate] },
+      { model: 'claude-opus', targets: [unavailable], selectable: [] }
+    ]
+    const draft = planDraftOf(FREE)
+    const added = replaceGroupedModels(draft, choices, ['claude-sonnet', 'claude-opus'])
+    expect(added.models).toEqual([...FREE.models, original, duplicate])
+    expect(added.defaultModel).toBe(codex)
+    const existing = { ...draft, models: [...FREE.models, original], defaultModel: original }
+    expect(replaceGroupedModels(existing, choices, ['claude-sonnet'])).toEqual(existing)
+    expect(replaceGroupedModels(existing, choices, [])).toMatchObject({ models: FREE.models, defaultModel: '' })
+  })
+
   test('ticking never picks a default, and unticking the default clears it', () => {
     const one = toggleModel(emptyPlanDraft(), 'codex,gpt-6-luna')
     expect(one).toMatchObject({ models: ['codex,gpt-6-luna'], defaultModel: '' })
@@ -60,13 +83,6 @@ describe('plan draft', () => {
 
   test('a model that is not allowed cannot become the default', () => {
     expect(chooseDefault(planDraftOf(FREE), 'codex,gpt-6-sol').defaultModel).toBe('codex,gpt-6-luna')
-  })
-
-  test('reads the cap: empty is no cap, commas allowed, zero and fractions refused', () => {
-    expect(readCap('')).toEqual({ ok: true, value: null })
-    expect(readCap('1,000')).toEqual({ ok: true, value: 1000 })
-    expect(readCap('0').ok).toBe(false)
-    expect(readCap('1.5').ok).toBe(false)
   })
 
   test('reads a spend limit: empty is no limit, a dollar sign and cents allowed, zero refused', () => {
@@ -83,7 +99,7 @@ describe('plan draft', () => {
     expect(planInputOf({ ...planDraftOf(FREE), name: ' ' })).toBeNull()
     expect(planInputOf({ ...planDraftOf(FREE), models: [] })).toBeNull()
     const draft = planDraftOf(FREE)
-    expect(planInputOf({ ...draft, limits: { ...draft.limits, fiveHourRequestLimit: 'x' } })).toBeNull()
+    expect(planInputOf({ ...draft, limits: { ...draft.limits, fiveHourSpendLimitUsd: 'x' } })).toBeNull()
     expect(planInputOf({ ...draft, limits: { ...draft.limits, sevenDaySpendLimitUsd: '0' } })).toBeNull()
   })
 })

@@ -122,6 +122,19 @@ export function bucketSamples(samples: readonly UsageHistorySample[], buckets: n
   return points
 }
 
+/** Filter samples to a trailing window of `hours` ending at `anchorMs`. */
+export function filterSamplesByHours(
+  samples: readonly UsageHistorySample[],
+  hours: number,
+  anchorMs: number
+): UsageHistorySample[] {
+  const cutoff = anchorMs - hours * 3_600_000
+  return samples.filter((sample) => {
+    const at = Date.parse(sample.t)
+    return !Number.isNaN(at) && at >= cutoff
+  })
+}
+
 /** Series present in the window, ordered so the legend is stable. */
 export function seriesOf(samples: readonly UsageHistorySample[], t: Translate): UsageSeries[] {
   return [...new Set(samples.map((s) => s.metric))]

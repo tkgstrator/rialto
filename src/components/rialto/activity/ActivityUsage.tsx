@@ -35,6 +35,7 @@ import { ProviderGroup } from '@/components/rialto/activity/UsageWindows'
 import {
   type AccountUsageIndex,
   bucketSamples,
+  filterSamplesByHours,
   indexAccountUsage,
   providerWindows,
   seriesOf,
@@ -46,6 +47,7 @@ import { useActivityCounts } from '@/components/rialto/activity/use-activity-cou
 import { RButton } from '@/components/rialto/primitives'
 import type { SubscriptionsResponse, SubscriptionWire } from '@/components/rialto/providers/types'
 import { Screen } from '@/components/rialto/Screen'
+import { Button } from '@/components/ui/button'
 import { usePhone } from '@/hooks/use-phone'
 import { type AccessTokenWire, api, type InboundSurfaceWire, type RevokedTokensWire } from '@/lib/api'
 
@@ -54,8 +56,33 @@ import { type AccessTokenWire, api, type InboundSurfaceWire, type RevokedTokensW
 // month answers "is this the normal shape".
 const RANGE_DAYS = [7, 14, 30] as const
 const DEFAULT_RANGE_DAYS = 7
-// The collector samples every five minutes; plot no more points than pixels can distinguish.
-const CHART_BUCKETS = 120
+const PACE_WINDOWS = [
+  { id: '5h', hours: 5, buckets: 30, label: '5h' },
+  { id: '24h', hours: 24, buckets: 96, label: '24h' },
+  { id: '7d', hours: 24 * 7, buckets: 120, label: '7d' },
+  { id: '30d', hours: 24 * 30, buckets: 120, label: '30d' }
+] as const
+type PaceWindowId = (typeof PACE_WINDOWS)[number]['id']
+
+function PaceWindowPicker({ value, onChange }: { value: PaceWindowId; onChange: (next: PaceWindowId) => void }) {
+  return (
+    <div className='ml-auto inline-flex items-center gap-1'>
+      {PACE_WINDOWS.map((option) => (
+        <Button
+          key={option.id}
+          type='button'
+          size='xs'
+          variant={value === option.id ? 'secondary' : 'outline'}
+          aria-pressed={value === option.id}
+          onClick={() => onChange(option.id)}
+          className='h-6 px-2 font-mono text-[11px]'
+        >
+          {option.label}
+        </Button>
+      ))}
+    </div>
+  )
+}
 
 const EMPTY_SUBSCRIPTIONS: SubscriptionsResponse = { subscriptions: [] }
 
@@ -63,7 +90,7 @@ const EMPTY_SUBSCRIPTIONS: SubscriptionsResponse = { subscriptions: [] }
 // Where the numbers came from is not something the reader acts on.
 function SectionHead({ title, meta, action }: { title: string; meta?: string; action?: React.ReactNode }) {
   return (
-    <div className='flex items-baseline gap-3 border-t border-border px-4 pt-6 pb-3 md:px-6'>
+    <div className='flex items-center gap-3 border-t border-border px-4 pt-6 pb-3 md:px-6'>
       <h2 className='text-sm font-semibold'>{title}</h2>
       {meta === undefined ? null : <span className='text-xs text-muted-foreground/70'>{meta}</span>}
       {/* Icon only on a phone, as in the header: title, range and a
@@ -75,7 +102,7 @@ function SectionHead({ title, meta, action }: { title: string; meta?: string; ac
 }
 
 /** All three panels' fetches. Kept out of the screen so it stays a layout. */
-function useUsageData(days: number) {
+function useUsageData(days: number, historyDays: number) {
   const [apiKeyUsage, setApiKeyUsage] = useState<UsageCostResponse | null>(null)
   const [usage, setUsage] = useState<UsageWire | null>(null)
   const [accountUsage, setAccountUsage] = useState<AccountUsageIndex>(new Map())
@@ -95,7 +122,7 @@ function useUsageData(days: number) {
     Promise.all([
       fetchUsageCost(days, 'api_key'),
       fetchUsage(),
-      fetchUsageHistory(days),
+      fetchUsageHistory(historyDays),
       api.getAccessTokens(),
       api.getInboundSurfaces(),
       // Grouping and plan names only. A failed read leaves each account
@@ -125,7 +152,7 @@ function useUsageData(days: number) {
       .finally(() => {
         if (request === generation.current) setLoading(false)
       })
-  }, [days])
+  }, [days, historyDays])
 
   useEffect(load, [load])
 
@@ -149,6 +176,11 @@ export function ActivityUsage() {
   const navigate = useNavigate()
   const _counts = useActivityCounts()
   const [days, setDays] = useState<number>(DEFAULT_RANGE_DAYS)
+  const [paceWindow, setPaceWindow] = useState<PaceWindowId>('7d')
+  const selectedPaceWindow = PACE_WINDOWS.find((w) => w.id === paceWindow)
+  const paceHours = selectedPaceWindow === undefined ? 24 * 7 : selectedPaceWindow.hours
+  const paceBuckets = selectedPaceWindow === undefined ? 120 : selectedPaceWindow.buckets
+  const historyDays = Math.min(30, Math.max(days, Math.ceil(paceHours / 24)))
   const phone = usePhone()
   const {
     apiKeyUsage,
@@ -162,7 +194,7 @@ export function ActivityUsage() {
     error,
     loading,
     reload
-  } = useUsageData(days)
+  } = useUsageData(days, historyDays)
   // One clock for the whole render, so two rows cannot disagree about how
   // long until the same reset.
   const [now, setNow] = useState(() => Date.now())
@@ -176,8 +208,15 @@ export function ActivityUsage() {
     () => (usage === null ? [] : providerWindows(usage, subscriptions, t)),
     [usage, subscriptions, t]
   )
-  const series = useMemo(() => seriesOf(samples, t), [samples, t])
-  const points = useMemo(() => bucketSamples(samples, CHART_BUCKETS), [samples])
+  const chartSamples = useMemo(() => {
+    if (samples.length === 0) return []
+    const times = samples.map((s) => Date.parse(s.t)).filter((n) => !Number.isNaN(n))
+    const latestMs = times.length === 0 ? now : Math.max(...times)
+    const anchorMs = groups.length === 0 ? latestMs : now
+    return filterSamplesByHours(samples, paceHours, anchorMs)
+  }, [samples, paceHours, groups.length, now])
+  const series = useMemo(() => seriesOf(chartSamples, t), [chartSamples, t])
+  const points = useMemo(() => bucketSamples(chartSamples, paceBuckets), [chartSamples, paceBuckets])
   const rows = useMemo(() => tokenUsageRows(tokens, revokedTokens), [tokens, revokedTokens])
 
   const refresh = useCallback(() => {
@@ -224,14 +263,19 @@ export function ActivityUsage() {
         </div>
       )}
 
-      <div className='flex items-baseline gap-3 px-4 pt-4 pb-2 md:px-6'>
+      <div className='flex flex-wrap items-center gap-3 px-4 pt-4 pb-2 md:px-6'>
         <h3 className='text-xs font-medium'>{t('activity.usage.chartTitle')}</h3>
-        <span className='text-xs text-muted-foreground/70'>{t('activity.usage.chartMeta', { days })}</span>
+        <span className='text-xs text-muted-foreground/70'>
+          {groups.length === 0 && points.length > 0
+            ? t('activity.usage.chartMetaHistoricalWindow', { window: paceWindow })
+            : paceWindow}
+        </span>
+        <PaceWindowPicker value={paceWindow} onChange={setPaceWindow} />
       </div>
       {points.length === 0 ? (
         <ScreenMessage>{loading ? t('common.loading') : t('activity.usage.noHistory')}</ScreenMessage>
       ) : (
-        <UtilizationChart points={points} series={series} />
+        <UtilizationChart points={points} series={series} windowHours={paceHours} />
       )}
 
       <SectionHead

@@ -264,12 +264,8 @@ export interface PlanWire {
   models: string[]
   /** Where any other model name, or none, is sent. Always one of `models`. */
   defaultModel: string
-  /** Completions admitted per 5-hour window. Null = no limit. */
-  fiveHourRequestLimit: number | null
   /** USD spent per 5-hour window. Null = no limit. */
   fiveHourSpendLimitUsd: number | null
-  /** Completions admitted per 7-day window. Null = no limit. */
-  sevenDayRequestLimit: number | null
   /** USD spent per 7-day window. Null = no limit. */
   sevenDaySpendLimitUsd: number | null
   tokenCount: number
@@ -281,9 +277,7 @@ export interface PlanInputWire {
   name: string
   models: string[]
   defaultModel: string
-  fiveHourRequestLimit: number | null
   fiveHourSpendLimitUsd: number | null
-  sevenDayRequestLimit: number | null
   sevenDaySpendLimitUsd: number | null
 }
 
@@ -294,7 +288,6 @@ export interface UsageWindowWire {
   startedAt: string | null
   resetsAt: string | null
   requests: number
-  requestLimit: number | null
   costUsd: number
   spendLimitUsd: number | null
 }

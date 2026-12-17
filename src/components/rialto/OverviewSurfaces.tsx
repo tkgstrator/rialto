@@ -5,8 +5,8 @@ import { fmtCount, fmtLatency, fmtRate } from '@/lib/rialto/format'
 
 function SurfaceStat({ label, value, mute }: { label: string; value: string; mute: boolean }) {
   return (
-    <div>
-      <div className='text-[12px] uppercase tracking-wider text-muted-foreground/70'>{label}</div>
+    <div className='min-w-0'>
+      <div className='truncate text-[11px] uppercase tracking-wide text-muted-foreground/70'>{label}</div>
       <div className={cn('mt-0.5 font-mono text-sm tabular-nums', mute && 'text-muted-foreground')}>{value}</div>
     </div>
   )
@@ -22,7 +22,7 @@ function SurfaceStat({ label, value, mute }: { label: string; value: string; mut
 export function SurfaceTiles({ data }: { data: OverviewResponse }) {
   const { t } = useTranslation()
   return (
-    <div className='hidden grid-cols-4 gap-px px-6 pb-6 @min-[72rem]:grid'>
+    <div className='hidden grid-cols-[repeat(auto-fit,minmax(13rem,1fr))] gap-px px-6 pb-6 @min-[72rem]:grid'>
       {data.surfaces.map((s) => (
         <div key={s.id} className='min-w-0 border-l-2 border-l-border px-4 py-3'>
           <div className='flex items-baseline gap-2'>
@@ -31,7 +31,7 @@ export function SurfaceTiles({ data }: { data: OverviewResponse }) {
             </span>
           </div>
           <div className='text-[12px] text-muted-foreground'>{s.client}</div>
-          <div className='mt-3 grid grid-cols-3 gap-3'>
+          <div className='mt-3 flex flex-wrap items-start justify-between gap-x-3 gap-y-2'>
             <SurfaceStat label={t('overview.colRequests')} value={fmtCount(s.requests)} mute={false} />
             <SurfaceStat label='p50' value={fmtLatency(s.p50Ms)} mute />
             <SurfaceStat label={t('overview.colErrors')} value={fmtRate(s.errorRate)} mute />

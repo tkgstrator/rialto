@@ -101,12 +101,21 @@ export function IssueTokenDialog({
       }}
     >
       <AlertDialogContent className='max-h-[calc(100vh-4rem)] overflow-y-auto data-[size=default]:max-w-[calc(100%-2rem)] data-[size=default]:sm:max-w-2xl'>
-        <AlertDialogHeader className='justify-items-start text-left'>
+        <AlertDialogHeader className='justify-items-start pr-8 text-left'>
           <AlertDialogTitle className='text-sm'>{t('settings.access.issueTitle')}</AlertDialogTitle>
           <AlertDialogDescription className='sr-only'>
             {t('settings.access.issueDialogDescription')}
           </AlertDialogDescription>
         </AlertDialogHeader>
+        <AlertDialogCancel
+          type='button'
+          variant='ghost'
+          size='icon-sm'
+          aria-label={t('common.cancel')}
+          className='absolute top-4 right-4 border-transparent text-muted-foreground hover:text-foreground'
+        >
+          <i aria-hidden className='ri-close-line text-base leading-none' />
+        </AlertDialogCancel>
 
         <form
           className='grid gap-6'
@@ -120,6 +129,9 @@ export function IssueTokenDialog({
               <Field className='gap-2'>
                 <FieldLabel className='text-xs' htmlFor={`${formId}-name`}>
                   {t('settings.access.issueName')}
+                  <span aria-hidden className='text-destructive'>
+                    *
+                  </span>
                 </FieldLabel>
                 <Input
                   id={`${formId}-name`}
@@ -182,28 +194,33 @@ export function IssueTokenDialog({
                   id={`${formId}-expires`}
                   label={t('settings.access.issueExpires')}
                   value={draft.expiry}
-                  className='w-full'
+                  className='w-full text-xs'
                   onChange={(value) => set('expiry', value)}
                   options={EXPIRY_CHOICES.map((choice) => ({ value: choice.id, label: t(choice.labelKey) }))}
                 />
               </Field>
             </FieldGroup>
             <FieldGroup className='min-w-0 gap-3'>
-              <PlanSelector
-                id={`${formId}-plan`}
-                showSummary={false}
-                value={draft.planId === ANY ? '' : draft.planId}
-                plans={plans}
-                available={available}
-                onChange={(next) => set('planId', next === '' ? ANY : next)}
-                onPlanCreated={onPlanCreated}
-                creating={creating}
-                onCreatingChange={onCreatingChange}
-                createdNote={createdNote}
-                onDismissCreatedNote={onDismissCreatedNote}
-                disabledTargets={disabledTargets}
-                disabledHint={disabledHint}
-              />
+              <Field className='gap-2'>
+                <FieldLabel className='text-xs' htmlFor={`${formId}-plan`}>
+                  {t('access.token.plan')}
+                </FieldLabel>
+                <PlanSelector
+                  id={`${formId}-plan`}
+                  showSummary={false}
+                  value={draft.planId === ANY ? '' : draft.planId}
+                  plans={plans}
+                  available={available}
+                  onChange={(next) => set('planId', next === '' ? ANY : next)}
+                  onPlanCreated={onPlanCreated}
+                  creating={creating}
+                  onCreatingChange={onCreatingChange}
+                  createdNote={createdNote}
+                  onDismissCreatedNote={onDismissCreatedNote}
+                  disabledTargets={disabledTargets}
+                  disabledHint={disabledHint}
+                />
+              </Field>
 
               <TokenPolicyFields
                 policy={draft.policy}
@@ -217,6 +234,10 @@ export function IssueTokenDialog({
             {creating ? (
               <span className='mr-auto text-[12px] leading-snug text-muted-foreground'>
                 {t('access.token.creatingPlanFirst')}
+              </span>
+            ) : draft.name.trim().length === 0 ? (
+              <span className='mr-auto text-[12px] leading-snug text-muted-foreground'>
+                {t('settings.access.issueNameRequiredHint')}
               </span>
             ) : null}
             <AlertDialogCancel type='button' size='sm' className='px-3 text-xs'>

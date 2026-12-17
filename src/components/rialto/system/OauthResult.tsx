@@ -47,7 +47,7 @@ export function OauthConnected({ provider }: { provider: string }) {
   )
 }
 
-export function OauthFailed({ message }: { message: string | null }) {
+export function OauthFailed({ provider, message }: { provider: string | null; message: string | null }) {
   const { t } = useTranslation()
   const navigate = useNavigate()
   return (
@@ -55,7 +55,9 @@ export function OauthFailed({ message }: { message: string | null }) {
       <div className='mx-auto flex size-10 items-center justify-center rounded-full bg-destructive/10'>
         <i className='ri-close-line text-lg text-destructive' />
       </div>
-      <h3 className='mt-3 text-sm font-semibold'>{t('system.oauth.failedTitle')}</h3>
+      <h3 className='mt-3 text-sm font-semibold'>
+        {provider === null ? t('system.oauth.failedTitle') : t('system.oauth.failedTitleProvider', { provider })}
+      </h3>
       <p className='mt-1.5 text-[12px] leading-relaxed text-muted-foreground'>{t('system.oauth.failedBody')}</p>
       {message === null ? null : (
         <div className='mt-3 rounded-md bg-muted/60 px-3 py-2 text-left font-mono text-[12px] leading-relaxed whitespace-pre-wrap'>
@@ -63,14 +65,11 @@ export function OauthFailed({ message }: { message: string | null }) {
         </div>
       )}
       <div className='mt-4 flex justify-center gap-2'>
-        {/* The single-use `state` was consumed by the failed exchange, so
-            "try again" has to restart the flow from Providers rather than
-            replay this URL. */}
         <RButton variant='primary' icon='ri-refresh-line' onClick={() => navigate('/providers')}>
           {t('system.oauth.tryAgain')}
         </RButton>
         <RButton variant='outline' onClick={() => navigate('/overview')}>
-          {t('common.back')}
+          {t('system.notFound.backToOverview')}
         </RButton>
       </div>
     </div>
@@ -84,14 +83,18 @@ export function OauthResultScreen() {
   const status = params.get('status')
   const message = params.get('message')
 
+  const rawProvider = params.get('provider')
+  const namedProvider =
+    rawProvider === null ? null : PROVIDER_LABELS[rawProvider] === undefined ? null : PROVIDER_LABELS[rawProvider]
+
   return (
     <SystemPage>
       {status === 'ok' ? (
-        <OauthConnected provider={providerLabel(params.get('provider'), t('system.oauth.genericProvider'))} />
+        <OauthConnected provider={providerLabel(rawProvider, t('system.oauth.genericProvider'))} />
       ) : (
         // Anything that is not an explicit success is a failure: a
         // callback that lost its status param did not complete either.
-        <OauthFailed message={message === null || message.length === 0 ? null : message} />
+        <OauthFailed provider={namedProvider} message={message === null || message.length === 0 ? null : message} />
       )}
     </SystemPage>
   )

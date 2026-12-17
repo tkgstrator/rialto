@@ -9,6 +9,7 @@ export const TOKEN_DRAG_TYPE = 'application/x-rialto-token'
 export function TokenFolderBrowser({
   folders,
   folderId,
+  tokenCounts,
   onOpen,
   renderTokens,
   onMove,
@@ -16,6 +17,7 @@ export function TokenFolderBrowser({
 }: {
   folders: readonly TokenFolder[]
   folderId: string | null
+  tokenCounts?: ReadonlyMap<string, number>
   onOpen: (id: string | null) => void
   renderTokens: (id: string | null, depth: number) => ReactNode
   onMove?: MoveToken
@@ -67,6 +69,11 @@ export function TokenFolderBrowser({
         <i aria-hidden className={open ? 'ri-arrow-down-s-line' : 'ri-arrow-right-s-line'} />
         <i aria-hidden className={open ? 'ri-folder-open-line' : 'ri-folder-line'} />
         <span className='min-w-0 truncate'>{folder === null ? t('settings.access.folderRoot') : folder.name}</span>
+        {folder !== null && tokenCounts !== undefined ? (
+          <span className='font-mono text-[11px] tabular-nums text-muted-foreground'>
+            {tokenCounts.get(folder.id) === undefined ? 0 : tokenCounts.get(folder.id)}
+          </span>
+        ) : null}
       </Button>
     )
     return table ? (
