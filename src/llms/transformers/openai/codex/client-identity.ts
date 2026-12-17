@@ -93,7 +93,7 @@ export const CODEX_USER_AGENT = `${CODEX_ORIGINATOR}/${CODEX_CLI_VERSION} (${OS_
 // A UUID that is the same every time for the same seed. The CLI keeps its
 // installation id in CODEX_HOME and its context-window id for the life of
 // a thread; Rialto keeps neither, and derives them instead.
-function stableUuid(kind: string, seed: string): string {
+export function stableUuid(kind: string, seed: string): string {
   const bytes = createHash('sha256').update(`rialto-codex-${kind}:${seed}`).digest().subarray(0, 16)
   bytes[6] = (bytes[6] & 0x0f) | 0x40
   bytes[8] = (bytes[8] & 0x3f) | 0x80
