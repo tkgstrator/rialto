@@ -20,10 +20,18 @@ import { codexAccountTag } from '../../utils/codex-reasoning'
 import { isObject } from '../../utils/guards'
 import { cloneResponse } from '../../utils/response-clone'
 import { OAuthTransformer, type SubscriptionTokenState } from '../oauth-base'
-import { CODEX_ORIGINATOR, CODEX_USER_AGENT, codexTurnIdentity } from './codex/client-identity'
+import { CODEX_ORIGINATOR, CODEX_USER_AGENT, codexTurnIdentity, stableUuid } from './codex/client-identity'
 import { codexCallerIntent, shapeCodexBody } from './codex/request-shape'
 
 export { CODEX_ORIGINATOR, CODEX_USER_AGENT }
+
+// Only the leading developer messages belong to the stable conversation
+// prefix; a later developer message injected mid-conversation should not
+// invalidate the thread or prompt-cache key for turns that follow.
+function openingDevelopers(input: unknown[]): unknown[] {
+  const firstNonDev = input.findIndex((item) => !(isObject(item) && item.role === 'developer'))
+  return firstNonDev === -1 ? input : input.slice(0, firstNonDev)
+}
 
 // OpenAI routes its prompt cache by `prompt_cache_key`; the official CLI
 // uses a per-session uuid. This proxy derives a deterministic key from the
@@ -33,13 +41,31 @@ export { CODEX_ORIGINATOR, CODEX_USER_AGENT }
 // that share a prefix share it too.
 function promptCacheKey(body: Record<string, unknown>): string {
   const input = Array.isArray(body.input) ? body.input : []
-  const opening = input.filter((item) => isObject(item) && item.role === 'developer')
+  const opening = openingDevelopers(input)
   const model = typeof body.model === 'string' ? body.model : ''
   const instructions = typeof body.instructions === 'string' ? body.instructions : ''
   return createHash('sha256')
     .update(`${model}\n${instructions}\n${JSON.stringify(opening)}\n${JSON.stringify(body.tools ? body.tools : [])}`)
     .digest('hex')
     .slice(0, 32)
+}
+
+// Deterministic fallback thread id for callers (such as OpenAI Chat
+// Completions clients like OpenCode) that send no session/thread header.
+// Anchoring to the opening prefix + first user message keeps every turn
+// of one conversation on the same upstream session-id / thread-id /
+// window-id so Codex sticky-routes it to the warm KV cache, while giving
+// distinct conversations distinct thread ids.
+function deriveThreadId(body: Record<string, unknown>): string {
+  const input = Array.isArray(body.input) ? body.input : []
+  const opening = openingDevelopers(input)
+  const firstUser = input.find((item) => isObject(item) && item.role === 'user')
+  if (opening.length === 0 && firstUser === undefined) return randomUUID()
+  const model = typeof body.model === 'string' ? body.model : ''
+  const instructions = typeof body.instructions === 'string' ? body.instructions : ''
+  const tools = body.tools ? body.tools : []
+  const seed = JSON.stringify([model, instructions, opening, firstUser === undefined ? null : firstUser, tools])
+  return stableUuid('thread', seed)
 }
 
 export class CodexOauthTransformer extends OAuthTransformer {
@@ -89,13 +115,13 @@ export class CodexOauthTransformer extends OAuthTransformer {
     const url = /\/responses$/.test(base) ? base : `${base}/responses`
 
     // Reuse the inbound session ID so ChatGPT sees a stable thread for the
-    // lifetime of the client's session (aids server-side caching). Fall
-    // back to a fresh UUID only when the client didn't send one — read
-    // from the request rather than from `sessionId` above, whose fallback
-    // is a Rialto-internal client identity ("token:<id>") that has no
-    // business being announced upstream as a thread id.
+    // lifetime of the client's session (aids server-side caching). When a
+    // client sends none (e.g. an OpenAI Chat Completions client), derive a
+    // stable UUID from the conversation's opening prefix + first user turn
+    // so multi-turn calls stay sticky to the same cache node rather than
+    // rotating a random UUID on every turn.
     const carriedSessionId = sessionIdFromRequest(context?.req?.headers, context?.req?.body)
-    const threadId = carriedSessionId !== undefined ? carriedSessionId : randomUUID()
+    const threadId = carriedSessionId !== undefined ? carriedSessionId : deriveThreadId(shaped)
     const reasoning = shaped.reasoning
     const identity = codexTurnIdentity({
       threadId,
