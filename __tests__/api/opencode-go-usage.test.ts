@@ -5,7 +5,7 @@ import { getPrismaClient } from '../../src/db/client'
 import { OPENCODE_GO_DEFAULTS } from '../../src/shared/data'
 import { HAS_DB, teardownPrisma } from '../db/helpers'
 
-const name = 'opencode-go-key-1234567890abcdef1234567890abcdef'
+const name = `opencode-go-key-${'ab'.repeat(16)}`
 const url = `/api/providers/${name}/opencode-go-usage`
 const usage = {
   rolling: { status: 'ok', percent: 30, resetsAt: '2026-12-17T12:00:00Z' },
