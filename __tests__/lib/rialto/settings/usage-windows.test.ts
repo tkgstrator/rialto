@@ -19,19 +19,15 @@ const row = (over: Partial<UsageWindowWire> & Pick<UsageWindowWire, 'window'>): 
   startedAt: null,
   resetsAt: null,
   requests: 0,
-  requestLimit: null,
   costUsd: 0,
   spendLimitUsd: null,
   ...over
 })
 
-// Free: 100 requests / $2 per 5 hours, 500 requests / $10 per 7 days.
+// Free: $2 per 5 hours, $10 per 7 days.
 const free = (five: Partial<UsageWindowWire>, week: Partial<UsageWindowWire>) => ({
   limited: true,
-  windows: [
-    row({ window: '5h', requestLimit: 100, spendLimitUsd: 2, ...five }),
-    row({ window: '7d', requestLimit: 500, spendLimitUsd: 10, ...week })
-  ]
+  windows: [row({ window: '5h', spendLimitUsd: 2, ...five }), row({ window: '7d', spendLimitUsd: 10, ...week })]
 })
 
 const open5 = { startedAt: '2026-09-29T04:00:00.000Z', resetsAt: FIVE_RESET }
@@ -47,21 +43,19 @@ describe('window state', () => {
     if (view.kind !== 'limited') return
     expect(view.block).toBeNull()
     expect(view.resettable).toBe(true)
-    expect(view.windows[0].requests).toEqual({ used: 42, limit: 100, pct: 42 })
     expect(view.windows[0].spend.pct).toBeCloseTo(42)
-    expect(view.windows.map((w) => w.spentBy)).toEqual([[], []])
+    expect(view.windows.map((w) => w.spent)).toEqual([false, false])
     expect(usageBlocked(view)).toBe(false)
   })
 
-  test('5-hour requests spent: blocked until the 5-hour reset (?spent)', () => {
+  test('5-hour spend reaches the cap: blocked until the 5-hour reset (?spent)', () => {
     const view = usageWindowsView(
       'Free',
-      free({ ...open5, requests: 100, costUsd: 1.84 }, { ...open7, requests: 286, costUsd: 5.72 })
+      free({ ...open5, requests: 100, costUsd: 2 }, { ...open7, requests: 286, costUsd: 5.72 })
     )
     if (view.kind !== 'limited') throw new Error(view.kind)
-    expect(view.windows[0].spentBy).toEqual(['requests'])
-    expect(view.windows[0].requests.pct).toBe(100)
-    expect(view.block).toEqual({ until: FIVE_RESET, reasons: [{ window: '5h', measure: 'requests' }] })
+    expect(view.windows[0].spent).toBe(true)
+    expect(view.block).toEqual({ until: FIVE_RESET, windows: ['5h'] })
     expect(usageBlocked(view)).toBe(true)
   })
 
@@ -71,14 +65,14 @@ describe('window state', () => {
       free({ ...open5, requests: 42, costUsd: 0.84 }, { ...open7, requests: 286, costUsd: 10 })
     )
     if (view.kind !== 'limited') throw new Error(view.kind)
-    expect(view.block).toEqual({ until: WEEK_RESET, reasons: [{ window: '7d', measure: 'spend' }] })
+    expect(view.block).toEqual({ until: WEEK_RESET, windows: ['7d'] })
   })
 
   test('both spent: the block lasts until the later reset, and names both', () => {
-    const view = usageWindowsView('Free', free({ ...open5, requests: 100 }, { ...open7, costUsd: 12 }))
+    const view = usageWindowsView('Free', free({ ...open5, costUsd: 2 }, { ...open7, costUsd: 12 }))
     if (view.kind !== 'limited') throw new Error(view.kind)
     expect(view.block?.until).toBe(WEEK_RESET)
-    expect(view.block?.reasons).toHaveLength(2)
+    expect(view.block?.windows).toHaveLength(2)
   })
 
   test('not started: zero, nothing to reset, never spent (?not-started)', () => {
@@ -90,10 +84,9 @@ describe('window state', () => {
   })
 
   test('a measure with no limit has no bar and is never spent (?partial)', () => {
-    const view = windowView(row({ window: '7d', ...open7, requests: 5000, costUsd: 3, spendLimitUsd: 50 }))
-    expect(view.requests).toEqual({ used: 5000, limit: null, pct: null })
-    expect(view.spend.pct).toBeCloseTo(6)
-    expect(view.spentBy).toEqual([])
+    const view = windowView(row({ window: '7d', ...open7, requests: 5000, costUsd: 3 }))
+    expect(view.spend.pct).toBeNull()
+    expect(view.spent).toBe(false)
   })
 
   test('no plan and a plan without limits are told apart (?no-plan, ?unlimited)', () => {

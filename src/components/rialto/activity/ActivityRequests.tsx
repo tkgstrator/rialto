@@ -203,7 +203,7 @@ export function ActivityRequests() {
   const [stats, setStats] = useState<RequestLogStats | null>(null)
   const [pageIndex, setPageIndex] = useState(0)
   const [error, setError] = useState<string | null>(null)
-  const [hidden, setHidden] = useState<Set<ColumnId>>(new Set())
+  const [hidden, setHidden] = useState<Set<ColumnId>>(() => new Set(['requested']))
   const [filters, setFilters] = useState<Filters>({
     surface: 'all',
     status: 'all',

@@ -11,13 +11,14 @@ import { apiKeyVendorName } from '@/shared/custom-provider'
  * live models path goes exclusively through this registry.
  */
 
-import { VENDOR_DEFAULTS } from '@/shared'
+import { OPENCODE_CONSOLE_VENDOR, OPENCODE_GO_VENDOR, VENDOR_DEFAULTS } from '@/shared/data'
 import { AnthropicProvider } from './anthropic'
 import type { VendorProvider } from './base'
 import { DeepSeekProvider } from './deepseek'
 import { GenericProvider } from './generic'
 import { GoogleProvider } from './google'
 import { OpenAIProvider } from './openai'
+import { OpenCodeProvider } from './opencode'
 
 const anthropic = new AnthropicProvider()
 const openai = new OpenAIProvider()
@@ -29,6 +30,8 @@ explicitRegistry.set('anthropic', anthropic)
 explicitRegistry.set('openai', openai)
 explicitRegistry.set('deepseek', deepseek)
 explicitRegistry.set('google', google)
+explicitRegistry.set(OPENCODE_CONSOLE_VENDOR, new OpenCodeProvider())
+explicitRegistry.set(OPENCODE_GO_VENDOR, new OpenCodeProvider(OPENCODE_GO_VENDOR))
 
 // Subscription providers borrow their api_key sibling's catalog +
 // price list directly:
@@ -46,7 +49,14 @@ const genericCache = new Map<string, VendorProvider>()
 // overrides scrape()). Callers use this to decide whether to bother
 // invoking scrape() at all — everyone else uses the generic fallback
 // whose scrape() returns [].
-const SCRAPED_VENDORS: readonly string[] = ['anthropic', 'openai', 'deepseek', 'google']
+const SCRAPED_VENDORS: readonly string[] = [
+  'anthropic',
+  'openai',
+  'deepseek',
+  'google',
+  OPENCODE_CONSOLE_VENDOR,
+  OPENCODE_GO_VENDOR
+]
 const SCRAPED_VENDORS_SET = new Set(SCRAPED_VENDORS)
 
 export const scrapedVendors = (): readonly string[] => SCRAPED_VENDORS

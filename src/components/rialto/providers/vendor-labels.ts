@@ -26,6 +26,8 @@ const VENDOR_ORDER = [
   'gemini-cli',
   'anthropic',
   'openai',
+  'opencode-console',
+  'opencode-go',
   'google',
   'deepseek',
   'groq',
@@ -39,6 +41,8 @@ const VENDOR_LABEL: Record<string, string> = {
   'gemini-cli': 'Gemini',
   anthropic: 'Anthropic',
   openai: 'OpenAI',
+  'opencode-console': 'OpenCode',
+  'opencode-go': 'OpenCode Go',
   google: 'Google AI',
   deepseek: 'DeepSeek',
   groq: 'Groq',
@@ -75,6 +79,7 @@ const VENDOR_HINT_KEY: Record<string, string> = {
   'claude-code': 'providers.vendorHint.claudeCode',
   codex: 'providers.vendorHint.codex',
   'gemini-cli': 'providers.vendorHint.geminiCli',
+  'opencode-go': 'providers.vendorHint.openCodeGo',
   anthropic: 'providers.vendorHint.payAsYouGo',
   openai: 'providers.vendorHint.payAsYouGo',
   google: 'providers.vendorHint.aiStudio',
@@ -97,8 +102,24 @@ export function providerLabel(provider: Pick<Provider, 'name' | 'display_name'>,
   if (entry?.name === 'openai' && (displayName === 'openai' || /^openai · [a-f0-9]{6}$/.test(displayName || ''))) {
     return vendorLabel('openai', 'openai')
   }
-  if (displayName != null) return displayName
-  return entry === undefined ? provider.name : vendorLabel(entry.name, entry.displayName)
+  if (displayName != null && displayName !== provider.name) return displayName
+  if (entry !== undefined) return vendorLabel(entry.name, entry.displayName)
+  return vendorLabel(provider.name, displayName == null ? provider.name : displayName)
+}
+
+/** Short disambiguator for generated multi-key connection names (e.g. `anthropic-key-9cbc86...` -> `9cbc86`). */
+export function providerConnectionHint(name: string): string | null {
+  const match = /-key-([a-f0-9]{6})[a-f0-9]*$/i.exec(name)
+  if (match !== null) return match[1]
+  return null
+}
+
+/** Compact labels for model pickers. The full provider name remains the routing ID. */
+export function modelPickerProviderLabel(name: string, provider?: Pick<Provider, 'name' | 'display_name'>): string {
+  if (provider?.display_name != null && provider.display_name !== name) return provider.display_name
+  const legacyAnthropicKey = /^anthropic-key-([a-f0-9]{6})[a-f0-9]{26}$/.exec(name)
+  if (legacyAnthropicKey !== null) return `Anthropic · ${legacyAnthropicKey[1]}`
+  return vendorLabel(name, name)
 }
 
 export function vendorBrand(name: string, vendor: string): string {

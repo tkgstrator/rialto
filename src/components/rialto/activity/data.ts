@@ -91,6 +91,7 @@ export interface UsageCostProviderRow {
   provider: string
   displayName?: string | null
   accountId?: string | null
+  maskedKey?: string | null
   models: UsageCostModelRow[]
   totalCostUsd: number | null
   isSubscription: boolean
@@ -143,6 +144,8 @@ export interface WindowTotals {
   tokens: number
   /** Subscription providers are excluded: their traffic has no marginal cost. */
   apiKeyCostUsd: number | null
+  /** API-equivalent cost across all providers (API keys + subscriptions). */
+  totalCostUsd: number | null
   /** Cache reads as a share of total input tokens, so long turns weigh more. */
   cacheHitRate: number | null
 }
@@ -153,14 +156,19 @@ export function summariseUsageCost(res: UsageCostResponse): WindowTotals {
   const input = rows.reduce((a, r) => a + r.row.inputTokens + r.row.cacheReadTokens + r.row.cacheWriteTokens, 0)
   const output = rows.reduce((a, r) => a + r.row.outputTokens, 0)
   const cacheRead = rows.reduce((a, r) => a + r.row.cacheReadTokens, 0)
-  const priced = rows.filter((r) => !r.isSubscription && r.row.totalCostUsd !== null)
+  const pricedApiKey = rows.filter((r) => !r.isSubscription && r.row.totalCostUsd !== null)
+  const pricedAll = rows.filter((r) => r.row.totalCostUsd !== null)
   return {
     requests,
     tokens: input + output,
     apiKeyCostUsd:
-      priced.length === 0
+      pricedApiKey.length === 0
         ? null
-        : priced.reduce((a, r) => a + (r.row.totalCostUsd === null ? 0 : r.row.totalCostUsd), 0),
+        : pricedApiKey.reduce((a, r) => a + (r.row.totalCostUsd === null ? 0 : r.row.totalCostUsd), 0),
+    totalCostUsd:
+      pricedAll.length === 0
+        ? null
+        : pricedAll.reduce((a, r) => a + (r.row.totalCostUsd === null ? 0 : r.row.totalCostUsd), 0),
     cacheHitRate: input === 0 ? null : cacheRead / input
   }
 }

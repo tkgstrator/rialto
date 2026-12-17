@@ -19,6 +19,7 @@ import {
   type Provider as DbProvider,
   ModelTestStatus
 } from '../../../generated/prisma/client'
+import type { ScrapedPriceEntry } from '../../../vendors/base'
 import { modelApiStyleOverride } from '../api-style'
 import type { Tx } from '../apply'
 import { disabledSet } from '../transformer'
@@ -47,7 +48,8 @@ export async function syncDeprecationFlags(tx: Tx, providerId: string, names: st
 export async function reconcileModelRows(
   tx: Tx,
   provider: DbProvider & { models: DbModel[] },
-  incoming: Provider
+  incoming: Provider,
+  modelPrices?: ReadonlyMap<string, ScrapedPriceEntry>
 ): Promise<void> {
   const desired = new Set(incoming.models)
   const officialOpenAI = isOfficialOpenAIApiProvider(provider)
@@ -69,13 +71,24 @@ export async function reconcileModelRows(
     await tx.model.createMany({
       // enabled omitted -> DB default (false). The authoritative
       // enabled state is written just below from the UI's selection.
-      data: toCreate.map((name) => ({
-        providerId: provider.id,
-        name,
-        ...(officialOpenAI && isOpenAIImageModel(name) ? OPENAI_IMAGE_GENERATION_PRICE : {}),
-        deprecated: !custom && isDeprecatedModel(name),
-        apiStyle: modelApiStyleOverride(name, custom)
-      }))
+      data: toCreate.map((name) => {
+        const price = modelPrices?.get(name)
+        return {
+          providerId: provider.id,
+          name,
+          ...(officialOpenAI && isOpenAIImageModel(name) ? OPENAI_IMAGE_GENERATION_PRICE : {}),
+          ...(price === undefined
+            ? {}
+            : {
+                inputPer1M: price.inputPer1M,
+                outputPer1M: price.outputPer1M,
+                cachedInputPer1M: price.cachedInputPer1M,
+                contextWindow: price.contextWindow
+              }),
+          deprecated: !custom && isDeprecatedModel(name),
+          apiStyle: modelApiStyleOverride(name, custom)
+        }
+      })
     })
   }
 

@@ -25,7 +25,7 @@ const BOX = 'flex h-8 max-w-md items-center rounded-md border border-border px-3
 export function StaticField({ label, hint, value }: { label: string; hint?: string; value: ReactNode }) {
   return (
     <SettingsField label={label} hint={hint}>
-      <div className={BOX}>{value}</div>
+      <div className='flex min-h-8 max-w-md items-center font-mono text-xs text-muted-foreground'>{value}</div>
     </SettingsField>
   )
 }

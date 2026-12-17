@@ -115,11 +115,13 @@ export function AccessTokensSection({ surfaces }: { surfaces: InboundSurfaceWire
       .finally(() => setIssuing(false))
   }
 
+  const plannedTokenCount = tokens.filter((token) => token.plan !== null).length
   const resetAll = async () => {
     const confirmed = await confirm({
       title: t('access.token.resetAllTitle'),
       description: [
         { text: t('access.token.resetAllBody') },
+        { text: t('access.token.resetAllScope', { total: tokens.length, planned: plannedTokenCount }), tone: 'strong' },
         { text: t('access.token.resetAllWarning'), tone: 'destructive' },
         { text: t('access.token.resetAllKeeps') }
       ],
@@ -135,6 +137,21 @@ export function AccessTokensSection({ surfaces }: { surfaces: InboundSurfaceWire
       .finally(() => setResetting(false))
   }
 
+  const folderTokenCounts = useMemo(() => {
+    const parentById = new Map(folders.map((folder) => [folder.id, folder.parentId]))
+    const counts = new Map<string, number>()
+    const addAncestor = (id: string | null, seen: Set<string>): void => {
+      if (id === null || seen.has(id)) return
+      seen.add(id)
+      counts.set(id, (counts.get(id) || 0) + 1)
+      const next = parentById.get(id)
+      addAncestor(next === undefined ? null : next, seen)
+    }
+    for (const token of tokens) {
+      addAncestor(token.folderId === undefined ? null : token.folderId, new Set())
+    }
+    return counts
+  }, [folders, tokens])
   const selectedFolder = folders.find((folder) => folder.id === folderId)
   const visibleTokens = tokens.filter((token) => (token.folderId === undefined ? null : token.folderId) === folderId)
   const newToken = () => {
@@ -204,12 +221,22 @@ export function AccessTokensSection({ surfaces }: { surfaces: InboundSurfaceWire
           </RButton>
         </>
       )}
-      <RButton variant='outline' onClick={() => setMoving(!moving)} className='ml-auto'>
-        {t(moving ? 'common.done' : 'common.edit')}
-      </RButton>
-      <RButton variant='primary' icon='ri-add-line' onClick={newToken}>
-        {t('settings.access.issueToken')}
-      </RButton>
+      <div className='ml-auto flex flex-wrap items-center gap-2'>
+        <RButton
+          variant='danger'
+          icon='ri-restart-line'
+          onClick={() => void resetAll()}
+          disabled={resetting || tokens.length === 0}
+        >
+          {t('access.token.resetAll')}
+        </RButton>
+        <RButton variant='outline' onClick={() => setMoving(!moving)}>
+          {t(moving ? 'common.done' : 'settings.access.organize')}
+        </RButton>
+        <RButton variant='primary' icon='ri-add-line' onClick={newToken}>
+          {t('settings.access.issueToken')}
+        </RButton>
+      </div>
     </div>
   )
 
@@ -263,6 +290,7 @@ export function AccessTokensSection({ surfaces }: { surfaces: InboundSurfaceWire
         <TokenFolderBrowser
           folders={folders}
           folderId={folderId}
+          tokenCounts={folderTokenCounts}
           onOpen={setFolderId}
           onMove={onMove}
           renderTokens={(id, depth) => (
@@ -288,6 +316,7 @@ export function AccessTokensSection({ surfaces }: { surfaces: InboundSurfaceWire
                 table
                 folders={folders}
                 folderId={folderId}
+                tokenCounts={folderTokenCounts}
                 onOpen={setFolderId}
                 onMove={onMove}
                 renderTokens={renderTokens}
@@ -296,16 +325,6 @@ export function AccessTokensSection({ surfaces }: { surfaces: InboundSurfaceWire
           />
         </div>
       )}
-      <div aria-hidden className='h-16' />
-      <RButton
-        variant='danger'
-        icon='ri-restart-line'
-        onClick={resetAll}
-        disabled={resetting}
-        className='fixed right-4 bottom-[max(1rem,env(safe-area-inset-bottom))] z-20 bg-destructive text-white shadow-sm hover:bg-destructive/90 hover:text-white md:right-6'
-      >
-        {t('access.token.resetAll')}
-      </RButton>
       {dialogs}
     </>
   )

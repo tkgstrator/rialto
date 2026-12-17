@@ -12,11 +12,14 @@
  * models callers can reach. Those controls now only work while editing, and the screen holds what they change until Save (see
  * provider-draft).
  */
+
+import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Pill, RButton, Toggle } from '@/components/rialto/primitives'
 import { AccountsPanel } from './AccountsPanel'
 import { CredentialsPanel } from './CredentialsPanel'
 import { type AccountExtrasIndex, buildModelRows, hasCredential, type ProviderState, type QuotaIndex } from './derive'
+import { ProviderMark } from './ProviderMark'
 import { ProviderModelsSection } from './ProviderModelsSection'
 import { ApiKeyRequestShape, SubscriptionRequestShape } from './RequestShape'
 import { SwitchReading } from './SwitchReading'
@@ -75,7 +78,10 @@ function DetailHeader({
     <div className='flex items-center gap-3 border-b border-border px-6 py-4'>
       <div className='min-w-0'>
         <div className='flex items-center gap-2'>
-          <h2 className='text-sm font-semibold'>{label}</h2>
+          <h2 className='flex min-w-0 items-center gap-2 text-sm font-semibold'>
+            <ProviderMark provider={provider.name} label={label} />
+            <span className='truncate'>{label}</span>
+          </h2>
           {subscription ? (
             <Pill tone='info'>{t('providers.connect.pillSubscription')}</Pill>
           ) : (
@@ -153,6 +159,7 @@ export interface ProviderDetailProps {
   catalogEntry: CatalogEntry | undefined
   transformers: TransformerWire[]
   quota: QuotaIndex
+  usagePanel?: ReactNode
   accounts: AccountExtrasIndex
   now: number
   busy: boolean
@@ -226,6 +233,7 @@ export function ProviderDetail(props: ProviderDetailProps) {
           <ApiKeyRequestShape provider={provider} />
         )}
       </div>
+      {props.usagePanel}
       {/* Keyed on the provider: the filter, the Show mode and how far the
           list has been expanded are all about THIS provider's models. */}
       <ProviderModelsSection

@@ -6,6 +6,7 @@
  */
 
 import { ApiStyle } from '../../generated/prisma/client'
+import { openCodeGoHeaders } from '../../llms/pipeline/opencode-go'
 import { type OpenAIEndpoint, retargetOpenAIUrl } from '../../llms/utils/openai-endpoint'
 import { isImageOnlyModel } from '../../shared/data/openai-images'
 import { fetchWithTimeout, formatHttpError, IMAGE_PROBE_TIMEOUT_MS, type ProbeResult, reachable } from './http'
@@ -200,7 +201,8 @@ const probeResponses = async (chatOrResponsesUrl: string, apiKey: string, model:
     method: 'POST',
     headers: {
       'content-type': 'application/json',
-      authorization: `Bearer ${apiKey}`
+      authorization: `Bearer ${apiKey}`,
+      ...openCodeGoHeaders(responsesUrl)
     },
     // The cap is 16 because that is the Responses API's documented
     // minimum: api.openai.com answers 400 "integer_below_min_value"
@@ -244,12 +246,14 @@ const probeResponses = async (chatOrResponsesUrl: string, apiKey: string, model:
 const probeOpenAIChat = async (baseUrl: string, apiKey: string, model: string): Promise<ProbeResult> => {
   const retargeted = retargetOpenAIUrl(baseUrl, 'chat')
   const chatUrl = retargeted === null ? baseUrl : retargeted
+  const sessionHeaders = openCodeGoHeaders(chatUrl)
   const callChat = (tokenField: 'max_tokens' | 'max_completion_tokens') =>
     fetchWithTimeout(chatUrl, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
-        authorization: `Bearer ${apiKey}`
+        authorization: `Bearer ${apiKey}`,
+        ...sessionHeaders
       },
       body: JSON.stringify({
         model,

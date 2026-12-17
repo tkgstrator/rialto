@@ -15,6 +15,7 @@
  * refused with 403.
  */
 import { cn } from 'cn'
+import { ChevronDownIcon } from 'lucide-react'
 import { useState } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
 import { Link } from 'react-router-dom'
@@ -22,8 +23,7 @@ import { toast } from 'sonner'
 import { RButton } from '@/components/rialto/primitives'
 import { PlanEditorBody } from '@/components/rialto/settings/access/PlanEditorBody'
 import { Button } from '@/components/ui/button'
-import { Label } from '@/components/ui/label'
-import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { api, type PlanWire } from '@/lib/api'
 import { emptyPlanDraft, type PlanDraft, planInputOf } from '@/lib/rialto/settings/plans'
 
@@ -45,7 +45,6 @@ interface PlanSelectorProps {
   createdNote: string | null
   onDismissCreatedNote: () => void
   disabled?: boolean
-  showLabel?: boolean
   showSummary?: boolean
   /** Targets to grey out in the inline new-plan model picker, with a hover hint. */
   disabledTargets?: ReadonlySet<string>
@@ -132,7 +131,6 @@ export function PlanSelector({
   createdNote,
   onDismissCreatedNote,
   disabled,
-  showLabel = true,
   showSummary = true,
   disabledTargets,
   disabledHint
@@ -183,42 +181,24 @@ export function PlanSelector({
     plans.some((plan) => plan.name.trim().toLowerCase() === draft.name.trim().toLowerCase())
   const canCreate = !saving && !duplicate && planInputOf(draft) !== null
 
-  // `showLabel` controls the stacking: in the dialog, the field draws its
-  // own label and hint around the trigger and the extra; on the edit page
-  // the outer SettingsField already carries them.
   return (
-    <div>
-      {showLabel ? (
-        <Label htmlFor={id} className='mb-1 text-xs'>
-          {t('access.token.plan')}
-        </Label>
-      ) : null}
+    <div className='min-w-0'>
       <Popover open={open} onOpenChange={setOpen}>
-        <PopoverAnchor asChild>
-          <div className='relative'>
-            <Button
-              variant='outline'
-              size='sm'
-              type='button'
-              id={id}
-              aria-label={t('access.token.plan')}
-              aria-haspopup='listbox'
-              aria-expanded={open}
-              disabled={disabled}
-              onClick={() => setOpen(true)}
-              className={cn(
-                'relative flex h-8 w-full items-center rounded-md border border-border pl-3 pr-8 text-left font-mono text-xs transition-colors hover:bg-muted/60',
-                'disabled:pointer-events-none disabled:opacity-50'
-              )}
-            >
-              {triggerLabelOf(value, plans, creating, t)}
-            </Button>
-            <i
-              aria-hidden
-              className='ri-arrow-down-s-line pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-sm text-muted-foreground'
-            />
-          </div>
-        </PopoverAnchor>
+        <PopoverTrigger asChild>
+          <Button
+            variant='outline'
+            size='sm'
+            type='button'
+            id={id}
+            aria-label={t('access.token.plan')}
+            aria-haspopup='listbox'
+            disabled={disabled}
+            className='w-full justify-between rounded-md border-input bg-transparent pr-2 text-left text-xs font-normal'
+          >
+            <span className='min-w-0 truncate'>{triggerLabelOf(value, plans, creating, t)}</span>
+            <ChevronDownIcon aria-hidden className='size-4 text-muted-foreground' />
+          </Button>
+        </PopoverTrigger>
         <PopoverContent
           align='start'
           sideOffset={4}
@@ -363,12 +343,12 @@ function fmtUsd(v: number): string {
   return `$${v.toFixed(2)}`
 }
 
-function LimitCell({ value, kind }: { value: number | null; kind: 'requests' | 'spend' }) {
+function LimitCell({ value }: { value: number | null }) {
   const { t } = useTranslation()
   if (value === null) {
     return <span className='text-muted-foreground/60'>{t('access.token.noLimit')}</span>
   }
-  return <>{kind === 'requests' ? value.toLocaleString('en-US') : fmtUsd(value)}</>
+  return <>{fmtUsd(value)}</>
 }
 
 /** Read-only summary of the chosen plan. */
@@ -404,23 +384,14 @@ export function PlanSummary({ plan, createdNote }: { plan: PlanWire; createdNote
       </div>
       <div>
         <div className={cn('mb-1', LABEL)}>{t('access.token.limitsHeading')}</div>
-        <div className='grid grid-cols-[4.5rem_1fr_1fr] gap-x-3 gap-y-1 text-xs'>
-          <span />
-          <span className={cn('text-right', LABEL)}>{t('access.plans.limitRequests')}</span>
-          <span className={cn('text-right', LABEL)}>{t('access.plans.limitSpend')}</span>
+        <div className='grid grid-cols-[4.5rem_1fr] gap-x-3 gap-y-1 text-xs'>
           <span className='text-muted-foreground'>{t('access.plans.window5h')}</span>
-          <span className='text-right font-mono tabular-nums'>
-            <LimitCell value={plan.fiveHourRequestLimit} kind='requests' />
-          </span>
-          <span className='text-right font-mono tabular-nums'>
-            <LimitCell value={plan.fiveHourSpendLimitUsd} kind='spend' />
+          <span className='text-right tabular-nums'>
+            <LimitCell value={plan.fiveHourSpendLimitUsd} />
           </span>
           <span className='text-muted-foreground'>{t('access.plans.window7d')}</span>
-          <span className='text-right font-mono tabular-nums'>
-            <LimitCell value={plan.sevenDayRequestLimit} kind='requests' />
-          </span>
-          <span className='text-right font-mono tabular-nums'>
-            <LimitCell value={plan.sevenDaySpendLimitUsd} kind='spend' />
+          <span className='text-right tabular-nums'>
+            <LimitCell value={plan.sevenDaySpendLimitUsd} />
           </span>
         </div>
       </div>

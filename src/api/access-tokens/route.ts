@@ -279,7 +279,6 @@ const UsageWindowsSchema = z
         startedAt: z.string().nonempty().nullable(),
         resetsAt: z.string().nonempty().nullable(),
         requests: z.number().int().nonnegative(),
-        requestLimit: z.number().int().positive().nullable(),
         costUsd: z.number().nonnegative(),
         spendLimitUsd: z.number().positive().nullable()
       })

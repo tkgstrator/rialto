@@ -42,7 +42,6 @@ const usage = (fiveRequests: number, weekCost: number, started = true): TokenUsa
       startedAt: started ? '2026-09-29T04:00:00.000Z' : null,
       resetsAt: started ? '2026-09-29T09:00:00.000Z' : null,
       requests: started ? fiveRequests : 0,
-      requestLimit: 100,
       costUsd: started ? 0.84 : 0,
       spendLimitUsd: null
     },
@@ -51,7 +50,6 @@ const usage = (fiveRequests: number, weekCost: number, started = true): TokenUsa
       startedAt: started ? '2026-09-26T00:00:00.000Z' : null,
       resetsAt: started ? '2026-10-03T00:00:00.000Z' : null,
       requests: started ? 286 : 0,
-      requestLimit: 500,
       costUsd: started ? weekCost : 0,
       spendLimitUsd: 10
     }
@@ -70,7 +68,7 @@ describe('token usage windows', () => {
     const html = render('Free', usage(42, 5.72))
     expect(html).toContain('5-hour window')
     expect(html).toContain('7-day window')
-    expect(html).toContain('42 / 100')
+    expect(html).not.toContain('42 / 100')
     expect(html).toContain('$0.84 used')
     expect(html).toContain('No limit')
     expect(html).toContain('$5.72 / $10.00')

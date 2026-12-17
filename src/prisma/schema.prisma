@@ -539,16 +539,9 @@ model Plan {
   models                String[]
   // Always one of `models`; the service refuses a plan where it is not.
   defaultModel          String
-  // Limits per usage window, counted in AccessTokenUsageWindow. Each is
-  // independent and null = no limit on that axis. Requests count the
-  // completions admitted; spend is the USD Rialto prices those
-  // completions at (the same pricing as the token's Cost column). A
-  // subscription model counts at the API price of the same model, as if
-  // the call had gone through an API key; only a model with no API price
-  // anywhere adds requests but no spend.
-  fiveHourRequestLimit  Int?
+  // USD spent per usage window at Rialto pricing. Null means no limit.
+  // Subscription calls count at the API price of the same model.
   fiveHourSpendLimitUsd Float?
-  sevenDayRequestLimit  Int?
   sevenDaySpendLimitUsd Float?
   tokens                AccessToken[]
   tokenFolders          AccessTokenFolder[]

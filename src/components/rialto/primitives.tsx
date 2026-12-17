@@ -26,14 +26,14 @@ export function Section({
   children,
   className
 }: {
-  title: string
+  title: ReactNode
   meta?: ReactNode
   children: ReactNode
   className?: string
 }) {
   return (
     <section className={cn('border-t border-border first:border-t-0', className)}>
-      <div className='flex items-baseline gap-3 px-4 pt-6 pb-3 md:px-6'>
+      <div className='flex items-center gap-3 px-4 pt-6 pb-3 md:px-6'>
         <h2 className='text-sm font-semibold'>{title}</h2>
         {meta ? <span className='text-xs text-muted-foreground/70'>{meta}</span> : null}
       </div>

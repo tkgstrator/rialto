@@ -286,7 +286,7 @@ export function SettingsAccess() {
         configured ? (
           <Pill tone='ok'>{t('settings.access.badgeConfigured')}</Pill>
         ) : (
-          <Pill tone='bad'>{t('settings.access.badgeUnconfigured')}</Pill>
+          <Pill tone='warn'>{t('settings.access.badgeUnconfigured')}</Pill>
         )
       }
       headerNote={window.location.hostname}

@@ -18,6 +18,7 @@ import type {
   WindowRow
 } from '@/components/rialto/activity/usage-derive'
 import { Meter, PhoneRow, Pill } from '@/components/rialto/primitives'
+import { ProviderMark } from '@/components/rialto/providers/ProviderMark'
 import { fmtAgo, fmtCount, fmtUntil } from '@/lib/rialto/format'
 import { fmtCost } from '@/lib/sessions/format'
 
@@ -48,7 +49,7 @@ function PhoneWindowLine({ row, now }: { row: WindowRow; now: number }) {
 function PhoneAccountBlock({ account, now }: { account: AccountWindows; now: number }) {
   return (
     <div className='border-t border-border/60 py-2'>
-      <div className='flex items-baseline gap-2 px-4 pb-1'>
+      <div className='flex items-center gap-2 px-4 pb-1'>
         <span className='min-w-0 truncate text-xs font-medium'>{account.account}</span>
         {account.plan === null ? null : <Pill tone='info'>{account.plan}</Pill>}
       </div>
@@ -65,6 +66,7 @@ export function ProviderGroupPhone({ group, now }: { group: ProviderWindows; now
   return (
     <div className='pt-3 first:pt-0'>
       <div className='flex items-center gap-2 px-4 pb-2'>
+        <ProviderMark provider={group.key} label={group.label} />
         <span className='truncate text-[12px] font-semibold uppercase tracking-wider text-muted-foreground'>
           {group.label}
         </span>

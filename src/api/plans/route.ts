@@ -9,13 +9,10 @@ import { createRoute, OpenAPIHono, z } from '@hono/zod-openapi'
 import { createPlan, deletePlan, getPlan, listPlans, updatePlan } from '../../services/plan-service'
 import { validationErrorHook } from '../zod-response'
 
-const RequestLimit = z.number().int().positive().max(2_147_483_647).nullable()
 const SpendLimit = z.number().positive().nullable()
 
 const LimitFields = {
-  fiveHourRequestLimit: RequestLimit,
   fiveHourSpendLimitUsd: SpendLimit,
-  sevenDayRequestLimit: RequestLimit,
   sevenDaySpendLimitUsd: SpendLimit
 }
 
@@ -27,8 +24,7 @@ const PlanSchema = z
     models: z.array(z.string().nonempty()),
     // Where any other model name, or none, is sent. Always one of `models`.
     defaultModel: z.string().nonempty(),
-    // Limits per usage window (5 hours, 7 days), each null = no limit:
-    // completions admitted, and USD spent at Rialto's pricing.
+    // USD spent per usage window at Rialto's pricing. Null means no limit.
     ...LimitFields,
     tokenCount: z.number().int().nonnegative(),
     createdAt: z.string().nonempty(),
@@ -107,7 +103,15 @@ plansRoute.openapi(
     path: '/api/plans/{id}',
     request: {
       params: IdParams,
-      body: { content: { 'application/json': { schema: PlanBodySchema.partial().openapi('PlanUpdateRequest') } } }
+      body: {
+        content: {
+          'application/json': {
+            schema: PlanBodySchema.partial()
+              .extend({ backfillUsage: z.boolean().default(false) })
+              .openapi('PlanUpdateRequest')
+          }
+        }
+      }
     },
     responses: {
       200: { description: 'The updated plan', content: { 'application/json': { schema: PlanSchema } } },

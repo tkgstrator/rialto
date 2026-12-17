@@ -1,4 +1,5 @@
 import { createRoute, OpenAPIHono, z } from '@hono/zod-openapi'
+import { OpenCodeGoUsageResponseSchema } from '../../../schemas/api/opencode-go-usage'
 import {
   ProviderDeleteResponseSchema,
   ProviderErrorResponseSchema,
@@ -6,6 +7,7 @@ import {
 } from '../../../schemas/api/providers'
 import { ProviderSchema } from '../../../schemas/domain/provider'
 import { deleteProviderByName, updateProviderConnection, upsertProvider } from '../../../services/config'
+import { readOpenCodeGoUsage } from '../../../services/opencode-go-usage'
 import { republishRoutingSnapshot } from '../../../services/routing-scheduler'
 import { isProviderBaseUrl } from '../../../shared/provider-base-url'
 import { ValidationErrorResponseSchema, validationErrorHook } from '../../zod-response'
@@ -17,6 +19,30 @@ const NameParamSchema = z.object({
     .string()
     .nonempty()
     .openapi({ param: { name: 'name', in: 'path' } })
+})
+
+const usageRoute = createRoute({
+  method: 'get',
+  path: '/api/providers/{name}/opencode-go-usage',
+  request: { params: NameParamSchema },
+  responses: {
+    200: {
+      description: 'OpenCode Go allowance windows or the reason they are unavailable.',
+      content: { 'application/json': { schema: OpenCodeGoUsageResponseSchema } }
+    },
+    404: {
+      description: 'OpenCode Go connection not found.',
+      content: { 'application/json': { schema: ProviderErrorResponseSchema } }
+    }
+  }
+})
+
+providerByNameRoute.openapi(usageRoute, async (c) => {
+  c.header('Cache-Control', 'no-store')
+  const usage = await readOpenCodeGoUsage(c.req.valid('param').name)
+  return usage === null
+    ? c.json({ success: false as const, error: 'OpenCode Go connection not found.' }, 404)
+    : c.json(usage, 200)
 })
 
 // PATCH body omits `name` — the URL path supplies it.

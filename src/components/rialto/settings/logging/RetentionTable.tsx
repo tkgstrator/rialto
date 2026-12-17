@@ -94,7 +94,7 @@ function StoreRow({
       <td className='py-2.5 pl-3 pr-6 text-right'>
         {/* Red, like every action that cannot be taken back: the rows are
             deleted, not hidden, and a quiet text link undersold that. */}
-        <RButton variant='danger' icon='ri-delete-bin-line' onClick={onPrune} disabled={pruning}>
+        <RButton variant='danger' icon='ri-delete-bin-line' onClick={onPrune} disabled={pruning || store.count === 0}>
           {t('settings.logging.pruneNow')}
         </RButton>
       </td>
@@ -136,7 +136,13 @@ function StoreBlock({
       <div className='mt-2 flex items-center gap-2'>
         <span className='text-[12px] text-muted-foreground'>{t('settings.logging.colKeep')}</span>
         <CutoffSelect value={cutoff} onChange={onCutoff} label={label} />
-        <RButton variant='danger' icon='ri-delete-bin-line' onClick={onPrune} disabled={pruning} className='ml-auto'>
+        <RButton
+          variant='danger'
+          icon='ri-delete-bin-line'
+          onClick={onPrune}
+          disabled={pruning || store.count === 0}
+          className='ml-auto'
+        >
           {t('settings.logging.pruneNow')}
         </RButton>
       </div>
