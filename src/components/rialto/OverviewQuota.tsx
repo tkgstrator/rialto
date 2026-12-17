@@ -51,7 +51,7 @@ export function QuotaAccount({ row, now }: { row: OverviewQuotaRow; now: number 
     // spans only its own column, so an odd count left one stopping partway
     // across the section; the account name already heads each block.
     <Link to='/activity/usage' className={cn('block px-6 py-3', ROW_LINK)}>
-      <div className='flex items-baseline gap-2'>
+      <div className='flex items-center gap-2'>
         <span className='text-xs font-medium'>{row.account}</span>
         {/* `count` rather than the `{{n}}` the neighbouring counters use:
             "1 limits" is wrong, and this one really can be 1. i18next

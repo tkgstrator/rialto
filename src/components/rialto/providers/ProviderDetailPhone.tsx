@@ -12,6 +12,7 @@
  * Test all stays. It writes nothing but test results, and "is this
  * provider answering" is exactly the question a phone check-in asks.
  */
+
 import { useTranslation } from 'react-i18next'
 import { PhoneRow, Pill, RButton, Toggle } from '@/components/rialto/primitives'
 import { usePhone } from '@/hooks/use-phone'
@@ -21,6 +22,7 @@ import { CredentialsPanel } from './CredentialsPanel'
 import { buildModelRows, enabledCountOf, fmtContext, hasCredential, listedModelsOf, type ModelRow } from './derive'
 import { TestIcon } from './ModelsTable'
 import { ProviderDetail, type ProviderDetailProps } from './ProviderDetail'
+import { ProviderMark } from './ProviderMark'
 import { STATE_LABEL_KEYS, STATE_TONE } from './ProviderTable'
 import { SwitchReading } from './SwitchReading'
 
@@ -91,7 +93,10 @@ export function ProviderDetailPhone(props: ProviderDetailProps) {
     <div className='min-w-0'>
       <div className='border-b border-border px-4 py-4'>
         <div className='flex flex-wrap items-center gap-2'>
-          <h2 className='text-sm font-semibold'>{props.label}</h2>
+          <h2 className='flex min-w-0 items-center gap-2 text-sm font-semibold'>
+            <ProviderMark provider={provider.name} label={props.label} />
+            <span className='truncate'>{props.label}</span>
+          </h2>
           {subscriptionMode ? (
             <Pill tone='info'>{t('providers.connect.pillSubscription')}</Pill>
           ) : (
@@ -137,8 +142,9 @@ export function ProviderDetailPhone(props: ProviderDetailProps) {
       ) : (
         <CredentialsPanel key={provider.name} provider={provider} editing={false} onReplace={props.onReplaceKey} />
       )}
+      {props.usagePanel}
       <div className='border-t border-border'>
-        <div className='flex items-baseline gap-3 px-4 pt-5 pb-3'>
+        <div className='flex items-center gap-3 px-4 pt-5 pb-3'>
           <h3 className='text-sm font-semibold'>{t('providers.models.title')}</h3>
           <span className='text-[12px] text-muted-foreground'>
             {t('providers.models.enabledCount', {

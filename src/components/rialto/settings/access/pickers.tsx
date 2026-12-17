@@ -1,3 +1,4 @@
+import { ChevronDownIcon } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
@@ -25,7 +26,8 @@ export function MultiPicker({
   placeholder,
   searchPlaceholder,
   emptyPlaceholder,
-  disabled
+  disabled,
+  triggerClassName
 }: {
   id?: string
   options: readonly MultiPickerOption[]
@@ -35,6 +37,7 @@ export function MultiPicker({
   searchPlaceholder?: string
   emptyPlaceholder?: string
   disabled?: boolean
+  triggerClassName?: string
 }) {
   const [open, setOpen] = useState(false)
   const toggle = (v: string) => {
@@ -58,12 +61,13 @@ export function MultiPicker({
           disabled={disabled}
           aria-expanded={open}
           className={cn(
-            'inline-flex h-8 w-full max-w-md items-center justify-between rounded-md border border-border bg-transparent pl-3 pr-2 font-mono text-xs transition-colors hover:bg-muted/60 disabled:pointer-events-none disabled:opacity-50',
-            selected.length === 0 ? 'text-muted-foreground' : ''
+            'w-full max-w-md justify-between rounded-md border-input bg-transparent pr-2 font-mono text-xs font-normal',
+            selected.length === 0 ? 'text-muted-foreground' : '',
+            triggerClassName
           )}
         >
           <span className='truncate text-left'>{label}</span>
-          <i className='ri-arrow-down-s-line ml-2 shrink-0 text-sm text-muted-foreground' />
+          <ChevronDownIcon aria-hidden className='size-4 text-muted-foreground' />
         </Button>
       </PopoverTrigger>
       <PopoverContent className='w-[var(--radix-popover-trigger-width)] max-w-md p-0'>
@@ -133,6 +137,7 @@ export function SurfacePicker({
         searchPlaceholder={t('settings.access.endpointSearchPlaceholder')}
         emptyPlaceholder={t('settings.access.endpointSearchEmpty')}
         disabled={disabled}
+        triggerClassName='font-sans'
       />
       {showHint ? (
         <p className='mt-2 text-[12px] leading-snug text-muted-foreground'>{t('settings.access.codexMcpHint')}</p>

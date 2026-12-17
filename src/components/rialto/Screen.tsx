@@ -106,7 +106,9 @@ export function Screen({
           whether or not it is showing, so switching between a tab whose
           content overflows and one that doesn't (Access tokens → Plans) no
           longer shifts the content box by the scrollbar's width. */}
-      <main className='min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]'>{children}</main>
+      <main className='min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto [scrollbar-gutter:stable]'>
+        {children}
+      </main>
     </>
   )
 }
@@ -176,7 +178,9 @@ function PhoneScreen({
         </div>
       </header>
       {strip === undefined ? null : <SectionStrip section={strip} />}
-      <main className='min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]'>{children}</main>
+      <main className='min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto [scrollbar-gutter:stable]'>
+        {children}
+      </main>
     </>
   )
 }

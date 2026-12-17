@@ -5,10 +5,12 @@ import { useNavigate, useParams } from 'react-router-dom'
 import { SessionStatsPhone } from '@/components/rialto/activity/SessionPhone'
 import { SessionTrace } from '@/components/rialto/activity/SessionTrace'
 import { ScreenMessage } from '@/components/rialto/activity/shared'
-import { RButton } from '@/components/rialto/primitives'
+import { Pill, RButton } from '@/components/rialto/primitives'
+import { modelPickerProviderLabel } from '@/components/rialto/providers/vendor-labels'
 import { Screen } from '@/components/rialto/Screen'
 import { usePhone } from '@/hooks/use-phone'
 import { api, type SessionSummary } from '@/lib/api'
+import dayjs from '@/lib/dayjs'
 import { fmtAgo, fmtRate, shortId } from '@/lib/rialto/format'
 import { fmtCost } from '@/lib/sessions/format'
 
@@ -135,15 +137,23 @@ export function ActivitySessionDetail() {
         <ScreenMessage>{t('common.loading')}</ScreenMessage>
       ) : (
         <div className='min-w-0'>
-          <div className='flex items-center gap-2 border-b border-border px-4 py-3 md:px-6'>
-            <div className='min-w-0 truncate text-xs font-medium'>{title}</div>
-            {/* No Raw JSON: it handed the session out as a file, and the
-                screens hand out no files. No Archive button either: there
-                is no per-session archive route (only POST
-                /request-logs/sessions/archive, which takes all of them), so
-                it sat permanently disabled behind a tooltip blaming the
-                session for "still receiving calls" — shown just the same
-                on one last seen three days ago. */}
+          <div className='flex flex-wrap items-center gap-2 border-b border-border px-4 py-3 md:px-6'>
+            <div className='min-w-0 truncate font-mono text-xs font-medium' title={sessionId}>
+              {summary.preview === null || summary.preview === '' ? sessionId : title}
+            </div>
+            {summary.providers.map((provider) => (
+              <Pill key={provider} tone='mute'>
+                {modelPickerProviderLabel(provider)}
+              </Pill>
+            ))}
+            {summary.models.slice(0, 2).map((model) => (
+              <Pill key={model.name} tone='info' className='font-mono'>
+                {model.name}
+              </Pill>
+            ))}
+            <span className='ml-auto font-mono text-[11px] tabular-nums text-muted-foreground'>
+              {dayjs(summary.lastAt).format('YYYY-MM-DD HH:mm')}
+            </span>
           </div>
           <StatStrip summary={summary} />
           <SessionTrace key={sessionId} sessionId={sessionId} />

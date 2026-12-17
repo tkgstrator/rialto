@@ -1,5 +1,11 @@
 import type { ProviderAuthMode, TokenPolicy } from '../shared/access-token-policy'
-import { allowsProviderMode, allowsTokenModel, preferredAuthMode, providerModeFor } from '../shared/access-token-policy'
+import {
+  allowsProviderMode,
+  allowsTokenModel,
+  preferredAuthMode,
+  providerBillingMode,
+  providerModeFor
+} from '../shared/access-token-policy'
 import type { TokenPlan } from './access-token-auth'
 import { type ProviderPreferenceOrder, preferredProviderOrder } from './model-provider-preference'
 
@@ -11,7 +17,7 @@ export function tokenAllowsTarget(
   return (
     (plan == null || plan.models.includes(`${target.provider},${target.model}`)) &&
     allowsTokenModel(policy, target.model, target) &&
-    allowsProviderMode(policy, target.model, target.authMode)
+    allowsProviderMode(policy, target.model, providerBillingMode(target.provider, target.authMode))
   )
 }
 
@@ -31,12 +37,16 @@ export async function orderTokenProviders(
 
   const primary = await preferredProviderOrder(
     model,
-    allowed.filter((target) => target.authMode === preferred).map((target) => target.provider)
+    allowed
+      .filter((target) => providerBillingMode(target.provider, target.authMode) === preferred)
+      .map((target) => target.provider)
   )
   if (primary.status === 'ambiguous') return primary
   const secondary = await preferredProviderOrder(
     model,
-    allowed.filter((target) => target.authMode !== preferred).map((target) => target.provider)
+    allowed
+      .filter((target) => providerBillingMode(target.provider, target.authMode) !== preferred)
+      .map((target) => target.provider)
   )
   if (primary.status === 'unavailable') return secondary
   return secondary.status === 'preferred'

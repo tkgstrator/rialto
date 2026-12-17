@@ -1,5 +1,6 @@
 import type { ModelProviderRule } from '@/schemas/domain/access-token'
 import { apiKeyVendorName } from './custom-provider'
+import { OPENCODE_GO_VENDOR } from './data'
 
 export const TOKEN_PROVIDER_MODES = [
   'system',
@@ -17,6 +18,10 @@ export const TOKEN_PROVIDER_MODES = [
  */
 export type TokenProviderMode = (typeof TOKEN_PROVIDER_MODES)[number]
 export type ProviderAuthMode = 'api_key' | 'subscription'
+
+/** Billing policy is independent of how a connection authenticates. */
+export const providerBillingMode = (provider: string, authMode: ProviderAuthMode): ProviderAuthMode =>
+  apiKeyVendorName(provider) === OPENCODE_GO_VENDOR ? 'subscription' : authMode
 
 export interface TokenPolicy {
   restrictModels: boolean

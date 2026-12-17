@@ -362,7 +362,7 @@ class ApiClient {
     return this.post<PlanWire>('/plans', body)
   }
 
-  async updatePlan(id: string, body: Partial<PlanInputWire>): Promise<PlanWire> {
+  async updatePlan(id: string, body: Partial<PlanInputWire> & { backfillUsage?: boolean }): Promise<PlanWire> {
     return this.patch<PlanWire>(`/plans/${encodeURIComponent(id)}`, body)
   }
 

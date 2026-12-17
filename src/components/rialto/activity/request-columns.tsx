@@ -115,7 +115,7 @@ export const COLUMNS: readonly ColumnDef[] = [
     labelKey: 'activity.requests.colTime',
     // Wide enough for the dated form ("09-07 06:43") on one line; at 80
     // it wrapped and every row in a multi-day range grew a second line.
-    width: 112,
+    width: 104,
     align: 'left',
     cellClass: 'whitespace-nowrap font-mono text-[12px] tabular-nums text-muted-foreground',
     render: (row) => <TimeCell iso={row.log.createdAt} />,
@@ -127,7 +127,7 @@ export const COLUMNS: readonly ColumnDef[] = [
   {
     id: 'status',
     labelKey: 'activity.requests.colStatus',
-    width: 64,
+    width: 60,
     align: 'left',
     cellClass: '',
     render: (row) => <StatusPill status={row.log.status} />,
@@ -136,7 +136,7 @@ export const COLUMNS: readonly ColumnDef[] = [
   {
     id: 'endpoint',
     labelKey: 'activity.requests.colEndpoint',
-    width: 176,
+    width: 148,
     align: 'left',
     cellClass: '',
     render: (row) => <SurfaceCell path={row.surfacePath} />,
@@ -183,7 +183,7 @@ export const COLUMNS: readonly ColumnDef[] = [
     // or one logged before the column existed.
     id: 'effort',
     labelKey: 'activity.requests.colEffort',
-    width: 80,
+    width: 68,
     align: 'left',
     cellClass: 'truncate font-mono text-[12px] text-muted-foreground',
     render: (row) => (row.log.reasoningEffort === null ? DASH : row.log.reasoningEffort),
@@ -193,7 +193,7 @@ export const COLUMNS: readonly ColumnDef[] = [
   {
     id: 'token',
     labelKey: 'activity.requests.colToken',
-    width: 144,
+    width: 128,
     align: 'left',
     cellClass: 'truncate text-[12px] text-muted-foreground',
     render: (row, t) => (row.client === null ? t('activity.common.untracked') : row.client),
@@ -202,7 +202,7 @@ export const COLUMNS: readonly ColumnDef[] = [
   {
     id: 'input',
     labelKey: 'activity.requests.colInput',
-    width: 80,
+    width: 72,
     align: 'right',
     cellClass: 'font-mono text-xs tabular-nums',
     render: (row) => tokens(row.log.totalInputTokens),
@@ -211,7 +211,7 @@ export const COLUMNS: readonly ColumnDef[] = [
   {
     id: 'output',
     labelKey: 'activity.requests.colOutput',
-    width: 80,
+    width: 68,
     align: 'right',
     cellClass: 'font-mono text-xs tabular-nums',
     render: (row) => tokens(row.log.outputTokens),
@@ -220,7 +220,7 @@ export const COLUMNS: readonly ColumnDef[] = [
   {
     id: 'ms',
     labelKey: 'activity.requests.colMs',
-    width: 80,
+    width: 76,
     align: 'right',
     cellClass: 'font-mono text-xs tabular-nums text-muted-foreground',
     render: (row) => (row.log.durationMs === 0 ? DASH : row.log.durationMs.toLocaleString()),
@@ -229,7 +229,7 @@ export const COLUMNS: readonly ColumnDef[] = [
   {
     id: 'cost',
     labelKey: 'activity.requests.colCost',
-    width: 112,
+    width: 88,
     align: 'right',
     cellClass: 'font-mono text-xs tabular-nums',
     // A priced 0 prints as `$0` rather than as a dash, so unlike the token

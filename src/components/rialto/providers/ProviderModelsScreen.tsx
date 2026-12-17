@@ -3,17 +3,18 @@
  *
  * Model switches use the same mutation as the provider page.
  */
+
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router-dom'
 import { toast } from 'sonner'
-import { PhoneRow, RButton, Section, Toggle } from '@/components/rialto/primitives'
+import { PhoneRow, Pill, RButton, Section, Toggle } from '@/components/rialto/primitives'
 import { Screen } from '@/components/rialto/Screen'
 import { fmtCost } from '@/lib/sessions/format'
 import { apiKeyVendorName } from '@/shared/custom-provider'
 import { toggleModel } from './actions'
 import { buildModelRows, fmtContext, type ModelRow } from './derive'
-import { SwitchReading } from './SwitchReading'
+import { ProviderMark } from './ProviderMark'
 import type { Provider } from './types'
 import { type ProvidersData, useProvidersData } from './useProvidersData'
 import { type RefreshScope, useRefresh } from './useRefresh'
@@ -192,8 +193,17 @@ function ModelSection({
 }) {
   const { t } = useTranslation()
   const href = `/providers/${encodeURIComponent(group.provider.name)}`
+  const enabledCount = group.rows.filter((row) => row.enabled).length
   return (
-    <Section title={group.label}>
+    <Section
+      title={
+        <span className='flex items-center gap-2'>
+          <ProviderMark provider={group.provider.name} label={group.label} />
+          {group.label}
+        </span>
+      }
+      meta={t('providers.models.enabledCount', { enabled: enabledCount, total: group.rows.length })}
+    >
       <div className='pb-2 md:hidden'>
         {group.rows.map((row) => (
           <PhoneRow
@@ -251,7 +261,13 @@ function ModelSwitch({
 }) {
   const { t } = useTranslation()
   const label = t('providers.models.switchModel', { model: row.name })
-  if (!editing) return <SwitchReading on={row.enabled} label={label} />
+  if (!editing) {
+    return (
+      <Pill tone={row.enabled ? 'ok' : 'mute'}>
+        {t(row.enabled ? 'providers.models.statusEnabled' : 'providers.models.statusOff')}
+      </Pill>
+    )
+  }
   return (
     <fieldset disabled={busy} className='m-0 inline-flex border-0 p-0 disabled:opacity-50'>
       <Toggle on={row.enabled} label={label} onClick={() => onToggle(row.name, !row.enabled)} />

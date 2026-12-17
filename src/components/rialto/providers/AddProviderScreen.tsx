@@ -199,6 +199,9 @@ function ConnectBody({
 const canAdvance = (flow: ConnectFlow): boolean => {
   if (flow.step === 1) return flow.entry !== undefined
   if (flow.step === 2 && isCustomEntry(flow.entry)) return flow.createdName !== null || flow.customReady
+  if (flow.step === 2 && flow.oauthKind === null) {
+    return flow.provider !== undefined || flow.apiKeyDraft.trim() !== ''
+  }
   if (flow.step === 3) return flow.provider !== undefined
   return true
 }
@@ -229,6 +232,10 @@ export function AddProviderScreen() {
       flow.saveCustom()
       return
     }
+    if (step === 2 && !isCustomEntry(entry) && flow.oauthKind === null && flow.apiKeyDraft.trim() !== '') {
+      flow.saveApiKey()
+      return
+    }
     if (step !== 3) {
       setStep(NEXT_STEP[step])
       return
@@ -248,9 +255,11 @@ export function AddProviderScreen() {
       crumbs={[{ label: t('providers.connect.title') }]}
       actions={
         <>
-          <RButton variant='ghost' icon='ri-arrow-left-line' onClick={back}>
-            {t('common.back')}
-          </RButton>
+          {phone || step > 1 ? (
+            <RButton variant='ghost' icon='ri-arrow-left-line' onClick={back}>
+              {t('common.back')}
+            </RButton>
+          ) : null}
           <RButton
             variant='primary'
             icon='ri-arrow-right-line'

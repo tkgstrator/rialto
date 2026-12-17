@@ -20,6 +20,7 @@
 
 import { z } from 'zod'
 import { getPrismaClient } from '../db/client'
+import type { Prisma } from '../generated/prisma/client'
 import dayjs, { type Dayjs } from '../lib/dayjs'
 import { buildPriceMap, computeCosts } from './cost-service'
 
@@ -30,27 +31,19 @@ export const USAGE_WINDOWS: readonly UsageWindow[] = UsageWindowSchema.options
 
 const WINDOW_HOURS: Readonly<Record<UsageWindow, number>> = { '5h': 5, '7d': 7 * 24 }
 
-/** One window's two limits. Null = no limit on that axis. */
-export interface WindowLimit {
-  requests: number | null
-  spendUsd: number | null
-}
+/** USD cap per window. Null means no limit. */
+export type PlanLimits = Readonly<Record<UsageWindow, number | null>>
 
-export type PlanLimits = Readonly<Record<UsageWindow, WindowLimit>>
-
-/** The four plan columns as the window-keyed shape the gate reads. */
+/** The two spend limit columns as the window-keyed shape the gate reads. */
 export const planLimitsOf = (plan: {
-  fiveHourRequestLimit: number | null
   fiveHourSpendLimitUsd: number | null
-  sevenDayRequestLimit: number | null
   sevenDaySpendLimitUsd: number | null
 }): PlanLimits => ({
-  '5h': { requests: plan.fiveHourRequestLimit, spendUsd: plan.fiveHourSpendLimitUsd },
-  '7d': { requests: plan.sevenDayRequestLimit, spendUsd: plan.sevenDaySpendLimitUsd }
+  '5h': plan.fiveHourSpendLimitUsd,
+  '7d': plan.sevenDaySpendLimitUsd
 })
 
-export const hasAnyLimit = (limits: PlanLimits): boolean =>
-  USAGE_WINDOWS.some((window) => limits[window].requests !== null || limits[window].spendUsd !== null)
+export const hasAnyLimit = (limits: PlanLimits): boolean => USAGE_WINDOWS.some((window) => limits[window] !== null)
 
 const resetOf = (window: UsageWindow, startedAt: Date): Dayjs => dayjs(startedAt).add(WINDOW_HOURS[window], 'hour')
 
@@ -78,27 +71,20 @@ async function storedWindows(
   })
 }
 
-/** Which limit a full window has reached. */
-export type ExhaustedBy = 'requests' | 'spend'
-
 export type Admission =
   | { outcome: 'allowed' }
-  | { outcome: 'exhausted'; window: UsageWindow; by: ExhaustedBy; resetsAt: string; retryAfterSeconds: number }
+  | { outcome: 'exhausted'; window: UsageWindow; resetsAt: string; retryAfterSeconds: number }
   | { outcome: 'unavailable' }
 
 interface Exhaustion {
   window: UsageWindow
-  by: ExhaustedBy
   resetsAt: Dayjs
 }
 
 /** What stops an open window from admitting one more request, or null. */
-function exhaustionOf(row: StoredWindow, limit: WindowLimit, now: Dayjs): Exhaustion | null {
-  if (!isOpen(row.window, row.startedAt, now)) return null
-  const resetsAt = resetOf(row.window, row.startedAt)
-  if (limit.requests !== null && row.requests >= limit.requests) return { window: row.window, by: 'requests', resetsAt }
-  if (limit.spendUsd !== null && row.costUsd >= limit.spendUsd) return { window: row.window, by: 'spend', resetsAt }
-  return null
+function exhaustionOf(row: StoredWindow, spendLimit: number | null, now: Dayjs): Exhaustion | null {
+  if (spendLimit === null || row.costUsd < spendLimit || !isOpen(row.window, row.startedAt, now)) return null
+  return { window: row.window, resetsAt: resetOf(row.window, row.startedAt) }
 }
 
 // A namespace for pg_advisory_xact_lock's two-key form, so this lock can
@@ -110,6 +96,83 @@ async function lockTokenWindows(client: Pick<ReturnType<typeof getPrismaClient>,
   await client.$queryRaw`SELECT 1 AS locked FROM pg_advisory_xact_lock(${ADMISSION_LOCK_NAMESPACE}::int, hashtext(${tokenId}))`
 }
 
+/** Seed missing or expired windows from completed requests visible at plan save. */
+export async function backfillPlanUsage(tx: Prisma.TransactionClient, planId: string): Promise<void> {
+  const tokens = await tx.accessToken.findMany({ where: { planId }, select: { id: true }, orderBy: { id: 'asc' } })
+  if (tokens.length === 0) return
+  const tokenIds = tokens.map((token) => token.id)
+  for (const tokenId of tokenIds) await lockTokenWindows(tx, tokenId)
+  const now = dayjs()
+  for (const window of USAGE_WINDOWS) {
+    await backfillWindow(tx, tokenIds, window, now)
+  }
+}
+
+async function backfillWindow(
+  tx: Prisma.TransactionClient,
+  tokenIds: string[],
+  window: UsageWindow,
+  now: Dayjs
+): Promise<void> {
+  const cutoff = now.subtract(WINDOW_HOURS[window], 'hour').toDate()
+  const existing = await tx.accessTokenUsageWindow.findMany({
+    where: { accessTokenId: { in: tokenIds }, window, startedAt: { gt: cutoff } },
+    select: { accessTokenId: true }
+  })
+  const open = new Set(existing.map((row) => row.accessTokenId))
+  const missing = tokenIds.filter((tokenId) => !open.has(tokenId))
+  if (missing.length === 0) return
+  const rows = await tx.requestLog.groupBy({
+    by: ['accessTokenId', 'provider', 'model'],
+    where: {
+      accessTokenId: { in: missing },
+      createdAt: { gt: cutoff, lte: now.toDate() },
+      status: { gte: 200, lt: 300 }
+    },
+    _min: { createdAt: true },
+    _count: { _all: true },
+    _sum: {
+      inputTokens: true,
+      outputTokens: true,
+      cacheReadTokens: true,
+      cacheWriteTokens: true,
+      cacheWrite1hTokens: true
+    }
+  })
+  const prices = await buildPriceMap(tx, [...new Set(rows.map(({ provider, model }) => `${provider}||${model}`))])
+  const totals = new Map<string, Pick<StoredWindow, 'startedAt' | 'requests' | 'costUsd'>>()
+  for (const { accessTokenId, provider, model, _min, _count, _sum } of rows) {
+    if (accessTokenId === null || _min.createdAt === null) continue
+    const cost = computeCosts(
+      {
+        provider,
+        model,
+        inputTokens: Number(_sum.inputTokens),
+        outputTokens: Number(_sum.outputTokens),
+        cacheReadTokens: Number(_sum.cacheReadTokens),
+        cacheWriteTokens: Number(_sum.cacheWriteTokens),
+        cacheWrite1hTokens: Number(_sum.cacheWrite1hTokens)
+      },
+      prices
+    ).totalCostUsd
+    const previous = totals.get(accessTokenId)
+    if (previous === undefined) {
+      totals.set(accessTokenId, { startedAt: _min.createdAt, requests: _count._all, costUsd: Number(cost) })
+    } else {
+      if (_min.createdAt < previous.startedAt) previous.startedAt = _min.createdAt
+      previous.requests += _count._all
+      previous.costUsd += Number(cost)
+    }
+  }
+  for (const [accessTokenId, use] of totals) {
+    await tx.accessTokenUsageWindow.upsert({
+      where: { accessTokenId_window: { accessTokenId, window } },
+      create: { accessTokenId, window, ...use },
+      update: use
+    })
+  }
+}
+
 /**
  * Check a token's windows and, when neither is full, count one request in
  * both (opening or restarting whichever is not current).
@@ -117,10 +180,9 @@ async function lockTokenWindows(client: Pick<ReturnType<typeof getPrismaClient>,
  * Serialised per token by a transaction-scoped advisory lock. A row lock
  * alone is not enough: before a window exists there is no row to lock,
  * so two requests racing to open one — or to restart one at the instant
- * it expires — could each read "empty" and both be admitted past a limit.
- * Under the lock the check and the count are one step, so N concurrent
- * requests against a limit of L admit exactly L. Refusals write nothing,
- * so a client hammering a full window does not inflate its count.
+ * it expires — could each open a new window and overwrite the other's
+ * usage. Admission shares the lock with cost recording and resets.
+ * Refusals write nothing. In-flight spend is added on completion.
  *
  * Fails closed: a ledger that cannot be written refuses ('unavailable'),
  * because the limits are the only thing bounding what a token may spend.
@@ -143,7 +205,6 @@ export async function admitRequest(tokenId: string, limits: PlanLimits): Promise
         return {
           outcome: 'exhausted',
           window: first.window,
-          by: first.by,
           resetsAt: first.resetsAt.toISOString(),
           retryAfterSeconds: Math.max(1, Math.ceil(first.resetsAt.diff(now) / 1000))
         }
@@ -238,7 +299,6 @@ export interface WindowReport {
   startedAt: string | null
   resetsAt: string | null
   requests: number
-  requestLimit: number | null
   costUsd: number
   spendLimitUsd: number | null
 }
@@ -250,15 +310,14 @@ export async function readUsageWindows(tokenId: string, limits: PlanLimits | nul
   return USAGE_WINDOWS.map((window) => {
     const row = rows.find((stored) => stored.window === window)
     const open = row !== undefined && isOpen(window, row.startedAt, now)
-    const limit = limits === null ? { requests: null, spendUsd: null } : limits[window]
+    const spendLimitUsd = limits === null ? null : limits[window]
     return {
       window,
       startedAt: open ? row.startedAt.toISOString() : null,
       resetsAt: open ? resetOf(window, row.startedAt).toISOString() : null,
       requests: open ? row.requests : 0,
-      requestLimit: limit.requests,
       costUsd: open ? row.costUsd : 0,
-      spendLimitUsd: limit.spendUsd
+      spendLimitUsd
     }
   })
 }

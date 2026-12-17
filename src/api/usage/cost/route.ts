@@ -19,6 +19,7 @@ const ProviderCostSchema = z.object({
   provider: z.string(),
   displayName: z.string().nullable().optional(),
   accountId: z.string().nullable().optional(),
+  maskedKey: z.string().nonempty().nullable().optional(),
   models: z.array(ModelCostSchema),
   totalCostUsd: z.number().nullable(),
   // True when the provider uses subscription auth (not api_key).
@@ -37,6 +38,15 @@ const UsageCostQuerySchema = z.object({
   days: z.coerce.number().int().min(0).default(30),
   mode: z.literal('api_key').optional()
 })
+
+const maskApiKeyHint = (raw: string | null): string | null => {
+  if (raw === null) return null
+  const key = raw.trim()
+  if (key.length === 0) return null
+  if (key.length >= 12) return `${key.slice(0, 4)}…${key.slice(-4)}`
+  if (key.length >= 6) return `${key.slice(0, 2)}…${key.slice(-2)}`
+  return '••••'
+}
 
 export const usageCostRoute = new OpenAPIHono({ defaultHook: validationErrorHook })
 
@@ -58,7 +68,7 @@ usageCostRoute.openapi(
     const since = days > 0 ? dayjs().subtract(days, 'day').toDate() : undefined
 
     const connections = await prisma.provider.findMany({
-      select: { name: true, authMode: true, displayName: true, organizationId: true, projectId: true }
+      select: { name: true, authMode: true, displayName: true, organizationId: true, projectId: true, apiKey: true }
     })
     const byName = new Map(connections.map((connection) => [connection.name, connection]))
     const subscriptions = connections
@@ -158,7 +168,8 @@ usageCostRoute.openapi(
         ...(mode === 'api_key' && connection
           ? {
               displayName: connection.displayName,
-              accountId: connection.projectId || connection.organizationId
+              accountId: connection.projectId || connection.organizationId,
+              maskedKey: maskApiKeyHint(connection.apiKey)
             }
           : {})
       }

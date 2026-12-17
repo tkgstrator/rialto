@@ -45,9 +45,7 @@ export interface TokenPlan {
 
 // The four window-limit columns of a plan, as the gate and the admin page read them.
 export const PLAN_LIMITS_SELECT = {
-  fiveHourRequestLimit: true,
   fiveHourSpendLimitUsd: true,
-  sevenDayRequestLimit: true,
   sevenDaySpendLimitUsd: true
 } as const
 

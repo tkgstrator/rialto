@@ -23,6 +23,7 @@ import { useConfirm } from '@/components/rialto/ConfirmDialog'
 import { RButton } from '@/components/rialto/primitives'
 import { Screen } from '@/components/rialto/Screen'
 import { apiKeyVendorName, isCustomProvider } from '@/shared/custom-provider'
+import { OPENCODE_GO_VENDOR } from '@/shared/data'
 import { isProviderBaseUrl } from '@/shared/provider-base-url'
 import {
   getResetCredits,
@@ -34,6 +35,7 @@ import {
 } from './actions'
 import { BusyOverlay } from './BusyOverlay'
 import { accountLabel, disabledModelsOf, fmtExpiry, listedModelsOf, providerState } from './derive'
+import { OpenCodeGoUsage } from './OpenCodeGoUsage'
 import { ProviderConnectionDialog } from './ProviderConnectionDialog'
 import { ProviderDetailPane } from './ProviderDetailPhone'
 import {
@@ -266,6 +268,11 @@ export function ProviderDetailScreen() {
           subscription={shownSubscription}
           catalogEntry={entry}
           transformers={data.transformers}
+          usagePanel={
+            apiKeyVendorName(provider.name) === OPENCODE_GO_VENDOR ? (
+              <OpenCodeGoUsage key={provider.name} providerName={provider.name} />
+            ) : undefined
+          }
           quota={data.quota}
           accounts={data.accounts}
           now={now}

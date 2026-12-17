@@ -12,6 +12,7 @@
  * a secret and a price list and nothing that expires on its own. A table
  * carrying the union would render four dashes a row on one side.
  */
+
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router-dom'
 import { Meter, Pill } from '@/components/rialto/primitives'
@@ -27,7 +28,9 @@ import {
   type QuotaIndex
 } from './derive'
 import { ProviderAccountId } from './ProviderAccountId'
+import { ProviderMark } from './ProviderMark'
 import type { Provider, SubAccountWire, SubscriptionWire } from './types'
+import { providerConnectionHint } from './vendor-labels'
 
 export const STATE_TONE = { off: 'mute', live: 'ok', invalid: 'bad', unknown: 'mute' } as const
 
@@ -104,7 +107,13 @@ function SubLine({ entry }: { entry: ListedProvider }) {
   if (entry.provider.auth_mode === 'subscription') {
     return <div className='text-[12px] text-muted-foreground'>{entry.vendor}</div>
   }
-  return <div className='font-mono text-[12px] text-muted-foreground'>{hostOf(entry.provider)}</div>
+  const hint = providerConnectionHint(entry.provider.name)
+  return (
+    <div className='font-mono text-[12px] text-muted-foreground'>
+      {hostOf(entry.provider)}
+      {hint === null ? null : ` · ${hint}`}
+    </div>
+  )
 }
 
 function Row({
@@ -136,7 +145,10 @@ function Row({
       className='cursor-pointer border-t border-border/60 transition-colors hover:bg-muted/50'
     >
       <td className='py-2.5 pl-6 pr-3'>
-        <div className='text-xs font-medium'>{entry.label}</div>
+        <div className='flex min-w-0 items-center gap-2 text-xs font-medium'>
+          <ProviderMark provider={provider.name} label={entry.label} />
+          <span className='truncate'>{entry.label}</span>
+        </div>
         <SubLine entry={entry} />
         {subscriptionKind ? null : <ProviderAccountId provider={entry.provider} />}
       </td>

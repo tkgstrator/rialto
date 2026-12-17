@@ -131,7 +131,7 @@ const seeds = (): CatalogSeed[] => {
     const defaults = VENDOR_DEFAULTS[name]
     out.push({
       name,
-      displayName: name,
+      displayName: defaults.displayName === undefined ? name : defaults.displayName,
       authMode: 'api_key',
       apiBaseUrl: defaults.baseUrl,
       vendor: name,

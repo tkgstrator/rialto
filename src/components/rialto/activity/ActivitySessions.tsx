@@ -52,6 +52,12 @@ const SESSION_PAGE = 25
 
 function StatsRow({ totals, rangeLabel }: { totals: WindowTotals | null; rangeLabel: string }) {
   const { t } = useTranslation()
+  const costSub =
+    totals !== null &&
+    totals.totalCostUsd !== null &&
+    totals.totalCostUsd > (totals.apiKeyCostUsd === null ? 0 : totals.apiKeyCostUsd)
+      ? t('activity.sessions.statCostSubWithTotal', { total: fmtCost(totals.totalCostUsd) })
+      : t('activity.sessions.statCostSub')
   return (
     <div className='grid grid-cols-4 gap-px border-b border-border px-6 py-4'>
       <StatTile
@@ -67,7 +73,7 @@ function StatsRow({ totals, rangeLabel }: { totals: WindowTotals | null; rangeLa
       <StatTile
         label={t('activity.sessions.statCost')}
         value={totals === null ? '–' : fmtCost(totals.apiKeyCostUsd)}
-        sub={t('activity.sessions.statCostSub')}
+        sub={costSub}
       />
       <StatTile
         label={t('activity.sessions.statCacheHit')}

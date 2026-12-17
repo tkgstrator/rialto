@@ -8,6 +8,7 @@
 
 import { getPrismaClient } from '../db/client'
 import { invalidateTokenCache } from './access-token-service'
+import { backfillPlanUsage, hasAnyLimit, planLimitsOf } from './usage-window-service'
 
 export interface PlanRow {
   id: string
@@ -16,12 +17,8 @@ export interface PlanRow {
   models: string[]
   /** Always one of `models`. */
   defaultModel: string
-  /** Completions admitted per 5-hour window. Null = no limit. */
-  fiveHourRequestLimit: number | null
   /** USD spent per 5-hour window. Null = no limit. */
   fiveHourSpendLimitUsd: number | null
-  /** Completions admitted per 7-day window. Null = no limit. */
-  sevenDayRequestLimit: number | null
   /** USD spent per 7-day window. Null = no limit. */
   sevenDaySpendLimitUsd: number | null
   /** Tokens on this plan. */
@@ -34,9 +31,7 @@ export interface PlanInput {
   name: string
   models: string[]
   defaultModel: string
-  fiveHourRequestLimit: number | null
   fiveHourSpendLimitUsd: number | null
-  sevenDayRequestLimit: number | null
   sevenDaySpendLimitUsd: number | null
 }
 
@@ -60,9 +55,7 @@ const toRow = (row: PlanRecord): PlanRow => ({
   name: row.name,
   models: row.models,
   defaultModel: row.defaultModel,
-  fiveHourRequestLimit: row.fiveHourRequestLimit,
   fiveHourSpendLimitUsd: row.fiveHourSpendLimitUsd,
-  sevenDayRequestLimit: row.sevenDayRequestLimit,
   sevenDaySpendLimitUsd: row.sevenDaySpendLimitUsd,
   tokenCount: row._count.tokens,
   createdAt: row.createdAt.toISOString(),
@@ -79,11 +72,6 @@ export function planProblem(input: PlanInput): string | null {
   if (input.models.length === 0) return 'A plan needs at least one model.'
   if (new Set(input.models).size !== input.models.length) return 'A model is listed twice.'
   if (!input.models.includes(input.defaultModel)) return 'The default model has to be one of the allowed models.'
-  for (const limit of [input.fiveHourRequestLimit, input.sevenDayRequestLimit]) {
-    if (limit !== null && (!Number.isInteger(limit) || limit < 1 || limit > 2_147_483_647)) {
-      return 'A request limit has to be a whole number from 1 to 2147483647, or empty for no limit.'
-    }
-  }
   for (const limit of [input.fiveHourSpendLimitUsd, input.sevenDaySpendLimitUsd]) {
     if (limit !== null && (!Number.isFinite(limit) || limit <= 0)) {
       return 'A spend limit has to be an amount above zero, or empty for no limit.'
@@ -92,11 +80,9 @@ export function planProblem(input: PlanInput): string | null {
   return null
 }
 
-/** The four limit columns of a plan input, for Prisma writes. */
+/** The two spend limit columns of a plan input, for Prisma writes. */
 const limitsOf = (input: PlanInput) => ({
-  fiveHourRequestLimit: input.fiveHourRequestLimit,
   fiveHourSpendLimitUsd: input.fiveHourSpendLimitUsd,
-  sevenDayRequestLimit: input.sevenDayRequestLimit,
   sevenDaySpendLimitUsd: input.sevenDaySpendLimitUsd
 })
 
@@ -139,7 +125,10 @@ export async function createPlan(input: PlanInput): Promise<PlanResult> {
 }
 
 /** Merge a partial edit onto the stored plan, validate the result as a whole, save it. */
-export async function updatePlan(id: string, patch: Partial<PlanInput>): Promise<PlanResult> {
+export async function updatePlan(
+  id: string,
+  patch: Partial<PlanInput> & { backfillUsage?: boolean }
+): Promise<PlanResult> {
   const prisma = getPrismaClient()
   const current = await prisma.plan.findUnique({ where: { id } }).catch(() => null)
   if (current === null) return { ok: false, reason: 'not-found', message: 'No such plan.' }
@@ -147,19 +136,25 @@ export async function updatePlan(id: string, patch: Partial<PlanInput>): Promise
     name: patched(patch.name, current.name),
     models: patched(patch.models, current.models),
     defaultModel: patched(patch.defaultModel, current.defaultModel),
-    fiveHourRequestLimit: patched(patch.fiveHourRequestLimit, current.fiveHourRequestLimit),
     fiveHourSpendLimitUsd: patched(patch.fiveHourSpendLimitUsd, current.fiveHourSpendLimitUsd),
-    sevenDayRequestLimit: patched(patch.sevenDayRequestLimit, current.sevenDayRequestLimit),
     sevenDaySpendLimitUsd: patched(patch.sevenDaySpendLimitUsd, current.sevenDaySpendLimitUsd)
   }
   const problem = planProblem(next)
   if (problem !== null) return { ok: false, reason: 'invalid', message: problem }
   try {
-    const row = await prisma.plan.update({
+    const options = {
       where: { id },
       data: { ...next, name: next.name.trim() },
       include: INCLUDE
-    })
+    }
+    const row =
+      patch.backfillUsage === true && hasAnyLimit(planLimitsOf(next))
+        ? await prisma.$transaction(async (tx) => {
+            const updated = await tx.plan.update(options)
+            await backfillPlanUsage(tx, id)
+            return updated
+          })
+        : await prisma.plan.update(options)
     // Tokens read their plan through the resolver cache; without this a
     // lowered limit would keep admitting for up to its TTL.
     invalidateTokenCache()

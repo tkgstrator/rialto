@@ -13,7 +13,6 @@ import { toast } from 'sonner'
 import { useConfirm } from '@/components/rialto/ConfirmDialog'
 import { RButton } from '@/components/rialto/primitives'
 import { SectionHead } from '@/components/rialto/settings/fields'
-import { NotYetAvailable } from '@/components/rialto/settings/notice'
 import { api } from '@/lib/api'
 import { splitConfirmMessage } from '@/lib/rialto/confirm-message'
 
@@ -81,9 +80,6 @@ export function DangerZone() {
         onClick={archive}
         disabled={archiving}
       />
-      <div className='px-6 py-4 max-md:px-4'>
-        <NotYetAvailable what={t('settings.advanced.resetWhat')} needs={t('settings.advanced.resetNeeds')} />
-      </div>
       {confirmDialog}
     </>
   )

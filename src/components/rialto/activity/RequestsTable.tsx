@@ -20,7 +20,8 @@ export { COLUMNS } from '@/components/rialto/activity/request-columns'
 // The floor under the auto column: what `provider,model` measures at its
 // longest on this screen. Without it the table's minimum would count the
 // one column that matters as zero and let it collapse.
-const AUTO_MIN_WIDTH = 224
+const AUTO_MIN_WIDTH = 196
+const ACTION_COL_WIDTH = 52
 
 const BY_ID: ReadonlyMap<ColumnId, ColumnDef> = new Map(COLUMNS.map((col) => [col.id, col]))
 
@@ -88,17 +89,17 @@ export function RequestsTable({ rows, columns }: { rows: Row[]; columns: readonl
   // summed from the visible columns, so hiding one through the Columns
   // menu takes its width out of the scroll as well as out of the row.
   const minWidth = useMemo(
-    () => columns.reduce((sum, col) => sum + (col.width === 0 ? AUTO_MIN_WIDTH : col.width), 56),
+    () => columns.reduce((sum, col) => sum + (col.width === 0 ? AUTO_MIN_WIDTH : col.width), ACTION_COL_WIDTH),
     [columns]
   )
   return (
-    <div className='overflow-x-auto'>
+    <div className='w-full max-w-full overflow-x-auto'>
       <table className='w-full table-fixed' style={{ minWidth }}>
         <colgroup>
           {columns.map((col) => (
             <col key={col.id} style={col.width === 0 ? undefined : { width: col.width }} />
           ))}
-          <col className='w-14' />
+          <col style={{ width: ACTION_COL_WIDTH }} />
         </colgroup>
         <thead>
           <tr className='text-[12px] uppercase tracking-wider text-muted-foreground/70 [&>th]:h-9 [&>th]:whitespace-nowrap [&>th]:align-bottom [&>th]:pb-2'>

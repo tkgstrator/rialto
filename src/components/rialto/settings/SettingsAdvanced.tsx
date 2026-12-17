@@ -16,6 +16,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useSearchParams } from 'react-router-dom'
 import { toast } from 'sonner'
+import { useConfirm } from '@/components/rialto/ConfirmDialog'
 import { RButton, Tabs } from '@/components/rialto/primitives'
 import { ConfigDocument, maskSecrets, stripMasked } from '@/components/rialto/settings/advanced/ConfigDocument'
 import { DangerZone } from '@/components/rialto/settings/advanced/DangerZone'
@@ -36,6 +37,7 @@ export function SettingsAdvanced() {
   // An old ?tab=scratch link now lands on the config document rather
   // than an empty pane — the tab it named is gone.
   const tab = requested === 'health' ? 'health' : 'config'
+  const { confirm, dialog: confirmDialog } = useConfirm()
 
   const [health, setHealth] = useState<HealthResponse | null>(null)
   const [healthReachable, setHealthReachable] = useState(true)
@@ -54,11 +56,8 @@ export function SettingsAdvanced() {
     if (tab === 'health') loadHealth()
   }, [tab, loadHealth])
 
-  // Also lifted out of its panel: the mock's app-level header carries its
-  // own "Save" beside the config toolbar's — the two act on the same
-  // document — while the Health tab has nothing to save and the header
-  // shows no action at all there.
   const [configText, setConfigText] = useState('')
+  const [configBaseline, setConfigBaseline] = useState('')
   const [configSaving, setConfigSaving] = useState(false)
   // The unmasked document, kept so a save can put back the credentials
   // the operator never saw.
@@ -68,8 +67,10 @@ export function SettingsAdvanced() {
     api
       .get<unknown>('/config')
       .then((raw) => {
+        const formatted = JSON.stringify(maskSecrets(raw), null, 2)
         setConfigLoaded(raw)
-        setConfigText(JSON.stringify(maskSecrets(raw), null, 2))
+        setConfigText(formatted)
+        setConfigBaseline(formatted)
       })
       .catch((e: Error) => toast.error(t('settings.advanced.readFailed', { message: e.message })))
   }, [t])
@@ -77,6 +78,7 @@ export function SettingsAdvanced() {
   useEffect(loadConfigDocument, [loadConfigDocument])
 
   const configValid = isValidJson(configText)
+  const configDirty = configText !== configBaseline
 
   const formatConfigDocument = () => {
     const pretty = formatJson(configText)
@@ -87,11 +89,21 @@ export function SettingsAdvanced() {
     setConfigText(pretty)
   }
 
-  const saveConfigDocument = () => {
+  const saveConfigDocument = async () => {
     if (!configValid) {
       toast.error(t('settings.advanced.cannotSave'))
       return
     }
+    const confirmed = await confirm({
+      title: t('settings.advanced.saveConfirmTitle'),
+      description: [
+        { text: t('settings.advanced.saveConfirmBody') },
+        { text: t('settings.advanced.saveConfirmWarning'), tone: 'destructive' }
+      ],
+      confirmLabel: t('settings.advanced.saveConfirmAction'),
+      icon: 'ri-check-line'
+    })
+    if (!confirmed) return
     setConfigSaving(true)
     api
       .post<{ success: boolean; message: string }>('/config', stripMasked(JSON.parse(configText), configLoaded))
@@ -112,8 +124,8 @@ export function SettingsAdvanced() {
           <RButton
             variant='primary'
             icon='ri-check-line'
-            onClick={saveConfigDocument}
-            disabled={!configValid || configSaving}
+            onClick={() => void saveConfigDocument()}
+            disabled={!configValid || !configDirty || configSaving}
           >
             {t('common.save')}
           </RButton>
@@ -130,19 +142,20 @@ export function SettingsAdvanced() {
       {tab === 'health' ? (
         <HealthPanel health={health} reachable={healthReachable} onReload={loadHealth} />
       ) : (
-        <ConfigDocument
-          text={configText}
-          onTextChange={setConfigText}
-          valid={configValid}
-          saving={configSaving}
-          onLoad={loadConfigDocument}
-          onFormat={formatConfigDocument}
-          onSave={saveConfigDocument}
-        />
+        <>
+          <ConfigDocument
+            text={configText}
+            onTextChange={setConfigText}
+            valid={configValid}
+            onLoad={loadConfigDocument}
+            onFormat={formatConfigDocument}
+          />
+          <DangerZone />
+        </>
       )}
 
-      <DangerZone />
       <div className='h-10' />
+      {confirmDialog}
     </SettingsLayout>
   )
 }

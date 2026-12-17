@@ -114,7 +114,7 @@ export function CredentialsPanel({
           <div className='flex items-center gap-2'>
             <div className='flex h-8 min-w-0 flex-1 items-center rounded-md border border-border px-3 font-mono text-xs'>
               {current === '' ? (
-                <span className='truncate'>{t('providers.credentials.notSet')}</span>
+                <span className='truncate italic text-muted-foreground'>{t('providers.credentials.notSet')}</span>
               ) : revealed ? (
                 <span className='truncate'>{current}</span>
               ) : (
@@ -124,14 +124,15 @@ export function CredentialsPanel({
                 <MaskedKey value={current} />
               )}
             </div>
-            <RButton
-              variant='ghost'
-              icon={revealed ? 'ri-eye-off-line' : 'ri-eye-line'}
-              onClick={() => setRevealed(!revealed)}
-              disabled={current === ''}
-            >
-              {revealed ? t('providers.credentials.hide') : t('providers.credentials.reveal')}
-            </RButton>
+            {current === '' ? null : (
+              <RButton
+                variant='ghost'
+                icon={revealed ? 'ri-eye-off-line' : 'ri-eye-line'}
+                onClick={() => setRevealed(!revealed)}
+              >
+                {revealed ? t('providers.credentials.hide') : t('providers.credentials.reveal')}
+              </RButton>
+            )}
             {/* Invisible rather than absent while the page reads, so the
                 key field keeps its width when Edit is pressed. Absent on a
                 phone, which never enters Edit and needs the width. */}

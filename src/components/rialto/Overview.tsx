@@ -130,7 +130,7 @@ function OverviewSections({ data, now }: { data: OverviewResponse; now: number }
               <div className='text-[12px] uppercase tracking-wider text-muted-foreground'>
                 {t(SPEND_LABEL_KEYS[s.label])}
               </div>
-              <div className='mt-1 flex items-baseline gap-2'>
+              <div className='mt-1 flex items-center gap-2'>
                 <span className='font-mono text-xl tabular-nums'>{fmtCost(s.usd)}</span>
                 {s.deltaRatio === null ? null : (
                   // A bare "+126%" reads as a share of something. It is
