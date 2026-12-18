@@ -527,3 +527,35 @@ test('vendor model restrictions permit every API key for the selected vendor', (
     })
   ).toBe(true)
 })
+
+test('explains when _only token mode blocks an api_key-only plan model and allows a per-model override', async () => {
+  const scoped = { tokenId: 'sub-only-with-api-model', sharedProviders: true }
+  const tokenPlan = { models: ['openai,shared'], defaultModel: 'openai,shared', limits: LIMITS }
+  const subOnly = { ...DEFAULT_TOKEN_POLICY, providerMode: 'subscription_only' as const }
+
+  const blocked = asResponse(
+    await plan(
+      '/v1/chat/completions',
+      { model: 'shared', messages: [] },
+      { ...scoped, plan: tokenPlan, policy: subOnly }
+    )
+  )
+  expect(blocked.status).toBe(400)
+  expect(await blocked.text()).toContain(
+    'token policy is subscription_only, which excludes the available API-key provider'
+  )
+
+  const overridden = asPlan(
+    await plan(
+      '/v1/chat/completions',
+      { model: 'shared', messages: [] },
+      {
+        ...scoped,
+        plan: tokenPlan,
+        policy: { ...subOnly, modelProviderRules: [{ model: 'shared', mode: 'api_key_only' as const }] }
+      }
+    )
+  )
+  expect(overridden.primaryModel).toBe('openai,shared')
+  expect(overridden.fallbacks).toEqual([])
+})

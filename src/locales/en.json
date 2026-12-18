@@ -679,6 +679,7 @@
       "modelProviderRuleOnly": "{{method}} only",
       "modelProviderRuleUnreachable": "This token cannot use it.",
       "modelProviderRuleRefused": "No {{method}} serves it, so requests are refused.",
+      "modelProviderRuleBlockedByTokenMode": "{{count}} allowed model(s) have no {{method}} provider and will be refused unless overridden here.",
       "billingSubscription": "subscription",
       "billingApiKey": "API key",
       "restrictModels": "Narrow model access for this token",

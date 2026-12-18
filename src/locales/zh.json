@@ -679,6 +679,7 @@
       "modelProviderRuleOnly": "仅{{method}}",
       "modelProviderRuleUnreachable": "此令牌无法使用该模型。",
       "modelProviderRuleRefused": "没有{{method}}提供，请求会被拒绝。",
+      "modelProviderRuleBlockedByTokenMode": "有 {{count}} 个允许的模型没有{{method}}提供方，除非在此添加例外规则，否则请求会被拒绝。",
       "billingSubscription": "订阅",
       "billingApiKey": "API 密钥",
       "restrictModels": "缩小此令牌可用的模型范围",
