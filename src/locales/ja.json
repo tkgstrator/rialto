@@ -679,6 +679,7 @@
       "modelProviderRuleOnly": "{{method}}のみ",
       "modelProviderRuleUnreachable": "このトークンでは使えません。",
       "modelProviderRuleRefused": "{{method}}が提供していないため拒否されます。",
+      "modelProviderRuleBlockedByTokenMode": "{{method}}での提供がない許可モデルが {{count}} 件あります。ここで例外ルールを追加しない限り拒否されます。",
       "billingSubscription": "サブスク",
       "billingApiKey": "API キー",
       "restrictModels": "このトークンで使えるモデルを絞り込む",

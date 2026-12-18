@@ -109,8 +109,21 @@ export function ModelProviderRules({
     const methods = served.get(model)
     return methods === undefined ? [] : methods
   }
+  const tokenOnly = onlyMethod(policy.providerMode)
   const unruled = [...served.keys()].filter((model) => !rules.some((rule) => rule.model === model))
-  const choices = new Set(unruled.filter((model) => methodsOf(model).length > 1))
+  const blockedByTokenMode =
+    tokenOnly === undefined
+      ? []
+      : unruled.filter((model) => {
+          const methods = methodsOf(model)
+          return methods.length > 0 && !methods.includes(tokenOnly)
+        })
+  const choices = new Set(
+    unruled.filter((model) => {
+      const methods = methodsOf(model)
+      return methods.length > 1 || (tokenOnly !== undefined && methods.length === 1 && !methods.includes(tokenOnly))
+    })
+  )
   const groups = groupTargets(
     targets.filter(({ model }) => choices.has(model)).map(({ target }) => target),
     []
@@ -125,10 +138,19 @@ export function ModelProviderRules({
 
   const update = (model: string, mode: TokenProviderMode) =>
     onChange(rules.map((rule) => (rule.model === model ? { ...rule, mode } : rule)))
-  // A new rule starts on the other preference from the token's: a rule that
-  // repeats the setting above would change nothing.
+  // A new rule starts on the model's only available billing method when the
+  // token's `_only` mode blocks it, or on the opposite preference when both
+  // methods serve it.
   const add = (model: string) => {
-    const mode = policy.providerMode.startsWith('subscription') ? 'api_key_first' : 'subscription_first'
+    const methods = methodsOf(model)
+    const mode: TokenProviderMode =
+      methods.length === 1
+        ? methods[0] === 'api_key'
+          ? 'api_key_only'
+          : 'subscription_only'
+        : policy.providerMode.startsWith('subscription')
+          ? 'api_key_first'
+          : 'subscription_first'
     onChange([...rules, { model, mode }])
     setOpen(false)
   }
@@ -230,29 +252,44 @@ export function ModelProviderRules({
               aria-label={t('settings.access.modelProviderRuleAdd')}
               className='max-h-72 overflow-y-auto p-1'
             >
-              {/* Every model here is served both ways, which is why it can be picked, so its methods go unsaid. */}
-              {models.map((model) => (
-                <div
-                  key={model}
-                  role='option'
-                  aria-selected={false}
-                  tabIndex={0}
-                  onClick={() => add(model)}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter' || event.key === ' ') {
-                      event.preventDefault()
-                      add(model)
-                    }
-                  }}
-                  className='flex w-full cursor-default items-center gap-2 rounded-sm py-1.5 pr-8 pl-2 text-sm select-none hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:outline-none'
-                >
-                  <span className='whitespace-nowrap font-mono text-xs'>{model}</span>
-                </div>
-              ))}
+              {models.map((model) => {
+                const methods = methodsOf(model)
+                return (
+                  <div
+                    key={model}
+                    role='option'
+                    aria-selected={false}
+                    tabIndex={0}
+                    onClick={() => add(model)}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter' || event.key === ' ') {
+                        event.preventDefault()
+                        add(model)
+                      }
+                    }}
+                    className='flex w-full cursor-default items-center gap-2 rounded-sm py-1.5 pr-3 pl-2 text-sm select-none hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:outline-none'
+                  >
+                    <span className='min-w-0 truncate font-mono text-xs'>{model}</span>
+                    {methods.length === 1 ? (
+                      <span className='ml-auto shrink-0 text-[11px] text-muted-foreground'>
+                        {t('settings.access.modelProviderRuleOnly', { method: methodLabel(methods[0]) })}
+                      </span>
+                    ) : null}
+                  </div>
+                )
+              })}
             </div>
           )}
         </PopoverContent>
       </Popover>
+      {tokenOnly !== undefined && blockedByTokenMode.length > 0 ? (
+        <p className='text-[12px] leading-snug text-destructive'>
+          {t('settings.access.modelProviderRuleBlockedByTokenMode', {
+            count: blockedByTokenMode.length,
+            method: methodLabel(tokenOnly)
+          })}
+        </p>
+      ) : null}
       <p className='text-[12px] leading-snug text-muted-foreground'>{t('settings.access.modelProviderRulesHint')}</p>
     </div>
   )

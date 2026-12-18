@@ -114,4 +114,24 @@ describe('ModelProviderRules', () => {
     })
     expect(done).toMatch(/<button[^>]*aria-haspopup="listbox"[^>]*disabled[^>]*>/)
   })
+
+  test('offers single-method models blocked by an _only token mode and warns until overridden', () => {
+    const tokenPlan = plan(['codex,gpt-6-luna', 'openai,gpt-6-sol'])
+    const blocked = render({ ...DEFAULT_TOKEN_POLICY, providerMode: 'subscription_only' }, tokenPlan)
+    expect(blocked).toMatch(/<button[^>]*aria-haspopup="listbox"(?![^>]*disabled)[^>]*>/)
+    expect(blocked).toContain(
+      '1 allowed model(s) have no subscription provider and will be refused unless overridden here.'
+    )
+
+    const overridden = render(
+      {
+        ...DEFAULT_TOKEN_POLICY,
+        providerMode: 'subscription_only',
+        modelProviderRules: [{ model: 'gpt-6-sol', mode: 'api_key_only' }]
+      },
+      tokenPlan
+    )
+    expect(overridden).toMatch(/<button[^>]*aria-haspopup="listbox"[^>]*disabled[^>]*>/)
+    expect(overridden).not.toContain('will be refused unless overridden here.')
+  })
 })
