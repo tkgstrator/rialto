@@ -196,7 +196,14 @@ async function bareModelProviders(
     available.length === 0 && eligible.length > 0
       ? await passthroughDenial(path, qualifiedModelId({ provider: eligible[0].provider, model: resolved.model }))
       : undefined
-  return { order, model: resolved.model, denial }
+  const blockedByProviderMode =
+    eligible.length === 0 &&
+    candidates.some(
+      (target) =>
+        (plan == null || plan.models.includes(`${target.provider},${resolved.model}`)) &&
+        allowsTokenModel(policy, resolved.model, target)
+    )
+  return { order, model: resolved.model, denial, blockedByProviderMode }
 }
 
 export async function buildRoutePlan(c: Context, ctx: LlmsContext): Promise<Response | RoutePlan> {
@@ -321,7 +328,12 @@ export async function buildRoutePlan(c: Context, ctx: LlmsContext): Promise<Resp
   // claude-opus-5-5) when no host carries the literal name.
   const bareModel = typeof body.model === 'string' && !body.model.includes(',') ? body.model : undefined
   if (bareModel !== undefined && bareModel.length > 0) {
-    const { order, model: resolvedModel, denial } = await bareModelProviders(bareModel, ctx, path, token?.plan, policy)
+    const {
+      order,
+      model: resolvedModel,
+      denial,
+      blockedByProviderMode
+    } = await bareModelProviders(bareModel, ctx, path, token?.plan, policy)
     if (denial !== undefined) {
       diagnosticLog(400, 'passthrough_denial')
       return c.json(buildErrorEnvelope({ shape, status: 400, from: denial }), 400)
@@ -338,7 +350,12 @@ export async function buildRoutePlan(c: Context, ctx: LlmsContext): Promise<Resp
       )
     }
     if (order.status === 'unavailable' && (policy?.restrictModels || explicitProviderMode(resolvedModel))) {
-      return c.json(buildErrorEnvelope({ shape, status: 400, from: 'No eligible provider for this model.' }), 400)
+      const mode = providerModeFor(policy, resolvedModel)
+      const message =
+        blockedByProviderMode && (mode === 'subscription_only' || mode === 'api_key_only')
+          ? `No eligible provider for this model: token policy is ${mode}, which excludes the available ${mode === 'subscription_only' ? 'API-key' : 'subscription'} provider.`
+          : 'No eligible provider for this model.'
+      return c.json(buildErrorEnvelope({ shape, status: 400, from: message }), 400)
     }
     if (order.status === 'preferred') {
       if (resolvedModel !== bareModel) {
