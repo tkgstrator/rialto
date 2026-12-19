@@ -55,7 +55,11 @@ import { type AccessTokenWire, api, type InboundSurfaceWire, type RevokedTokensW
 // real control rather than an ornament: a week answers "did I spike", a
 // month answers "is this the normal shape".
 const RANGE_DAYS = [7, 14, 30] as const
-const DEFAULT_RANGE_DAYS = 7
+// A month, not a week: API keys are drained one after another in priority
+// order, so a key that served last week's traffic can be idle for days. On a
+// 7-day default its row vanished and the others showed partial spend, which
+// read as "this key is barely used" when it had been spent to its limit.
+const DEFAULT_RANGE_DAYS = 30
 const PACE_WINDOWS = [
   { id: '5h', hours: 5, buckets: 30, label: '5h' },
   { id: '24h', hours: 24, buckets: 96, label: '24h' },
