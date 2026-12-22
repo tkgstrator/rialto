@@ -36,6 +36,7 @@ import dayjs from '../../lib/dayjs'
 import { logger } from '../../logger'
 import { holdSpentAccount } from './account-limit'
 import { refreshQuotaSnapshots } from './collector'
+import { reconcileProviderMarks } from './provider-recovery'
 import { publishSnapshot, __resetSchedulerStateForTest as resetStateForTest } from './state'
 import { soonestResetOf, targetQuotaOf } from './targets'
 import type {
@@ -109,6 +110,8 @@ const fableFromScoped = (raw: unknown): QuotaWindowState | undefined => {
 interface LoadedState {
   candidates: Map<string, ModelCandidateState>
   accounts: AccountQuotaView[]
+  // The accounts the picker can hand out and the vendor still accepts.
+  eligible: Set<string>
 }
 
 // Build the per-target state map: every enabled model of every enabled
@@ -124,6 +127,11 @@ async function loadCandidateState(prisma: PrismaClient): Promise<LoadedState> {
   })
   const candidates = new Map<string, ModelCandidateState>()
   const accountViews: AccountQuotaView[] = []
+  const eligible = new Set(
+    providers
+      .filter((p) => p.enabled)
+      .flatMap((p) => p.subscriptionAccounts.filter((a) => a.enabled && a.authStatus !== 'invalid').map((a) => a.id))
+  )
   for (const p of providers) {
     // Off the base URL, not the name: a renamed provider still knows what
     // answers at the other end, and the name never did.
@@ -137,7 +145,7 @@ async function loadCandidateState(prisma: PrismaClient): Promise<LoadedState> {
       candidates.set(target, { target, providerName: p.name, modelName: m.name, accounts })
     }
   }
-  return { candidates, accounts: accountViews }
+  return { candidates, accounts: accountViews, eligible }
 }
 
 type AccountRow = SubAccount & { quota: SubAccountQuota | null }
@@ -233,7 +241,7 @@ async function tickBody(collect: boolean, prismaOverride?: PrismaClient): Promis
   try {
     const now = dayjs().valueOf()
     if (collect) await refreshQuotaSnapshots(undefined, prisma)
-    const { candidates, accounts } = await loadCandidateState(prisma)
+    const { candidates, accounts, eligible } = await loadCandidateState(prisma)
     const targets = new Map([...candidates.values()].map((c) => [c.target, targetQuotaOf(c, now, USAGE_CACHE_TTL_MS)]))
     const withStaleness = accounts.map((a) => ({
       ...a,
@@ -250,6 +258,9 @@ async function tickBody(collect: boolean, prismaOverride?: PrismaClient): Promis
       soonestResetAt: soonestResetOf(targets.values())
     }
     publishSnapshot(snapshot)
+    // Read the clock again: the readings this tick collected are later than
+    // the `now` it started with, and would be refused as from the future.
+    reconcileProviderMarks(withStaleness, eligible, dayjs().valueOf())
     counters.consecutiveFailures = 0
     return snapshot
   } catch (err) {

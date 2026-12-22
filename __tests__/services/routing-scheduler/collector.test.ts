@@ -1,7 +1,18 @@
-import { expect, test } from 'bun:test'
-import { Prisma } from '../../../src/generated/prisma/client'
+import { afterAll, afterEach, beforeEach, describe, expect, test } from 'bun:test'
+import { getPrismaClient } from '../../../src/db/client'
+import { AuthMode, Prisma } from '../../../src/generated/prisma/client'
+import dayjs from '../../../src/lib/dayjs'
 import type { ClaudeUsage, CodexUsage, GeminiUsage } from '../../../src/schemas/api/usage'
-import { mapClaudeToQuota, mapCodexToQuota, mapGeminiToQuota } from '../../../src/services/routing-scheduler/collector'
+import {
+  mapClaudeToQuota,
+  mapCodexToQuota,
+  mapGeminiToQuota,
+  refreshQuotaSnapshots
+} from '../../../src/services/routing-scheduler/collector'
+import { encryptionKey, encryptString } from '../../../src/services/subscription-account-sync/crypto'
+import { recordUsageSnapshots } from '../../../src/services/usage-history-service'
+import { __clearUsageCachesForTest, __seedClaudeCacheForTest } from '../../../src/services/usage-service'
+import { HAS_DB, resetDbTables, teardownPrisma } from '../../db/helpers'
 
 const NOW = new Date('2026-08-11T21:00:00.000Z')
 const CLAUDE_FIVE_HOUR_SECONDS = 5 * 60 * 60
@@ -180,4 +191,135 @@ test('mapGeminiToQuota with no windows → nulls, not zeros', () => {
   expect(out.weeklyUsed).toBeNull()
   expect(out.fiveHourResetAt).toBeNull()
   expect(out.scopedWindows).toBe(Prisma.JsonNull)
+})
+
+// Only the delegate the collector touches, recording what it was asked to write.
+const recordingPrisma = () => {
+  const writes: Array<{ subAccountId: string; quotaRefreshedAt: Date }> = []
+  const prisma = {
+    subAccountQuota: {
+      upsert: async (args: { where: { subAccountId: string }; update: { quotaRefreshedAt: Date } }) => {
+        writes.push({ subAccountId: args.where.subAccountId, quotaRefreshedAt: args.update.quotaRefreshedAt })
+      }
+    }
+  }
+  return { writes, prisma }
+}
+
+test('refreshQuotaSnapshots stamps each row with when the reading was taken, not when it was written', async () => {
+  const { writes, prisma } = recordingPrisma()
+  await refreshQuotaSnapshots(
+    {
+      claude: [{ subAccountId: 'c', usage: { ...fullClaude, capturedAt: '2026-08-11T20:56:00.000Z' } }],
+      codex: [{ subAccountId: 'x', usage: { ...fullCodex, capturedAt: '2026-08-11T20:57:00.000Z' } }],
+      gemini: [{ subAccountId: 'g', usage: geminiUsage({ capturedAt: '2026-08-11T20:58:00.000Z' }) }]
+    },
+    // @ts-expect-error minimal stub
+    prisma
+  )
+  expect(writes).toEqual([
+    { subAccountId: 'c', quotaRefreshedAt: dayjs('2026-08-11T20:56:00.000Z').toDate() },
+    { subAccountId: 'x', quotaRefreshedAt: dayjs('2026-08-11T20:57:00.000Z').toDate() },
+    { subAccountId: 'g', quotaRefreshedAt: dayjs('2026-08-11T20:58:00.000Z').toDate() }
+  ])
+})
+
+test('refreshQuotaSnapshots writes neither a failed poll nor a reading with no capture time', async () => {
+  const { writes, prisma } = recordingPrisma()
+  const out = await refreshQuotaSnapshots(
+    {
+      claude: [
+        { subAccountId: 'c_ok', usage: fullClaude },
+        { subAccountId: 'c_bad', usage: fullClaude },
+        { subAccountId: 'c_undated', usage: { ...fullClaude, capturedAt: 'not-a-date' } }
+      ],
+      codex: [{ subAccountId: 'x_bad', usage: fullCodex }],
+      gemini: [{ subAccountId: 'g_bad', usage: geminiUsage() }],
+      failed: ['c_bad', 'x_bad', 'g_bad']
+    },
+    // @ts-expect-error minimal stub
+    prisma
+  )
+  expect(writes.map((w) => w.subAccountId)).toEqual(['c_ok'])
+  expect(out).toEqual({ refreshed: 1, failed: 0 })
+})
+
+// DB-gated: both paths poll for themselves, through the real token reader.
+describe.skipIf(!HAS_DB)('cached readings', () => {
+  const originalFetch = globalThis.fetch
+
+  const failUpstream = (): void => {
+    const fake = async (): Promise<Response> => new Response('{}', { status: 500 })
+    globalThis.fetch = Object.assign(fake, { preconnect: originalFetch.preconnect })
+  }
+
+  const seedAccount = async (): Promise<string> => {
+    const prisma = getPrismaClient()
+    const provider = await prisma.provider.create({
+      data: { name: 'claude-code', apiBaseUrl: 'https://api.anthropic.com', authMode: AuthMode.subscription }
+    })
+    const account = await prisma.subAccount.create({
+      data: {
+        providerId: provider.id,
+        sourcePath: 'oauth:test:anna',
+        label: 'anna',
+        accessTokenEnc: encryptString('tok-anna', encryptionKey()),
+        expiresAt: dayjs('2099-01-01T00:00:00.000Z').toDate()
+      }
+    })
+    return account.id
+  }
+
+  // `cachedAt` is what the TTL is measured against.
+  const seedCache = (subAccountId: string, capturedAt: string, cachedAt: number): void =>
+    __seedClaudeCacheForTest(subAccountId, { ...fullClaude, subAccountId, capturedAt }, cachedAt)
+
+  beforeEach(async () => {
+    process.env.RIALTO_ACCOUNT_ENCRYPTION_KEY = 'ab'.repeat(32)
+    await resetDbTables()
+    __clearUsageCachesForTest()
+    failUpstream()
+  })
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch
+  })
+
+  afterAll(async () => {
+    delete process.env.RIALTO_ACCOUNT_ENCRYPTION_KEY
+    __clearUsageCachesForTest()
+    await teardownPrisma()
+  })
+
+  test('the collector keeps the capture time of a cache hit', async () => {
+    const id = await seedAccount()
+    const capturedAt = dayjs().subtract(4, 'minute').toISOString()
+    seedCache(id, capturedAt, dayjs(capturedAt).valueOf())
+
+    expect(await refreshQuotaSnapshots()).toEqual({ refreshed: 1, failed: 0 })
+    const row = await getPrismaClient().subAccountQuota.findUnique({ where: { subAccountId: id } })
+    expect(row?.quotaRefreshedAt?.toISOString()).toBe(capturedAt)
+  })
+
+  test('the collector skips the cached value of a failed poll', async () => {
+    const id = await seedAccount()
+    seedCache(id, dayjs().subtract(5, 'minute').toISOString(), 0)
+
+    expect(await refreshQuotaSnapshots()).toEqual({ refreshed: 0, failed: 0 })
+    expect(await getPrismaClient().subAccountQuota.count()).toBe(0)
+  })
+
+  // 5.5 minutes old: past the cache TTL, still inside the history's own
+  // staleness allowance, so only the failed flag can keep it out.
+  test('the history job records nothing from the cached value of a failed poll', async () => {
+    const id = await seedAccount()
+    seedCache(id, dayjs().subtract(330, 'second').toISOString(), 0)
+
+    await recordUsageSnapshots()
+
+    const prisma = getPrismaClient()
+    expect(await prisma.usageSnapshot.count()).toBe(0)
+    expect(await prisma.subAccountUsage.count()).toBe(0)
+    expect(await prisma.subAccountQuota.count()).toBe(0)
+  })
 })

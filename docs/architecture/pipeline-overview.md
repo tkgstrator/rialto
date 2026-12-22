@@ -202,7 +202,7 @@ flowchart TD
 
 1. **chain は最初に 1 回だけ作る** — `buildFailoverChain` は entry 開始時のスナップショット。途中で新しい fallback が現れることはない。
 2. **chain の順序はプロバイダの優先度** — primary は呼び出し側が指定した `provider,model`、または素のモデル名を持つプロバイダのうち優先度が最も高いもの。残りが優先度順に続く（`src/services/model-provider-preference.ts`）。auth_mode gate は廃止された。primary が subscription でも、後ろの api_key のプロバイダはそのまま走る。落としたくなければ、そのプロバイダの `provider,model` を Plan に載せない（素のモデル名の解決は Plan が載せるプロバイダに限られる）。
-3. **枯渇マークは `(provider, model)` 単位が基本** — Fable の 429 は Fable だけを塞ぎ、同 provider の Opus は塞がない（呼び出し側が Opus を指定すれば通る）。peer が尽きたときに付くのも `markModelExhausted`（その model だけ）である。ただし 5h/weekly quota は **account 単位** で全 model 共通なので、account が枯れた 429 では別 model でも同じ account で 429 になる。provider ごと塞ぐのは `insufficient_quota` の `markProviderExhausted` だけ。
+3. **枯渇マークは `(provider, model)` 単位が基本** — Fable の 429 は Fable だけを塞ぎ、同 provider の Opus は塞がない（呼び出し側が Opus を指定すれば通る）。peer が尽きたときに付くのも `markModelExhausted`（その model だけ）である。ただし 5h/weekly quota は **account 単位** で全 model 共通なので、account が枯れた 429 では別 model でも同じ account で 429 になる。provider ごと塞ぐのは `insufficient_quota` の `markProviderExhausted` と、全アカウントがアカウント全体の窓を使い切ったと新しい読みで分かったときの `markProviderQuotaExhausted` だけ。
 4. **無効な provider / model は送られない** — registry は有効な provider の有効な model しか持たないので、無効な pair は `resolveInvocationForModel` が null を返して skip される。`provider,model` を手で名指しても同じ。
 5. **sub-account は OAuth transformer の `auth()` 内で選ばれる** — chain ループはアカウント名を知らない。transformer が選んだアカウントをその試行の request に `subAccountId` として stamp するので、429 が返ってきたらそれを読む。session 単位の `getActiveAccountForSession(sessionId)` は同じ session の並行リクエストに上書きされうるため、transformer がアカウントを解決する前に失敗した試行のフォールバックでしかない。候補になるのは**有効な provider** の有効な account だけ（`getSubAccountTokensForKind` が `Provider.enabled` で絞る）。
 6. **アカウント選択は 4 段** — `src/services/session-account-router.ts` の順序どおり:
@@ -216,7 +216,7 @@ flowchart TD
 
    1〜2 で全滅した場合は全候補に戻して「一番マシなもの」を返す。ここで null を返すとクライアントに 401 が出るが、送って 429 をもらう方が厳密に良い。
 7. **rotation 回数の上限は MAX_ACCOUNT_ROTATIONS = 10** — 同じ entry で 11 回 attempt しても駄目なら次の entry へ進む（防御的キャップ）。
-8. **exhausted の失効** — account マークは `until` 時刻（その account の DB の使用量から取った実 resetAt）、model / provider マークと resetAt が取れなかった account マークは **5 分** で自動失効。窓が転がれば自然に復活する。それより早く外れるのは、その account の試行が成功したとき（account マーク）と、手動 Refresh / Codex のリセット消費で最新の値が上限を下回ったとき（account マークと model マーク。provider マークは外さない）。
+8. **exhausted の失効** — account マークは `until` 時刻（その account の DB の使用量から取った実 resetAt）、model / provider マークと resetAt が取れなかった account マークは **5 分** で自動失効。窓が転がれば自然に復活する。それより早く外れるのは、その account の試行が成功したとき（account マーク）と、手動 Refresh / Codex のリセット消費で最新の値が上限を下回ったとき（account マークと model マーク）。全アカウントの枯渇による provider マークは最長で週次リセットまで続くが、quota の tick がマークより後の読みで回復したアカウントを見つけたとき、またはマーク後に送ったサブスクの試行が成功したときに外れる。`insufficient_quota` の provider マークはどちらでも外れない。
 
 ### sub-account のスコアリング詳細
 
