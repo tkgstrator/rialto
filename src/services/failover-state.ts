@@ -32,39 +32,57 @@ const DEFAULT_COOLDOWN_MS = 5 * 60_000
 // read once the deadline passes, never let a default cooldown shorten a
 // more precise expiry — so the storage + behaviour lives in one place
 // and the two public APIs are thin named wrappers around it.
+//
+// Each mark also carries when it was last made, so evidence that the limit
+// is gone can be ordered against the refusal it answers: a reading or a
+// success from before the latest 429 disproves nothing.
 const createExhaustionMap = (): {
   mark: (key: string, until?: number) => void
   is: (key: string) => boolean
   until: (key: string) => number | null
   clear: (key: string) => void
+  clearIfBefore: (key: string, evidenceAt: number) => boolean
+  markedSince: (key: string, at: number) => boolean
   liveKeys: () => string[]
 } => {
-  const map = new Map<string, number>()
-  const is = (key: string): boolean => {
-    const deadline = map.get(key)
-    if (deadline === undefined) return false
-    if (deadline <= Date.now()) {
+  const map = new Map<string, { until: number; markedAt: number }>()
+  const live = (key: string): { until: number; markedAt: number } | null => {
+    const mark = map.get(key)
+    if (mark === undefined) return null
+    if (mark.until <= Date.now()) {
       map.delete(key)
-      return false
+      return null
     }
-    return true
+    return mark
   }
+  const is = (key: string): boolean => live(key) !== null
   return {
     mark: (key, until) => {
       const now = Date.now()
       const resolved = typeof until === 'number' && until > now ? until : now + DEFAULT_COOLDOWN_MS
       const current = map.get(key)
-      if (current === undefined || resolved > current) map.set(key, resolved)
+      map.set(key, { until: current === undefined ? resolved : Math.max(resolved, current.until), markedAt: now })
     },
     is,
     // When the mark lapses, or null when there is none (or it already has).
     until: (key) => {
-      if (!is(key)) return null
-      const deadline = map.get(key)
-      return deadline === undefined ? null : deadline
+      const mark = live(key)
+      return mark === null ? null : mark.until
     },
     clear: (key) => {
       map.delete(key)
+    },
+    // Drop the mark only when the evidence postdates it. True when a live
+    // mark was dropped.
+    clearIfBefore: (key, evidenceAt) => {
+      const mark = live(key)
+      if (mark !== null && mark.markedAt < evidenceAt) return map.delete(key)
+      return false
+    },
+    // Whether a live mark was made at or after `at`.
+    markedSince: (key, at) => {
+      const mark = live(key)
+      return mark !== null && mark.markedAt >= at
     },
     // Every key still inside its window, evicting the expired ones on the
     // way — the same answer `is` would give for each.
@@ -73,6 +91,12 @@ const createExhaustionMap = (): {
 }
 
 const providerMap = createExhaustionMap()
+// Provider marks that rest on every account's subscription window being
+// spent. Kept apart from `providerMap` because usage readings and served
+// requests can disprove these and only these: an `insufficient_quota`
+// spend cap is not something a subscription window speaks for, and must
+// sit out its own cooldown.
+const providerQuotaMap = createExhaustionMap()
 const accountMap = createExhaustionMap()
 const modelMap = createExhaustionMap()
 
@@ -93,11 +117,32 @@ export const markProviderExhausted = (providerName: string, until?: number): voi
 // True when the provider is currently within an exhaustion window.
 // Expired entries are evicted on read so the next probe goes back to the
 // primary automatically.
-export const isProviderExhausted = (providerName: string): boolean => providerMap.is(providerName)
+export const isProviderExhausted = (providerName: string): boolean =>
+  providerMap.is(providerName) || providerQuotaMap.is(providerName)
 
-// Drop a provider's exhaustion mark (e.g. after a successful response
-// proves the window has reset).
-export const clearProviderExhaustion = (providerName: string): void => providerMap.clear(providerName)
+// Drop a provider's exhaustion marks, whatever they rest on.
+export const clearProviderExhaustion = (providerName: string): void => {
+  providerMap.clear(providerName)
+  providerQuotaMap.clear(providerName)
+}
+
+// Mark a subscription provider whose every account has spent an
+// account-wide window. `until` can be days out, so unlike the mark above
+// this one is lifted early once later evidence contradicts it.
+export const markProviderQuotaExhausted = (providerName: string, until?: number): void =>
+  providerQuotaMap.mark(providerName, until)
+
+// When that mark lapses, or null when there is none.
+export const providerQuotaExhaustedUntil = (providerName: string): number | null => providerQuotaMap.until(providerName)
+
+// The providers currently carrying that mark.
+export const quotaExhaustedProviders = (): string[] => providerQuotaMap.liveKeys()
+
+// Lift that mark on evidence of capacity observed at `evidenceAt`. A
+// no-op when the provider was marked at or after that moment. True when
+// a mark was lifted.
+export const liftProviderQuotaExhaustion = (providerName: string, evidenceAt: number): boolean =>
+  providerQuotaMap.clearIfBefore(providerName, evidenceAt)
 
 // Mark a specific subscription account as rate-limited. Account-level
 // is finer-grained than provider-level: a single 429 on account A
@@ -113,6 +158,16 @@ export const isAccountExhausted = (subAccountId: string): boolean => accountMap.
 // proves the window has reset, or to clear test state).
 export const clearAccountExhaustion = (subAccountId: string): void => accountMap.clear(subAccountId)
 
+// Lift an account's mark on evidence of capacity observed at `evidenceAt`,
+// under the same ordering rule as liftProviderQuotaExhaustion.
+export const liftAccountExhaustion = (subAccountId: string, evidenceAt: number): boolean =>
+  accountMap.clearIfBefore(subAccountId, evidenceAt)
+
+// True when the account was refused at or after `at` and is still parked for
+// it, so a reading taken at `at` cannot vouch for the account.
+export const accountRefusedSince = (subAccountId: string, at: number): boolean =>
+  accountMap.markedSince(subAccountId, at)
+
 // Mark a specific `(provider, model)` pair as rate-limited. Model-level
 // is one step finer than provider-level: on subscription providers
 // whose 5-hour / weekly windows are per-model (Anthropic Fable vs
@@ -126,7 +181,7 @@ export const markModelExhausted = (providerName: string, modelName: string, unti
 // a provider-level mark (a coarse "everything on this provider is
 // out") still short-circuits every model on it.
 export const isModelExhausted = (providerName: string, modelName: string): boolean =>
-  modelMap.is(modelKey(providerName, modelName)) || providerMap.is(providerName)
+  modelMap.is(modelKey(providerName, modelName)) || isProviderExhausted(providerName)
 
 // Drop a model's exhaustion mark. Does not clear the enclosing
 // provider's mark — that's a separate concern via
@@ -138,9 +193,11 @@ export const clearModelExhaustion = (providerName: string, modelName: string): v
 // provider's, since either keeps it out. Null when neither is set.
 // Read by the reactive-path tests to pin the mark's deadline.
 export const exhaustedUntil = (providerName: string, modelName: string): number | null => {
-  const deadlines = [modelMap.until(modelKey(providerName, modelName)), providerMap.until(providerName)].filter(
-    (d): d is number => d !== null
-  )
+  const deadlines = [
+    modelMap.until(modelKey(providerName, modelName)),
+    providerMap.until(providerName),
+    providerQuotaMap.until(providerName)
+  ].filter((d): d is number => d !== null)
   return deadlines.length === 0 ? null : Math.max(...deadlines)
 }
 

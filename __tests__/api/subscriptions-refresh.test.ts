@@ -20,7 +20,7 @@
  * DB-gated: skipped when TEST_DATABASE_URL isn't wired up in the env.
  */
 
-import { afterAll, afterEach, beforeEach, describe, expect, test } from 'bun:test'
+import { afterAll, afterEach, beforeEach, describe, expect, setSystemTime, test } from 'bun:test'
 import { subscriptionsRoute } from '../../src/api/subscriptions/route'
 import { getPrismaClient } from '../../src/db/client'
 import { AuthMode, AuthStatus } from '../../src/generated/prisma/client'
@@ -38,7 +38,8 @@ import {
   isProviderExhausted,
   markAccountExhausted,
   markModelExhausted,
-  markProviderExhausted
+  markProviderExhausted,
+  markProviderQuotaExhausted
 } from '../../src/services/failover-state'
 import { __resetSchedulerStateForTest, getRoutingSnapshot } from '../../src/services/routing-scheduler/state'
 import { encryptionKey, encryptString } from '../../src/services/subscription-account-sync/crypto'
@@ -456,6 +457,35 @@ describe.skipIf(!HAS_DB)('a refresh reconsiders the exhaustion marks', () => {
     markProviderExhausted('claude-code')
     await refreshSubscriptions()
     expect(isProviderExhausted('claude-code')).toBe(true)
+  })
+
+  // Marks made `offsetMs` from the refresh, both good until FAR.
+  const markAt = (offsetMs: number, mark: () => void): void => {
+    setSystemTime(dayjs().add(offsetMs, 'millisecond').toDate())
+    mark()
+    setSystemTime()
+  }
+
+  test('a parked provider whose account is under its limits is restored', async () => {
+    const { anna } = await seedInstall()
+    markAt(-60_000, () => {
+      markAccountExhausted(anna.id, FAR)
+      markProviderQuotaExhausted('claude-code', FAR)
+    })
+    await refreshSubscriptions()
+    expect(isAccountExhausted(anna.id)).toBe(false)
+    expect(isProviderExhausted('claude-code')).toBe(false)
+  })
+
+  test('a parked provider stays parked when its account was refused after the reading', async () => {
+    const { anna } = await seedInstall()
+    markAt(-60_000, () => markProviderQuotaExhausted('claude-code', FAR))
+    // Dated past the poll, as a 429 landing before the marks are judged is.
+    markAt(60_000, () => markAccountExhausted(anna.id, FAR))
+    await refreshSubscriptions()
+    expect(isAccountExhausted(anna.id)).toBe(true)
+    expect(isProviderExhausted('claude-code')).toBe(true)
+    clearAccountExhaustion(anna.id)
   })
 
   test('an account whose upstream call failed keeps its mark', async () => {

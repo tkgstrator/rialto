@@ -131,7 +131,15 @@ export const geminiHistoryRows = (u: GeminiUsage, meta: AccountMeta | undefined,
   )
 
 export async function recordUsageSnapshots(): Promise<void> {
-  const paired = await fetchUsageSnapshotWithAccountIds()
+  const polled = await fetchUsageSnapshotWithAccountIds()
+  // A failed poll hands back the last cached value, which can still be young
+  // enough to pass STALE_MS. None of the tables below may take it as new.
+  const failed = new Set(polled.failed)
+  const paired = {
+    claude: polled.claude.filter((p) => !failed.has(p.subAccountId)),
+    codex: polled.codex.filter((p) => !failed.has(p.subAccountId)),
+    gemini: polled.gemini.filter((p) => !failed.has(p.subAccountId))
+  }
   const usage = {
     claude: paired.claude.map((p) => p.usage),
     codex: paired.codex.map((p) => p.usage),
