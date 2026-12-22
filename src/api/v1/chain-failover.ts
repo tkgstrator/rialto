@@ -21,10 +21,12 @@ import { type LlmsContext, subscriptionKindOf } from '../../llms'
 import {
   clearAccountExhaustion,
   isAccountExhausted,
+  liftProviderQuotaExhaustion,
   markAccountExhausted,
   markLongContextDenied,
   markModelExhausted,
-  markProviderExhausted
+  markProviderExhausted,
+  markProviderQuotaExhausted
 } from '../../services/failover-state'
 import { getRoutingSnapshot } from '../../services/routing-scheduler'
 import { providerExhaustionOf } from '../../services/routing-scheduler/provider-exhaustion'
@@ -104,6 +106,7 @@ export async function attemptChainEntry(chain: ChainCtx, model: string): Promise
     if (inv === null) return { kind: 'next', forwarded: lastForwarded }
 
     let err: unknown
+    const startedAt = Date.now()
     try {
       const response = await attempt(inv)
       // A success proves the account serves right now, whatever an
@@ -113,6 +116,12 @@ export async function attemptChainEntry(chain: ChainCtx, model: string): Promise
       // concurrent request just got refused on.
       const served = inv.request.subAccountId
       if (served !== undefined && isAccountExhausted(served)) clearAccountExhaustion(served)
+      // It equally disproves "every account is spent". Only for an attempt
+      // sent after the mark: one already in flight when the last account ran
+      // dry was admitted under the old window.
+      if (served !== undefined && inv.provider.authMode === 'subscription' && response.ok) {
+        liftProviderQuotaExhaustion(inv.provider.name, startedAt)
+      }
       return { kind: 'done', response }
     } catch (caught) {
       err = caught
@@ -179,7 +188,7 @@ export async function attemptChainEntry(chain: ChainCtx, model: string): Promise
     // 429 (or missing quota data) must still allow an Opus rescue.
     const providerBlock = providerExhaustionOf(getRoutingSnapshot(), inv.provider.name, Date.now())
     if (providerBlock !== null) {
-      markProviderExhausted(inv.provider.name, providerBlock.resetAt === null ? undefined : providerBlock.resetAt)
+      markProviderQuotaExhausted(inv.provider.name, providerBlock.resetAt === null ? undefined : providerBlock.resetAt)
       ctx.log.warn(
         { provider: inv.provider.name, model: inv.request.model, route: plan.route },
         'account-wide quota spent; marking provider exhausted and failing over'
