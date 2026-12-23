@@ -102,18 +102,23 @@ export function withClaudeCodeIdentity(system: unknown): AnthropicSystemBlock[] 
 // appends one so that new instructions leave the cached prefix alone.
 // Hoisting it rewrites `system`, which re-bills the whole conversation and
 // loses the message's position and block fields, so a model that takes it
-// gets it untouched. For any other model hoisting is what keeps the request
-// from being refused. `req.model` is already the upstream model here.
+// gets it untouched wherever the API allows one (`isPlacedSystem`). In any
+// other position, and for any other model, hoisting is what keeps the
+// request from being refused. `req.model` is already the upstream model here.
 function hoistSystemMessages(req: ClaudeCodeRequestShape): void {
   if (!Array.isArray(req.messages)) return
-  const keepsLater = typeof req.model === 'string' && acceptsMidConversationSystem(req.model)
-  const firstTurn = req.messages.findIndex((message) => message.role !== 'system')
-  const isHoisted = (message: { [k: string]: unknown }, index: number): boolean =>
-    message.role === 'system' && (!keepsLater || firstTurn === -1 || index < firstTurn)
-  const carried = req.messages.filter(isHoisted)
+  const messages = req.messages
+  const keepsPlaced = typeof req.model === 'string' && acceptsMidConversationSystem(req.model)
+  const carried = messages.filter(
+    (message, index) =>
+      message.role === 'system' &&
+      // Let the upstream validate tool changes in place. Hoisting would discard them.
+      !blockTypes(message.content).some((type) => type === 'tool_addition' || type === 'tool_removal') &&
+      !(keepsPlaced && (isEffortOnly(message) || isPlacedSystem(messages, index)))
+  )
   if (carried.length === 0) return
 
-  req.messages = req.messages.filter((message, index) => !isHoisted(message, index))
+  req.messages = messages.filter((message) => !carried.includes(message))
 
   const existing = Array.isArray(req.system)
     ? req.system
@@ -123,6 +128,43 @@ function hoistSystemMessages(req: ClaudeCodeRequestShape): void {
   req.system = [...existing, ...carried.map((message) => systemText(message.content))].filter(
     (block) => typeof block !== 'string' || block.length > 0
   )
+}
+
+// The placement rules of "Mid-conversation system messages" (Limitations,
+// platform.claude.com); breaking one is a 400. Consecutive system messages
+// are judged as one group, which must follow a user turn, or an assistant
+// turn paused on a server tool result, and precede an assistant turn or end
+// the array. A paused turn takes text but no tool changes. The leading run
+// follows nothing, so it never qualifies.
+function isPlacedSystem(messages: ClaudeCodeMessage[], index: number): boolean {
+  const isTurn = (message: ClaudeCodeMessage): boolean => message.role !== 'system'
+  const previous = messages.slice(0, index).filter(isTurn).at(-1)
+  const next = messages.slice(index).find(isTurn)
+  if (previous === undefined || (next !== undefined && next.role !== 'assistant')) return false
+  if (previous.role === 'user') return true
+  // Every server tool names its result `<tool>_tool_result`; the client's
+  // own `tool_result` only appears in user turns.
+  if (!blockTypes(previous.content).at(-1)?.endsWith('_tool_result')) return false
+  const group = messages.slice(messages.indexOf(previous) + 1, next === undefined ? undefined : messages.indexOf(next))
+  return !group.some((message) =>
+    blockTypes(message.content).some((type) => type === 'tool_addition' || type === 'tool_removal')
+  )
+}
+
+// A system message with empty content that only sets the effort level
+// renders nothing and may sit after any turn. Hoisting would drop it.
+function isEffortOnly(message: ClaudeCodeMessage): boolean {
+  const { content } = message
+  const isEmpty = content === undefined || content === '' || (Array.isArray(content) && content.length === 0)
+  return isEmpty && message.output_config !== undefined
+}
+
+function blockTypes(content: unknown): string[] {
+  if (!Array.isArray(content)) return []
+  return content.map((block) => {
+    const type = block !== null && typeof block === 'object' ? Reflect.get(block, 'type') : undefined
+    return typeof type === 'string' ? type : ''
+  })
 }
 
 // Unified message content is a string, or an array of blocks of which only
@@ -142,10 +184,12 @@ function systemText(content: unknown): string {
     .join('\n\n')
 }
 
+type ClaudeCodeMessage = { content?: unknown; [k: string]: unknown }
+
 type ClaudeCodeRequestShape = {
   model?: unknown
   system?: unknown
-  messages?: Array<{ content?: unknown; [k: string]: unknown }>
+  messages?: ClaudeCodeMessage[]
   thinking?: unknown
   [k: string]: unknown
 }
