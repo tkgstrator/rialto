@@ -20,6 +20,7 @@ import type { RuntimeProvider, TransformerContext, TransformerHookResult, Unifie
 import { OauthRefreshResponseSchema } from '@/schemas/wire/oauth'
 import type { TransformerAuthResult } from '../base'
 import { type OAuthRefreshResult, OAuthTransformer } from '../oauth-base'
+import { acceptsMidConversationSystem } from './model-rules'
 import { convertUnifiedToAnthropic } from './request-from-unified'
 import { convertAnthropicReplyToChat } from './response-to-chat-stream'
 
@@ -89,19 +90,30 @@ export function withClaudeCodeIdentity(system: unknown): AnthropicSystemBlock[] 
 // top-level 'system' parameter for the initial system prompt". This hook
 // was written for OpenAI-surface callers, whose system prompt is a leading
 // `role: 'system'` message; those now reach Anthropic through
-// `convertUnifiedToAnthropic`, which hoists the same way. It stays on the
-// bypass body `auth()` shapes, unchanged.
+// `convertUnifiedToAnthropic`, which hoists on its own. It stays on the
+// bypass body `auth()` shapes.
 //
-// Every system message is taken, not just the first: a client is free to
-// send several (one per stable prefix block) and dropping the later ones
-// would silently lose instructions. Order is preserved, and an existing
+// Every leading system message is taken, not just the first: a client is
+// free to send several (one per stable prefix block) and dropping the later
+// ones would silently lose instructions. Order is preserved, and an existing
 // top-level `system` stays in front of them.
+//
+// A system message after the first turn is a different thing: Claude Code
+// appends one so that new instructions leave the cached prefix alone.
+// Hoisting it rewrites `system`, which re-bills the whole conversation and
+// loses the message's position and block fields, so a model that takes it
+// gets it untouched. For any other model hoisting is what keeps the request
+// from being refused. `req.model` is already the upstream model here.
 function hoistSystemMessages(req: ClaudeCodeRequestShape): void {
   if (!Array.isArray(req.messages)) return
-  const carried = req.messages.filter((message) => message.role === 'system')
+  const keepsLater = typeof req.model === 'string' && acceptsMidConversationSystem(req.model)
+  const firstTurn = req.messages.findIndex((message) => message.role !== 'system')
+  const isHoisted = (message: { [k: string]: unknown }, index: number): boolean =>
+    message.role === 'system' && (!keepsLater || firstTurn === -1 || index < firstTurn)
+  const carried = req.messages.filter(isHoisted)
   if (carried.length === 0) return
 
-  req.messages = req.messages.filter((message) => message.role !== 'system')
+  req.messages = req.messages.filter((message, index) => !isHoisted(message, index))
 
   const existing = Array.isArray(req.system)
     ? req.system
@@ -131,6 +143,7 @@ function systemText(content: unknown): string {
 }
 
 type ClaudeCodeRequestShape = {
+  model?: unknown
   system?: unknown
   messages?: Array<{ content?: unknown; [k: string]: unknown }>
   thinking?: unknown
