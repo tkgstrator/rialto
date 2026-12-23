@@ -111,6 +111,10 @@ describe('native OAuth system group placement — claude-opus-5-5', () => {
   })
 
   test.each([
+    {
+      name: 'with a misplaced tool removal for upstream validation',
+      messages: [ask, answer, { role: 'system', content: [{ type: 'tool_removal', name: 'search' }] }, ask]
+    },
     { name: 'between user and assistant', messages: [ask, moved, movedToo, answer] },
     { name: 'ending the request after user', messages: [ask, moved] },
     { name: 'ending the request after a web search result', messages: [ask, searched, movedToo] }

@@ -111,7 +111,10 @@ function hoistSystemMessages(req: ClaudeCodeRequestShape): void {
   const keepsPlaced = typeof req.model === 'string' && acceptsMidConversationSystem(req.model)
   const carried = messages.filter(
     (message, index) =>
-      message.role === 'system' && !(keepsPlaced && (isEffortOnly(message) || isPlacedSystem(messages, index)))
+      message.role === 'system' &&
+      // Let the upstream validate tool changes in place. Hoisting would discard them.
+      !blockTypes(message.content).some((type) => type === 'tool_addition' || type === 'tool_removal') &&
+      !(keepsPlaced && (isEffortOnly(message) || isPlacedSystem(messages, index)))
   )
   if (carried.length === 0) return
 
