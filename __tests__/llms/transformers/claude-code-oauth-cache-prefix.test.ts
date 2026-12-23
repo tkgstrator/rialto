@@ -81,6 +81,46 @@ describe.each(SUPPORTED)('native OAuth cache prefix — %s', (model) => {
   })
 })
 
+const ask = { role: 'user', content: [{ type: 'text', text: 'Ask.' }] }
+const answer = { role: 'assistant', content: [{ type: 'text', text: 'Answer.' }] }
+const toolUse = { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_1', name: 'Bash', input: {} }] }
+const toolResult = { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'ok' }] }
+const searched = {
+  role: 'assistant',
+  content: [
+    { type: 'server_tool_use', id: 'srvtoolu_1', name: 'web_search', input: { query: 'q' } },
+    { type: 'web_search_tool_result', tool_use_id: 'srvtoolu_1', content: [] }
+  ]
+}
+const moved = { role: 'system', content: 'Moved.' }
+const movedToo = { role: 'system', content: [{ type: 'text', text: 'Moved too.' }] }
+
+// A later system group is only accepted after a user turn (or a server tool
+// result), and only when an assistant turn or nothing follows it.
+describe('native OAuth system group placement — claude-opus-5-5', () => {
+  test.each([
+    { name: 'between assistant text and user', before: [ask, answer], group: [moved, movedToo], after: [ask] },
+    { name: 'between two user turns', before: [ask], group: [moved], after: [ask] },
+    { name: 'between tool_use and tool_result', before: [ask, toolUse], group: [moved], after: [toolResult] }
+  ])('hoists a group $name', async ({ before, group, after }) => {
+    const body = await shape('claude-opus-5-5', [...before, ...group, ...after])
+    const baseline = await shape('claude-opus-5-5', [...before, ...after])
+    const hoisted = group.length === 2 ? ['Moved.', 'Moved too.'] : ['Moved.']
+    expect(body.system.map((block) => block.text)).toEqual([IDENTITY, 'Main prompt.', ...hoisted])
+    expect(body.messages).toEqual(baseline.messages)
+  })
+
+  test.each([
+    { name: 'between user and assistant', messages: [ask, moved, movedToo, answer] },
+    { name: 'ending the request after user', messages: [ask, moved] },
+    { name: 'ending the request after a web search result', messages: [ask, searched, movedToo] }
+  ])('keeps a group $name', async ({ messages }) => {
+    const body = await shape('claude-opus-5-5', messages)
+    expect(body.system).toEqual(system)
+    expect(body.messages).toEqual(messages)
+  })
+})
+
 describe('native OAuth cache prefix — unsupported model', () => {
   test('claude-opus-4-6 still hoists every system message', async () => {
     const body = await shape('claude-opus-4-6', [...leading, ...conversation])
