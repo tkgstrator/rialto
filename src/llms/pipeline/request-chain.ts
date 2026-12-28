@@ -104,32 +104,54 @@ function countAnthropicCacheBreakpoints(body: Record<string, unknown>, system: u
   return count
 }
 
-// The CLI puts its own context ahead of what the user typed, as separate
-// `<system-reminder>` text blocks, and leaves those out of the fingerprint.
+// The CLI puts its own context around what the user typed, each piece wrapped
+// whole in one of these tags, and leaves it out of the fingerprint. A text that
+// only starts with a tag was typed by someone and still counts.
+const CLAUDE_CODE_CONTEXT_TAGS = ['system-reminder', 'local-command-caveat']
+
+function isCliContext(block: unknown): boolean {
+  if (!isObject(block) || typeof block.text !== 'string') return false
+  const text = block.text.trim()
+  return CLAUDE_CODE_CONTEXT_TAGS.some((tag) => {
+    const closing = `</${tag}>`
+    return text.startsWith(`<${tag}>`) && text.endsWith(closing) && text.indexOf(closing) === text.length - closing.length
+  })
+}
+
+// String content is shorthand for a single text block.
+function contentBlocks(content: unknown): unknown[] {
+  if (typeof content === 'string') return [{ type: 'text', text: content }]
+  return Array.isArray(content) ? content : []
+}
+
+// A client may leave the CLI's context in a user message of its own instead of
+// merging it with the prompt, so a message holding nothing else is passed over.
 function firstPromptText(messages: unknown): string {
   if (!Array.isArray(messages)) return ''
-  const message: unknown = messages.find((entry) => isObject(entry) && entry.role === 'user')
-  if (!isObject(message)) return ''
-  const content = message.content
-  if (typeof content === 'string') return content
-  if (!Array.isArray(content)) return ''
-  for (const block of content) {
-    if (!isObject(block) || typeof block.text !== 'string') continue
-    if (!block.text.startsWith('<system-reminder>')) return block.text
+  for (const message of messages) {
+    if (!isObject(message) || message.role !== 'user') continue
+    const blocks = contentBlocks(message.content)
+    const typed = blocks.filter((block) => !isCliContext(block))
+    if (blocks.length > 0 && typed.length === 0) continue
+    for (const block of typed) {
+      if (isObject(block) && typeof block.text === 'string') return block.text
+    }
+    return ''
   }
   return ''
 }
 
 // The three characters after the version are not a build id: the CLI derives
 // them from the prompt, so no constant is right for more than one conversation.
-// Checked against requests captured from claude-code 2.1.358; re-check on bumps.
-function agentSdkBillingMarker(messages: unknown): string {
+// Checked against requests from claude-code 2.1.146 and 2.1.358; re-check on bumps.
+export function claudeCodeFingerprint(messages: unknown, version: string): string {
   const prompt = firstPromptText(messages)
   const sample = [4, 7, 20].map((index) => (index < prompt.length ? prompt[index] : '0')).join('')
-  const fingerprint = createHash('sha256')
-    .update(`${CLAUDE_CODE_VERSION_SALT}${sample}${CLAUDE_CODE_VERSION}`)
-    .digest('hex')
-    .slice(0, 3)
+  return createHash('sha256').update(`${CLAUDE_CODE_VERSION_SALT}${sample}${version}`).digest('hex').slice(0, 3)
+}
+
+function agentSdkBillingMarker(messages: unknown): string {
+  const fingerprint = claudeCodeFingerprint(messages, CLAUDE_CODE_VERSION)
   return `x-anthropic-billing-header: cc_version=${CLAUDE_CODE_VERSION}.${fingerprint}; cc_entrypoint=sdk-ts;`
 }
 
