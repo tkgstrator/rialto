@@ -467,6 +467,7 @@ describe('the markers Codex CLI identifies itself with', () => {
       'window_number',
       'context_window_id',
       'request_kind',
+      'history_initialization',
       'root_turn_id',
       'thread_source',
       'turn_trigger',
@@ -480,9 +481,15 @@ describe('the markers Codex CLI identifies itself with', () => {
       'model',
       'reasoning_effort'
     ])
-    expect(metadata).toMatchObject({ thread_id: 'sess-1', model: 'gpt-5.5', reasoning_effort: 'medium' })
+    expect(metadata).toMatchObject({
+      thread_id: 'sess-1',
+      history_initialization: 'new',
+      model: 'gpt-5.5',
+      reasoning_effort: 'medium'
+    })
 
     expect(body.client_metadata).toMatchObject({
+      originator: 'codex_exec',
       session_id: 'sess-1',
       thread_id: 'sess-1',
       turn_id: metadata.turn_id,
@@ -491,6 +498,26 @@ describe('the markers Codex CLI identifies itself with', () => {
       'x-codex-window-id': 'sess-1:0',
       'x-codex-turn-metadata': headers['x-codex-turn-metadata']
     })
+  })
+
+  test('the exclusions and the routing hint are the ones Codex CLI 0.180 sends', async () => {
+    const sent = async (extra: Bag): Promise<Sent> =>
+      toCodex({ ...structuredClone(unified), ...extra }, contextFor('anthropic-messages', {}))
+    const plain = await sent({})
+    expect(plain.headers['x-codex-exclude']).toBe('tools,usage.attribution')
+    expect(plain.headers['x-codex-exclude-stream-fields']).toBe(
+      'delta.sequence_number,reasoning.added.encrypted_content'
+    )
+    expect(plain.headers['x-codex-routing-hint']).toBe('model=gpt-5.5')
+    // Markers that would be untrue of a Rialto request.
+    expect('x-openai-account-routing-override' in plain.headers).toBe(false)
+    expect('x-openai-internal-codex-responses-lite' in plain.headers).toBe(false)
+
+    const priority = await sent({ service_tier: 'priority' })
+    expect(priority.body.service_tier).toBe('priority')
+    expect(priority.headers['x-codex-routing-hint']).toBe('model=gpt-5.5;tier=priority')
+    const standard = await sent({ service_tier: 'default' })
+    expect(standard.headers['x-codex-routing-hint']).toBe('model=gpt-5.5')
   })
 
   test('one account keeps one installation id; another account has its own', async () => {
@@ -598,6 +625,36 @@ describe('encrypted reasoning', () => {
       id: 'rs_1',
       encryptedContent: 'ENC-1'
     })
+  })
+
+  // The request asks the backend to leave these out (`x-codex-exclude*`), so
+  // the reply has to read the same with them and without.
+  test('what the request excludes from the stream changes nothing in the reply', async () => {
+    const full = structuredClone(reasoningThenText).map((event, n) => ({ ...event, sequence_number: n }))
+    Object.assign(Object(full[0]).item, { encrypted_content: 'ENC-PARTIAL' })
+    Object.assign(full[4], {
+      response: {
+        id: 'resp_1',
+        output: [{ type: 'message' }],
+        tools: [{ type: 'function', name: 'Read' }],
+        usage: { input_tokens: 7, output_tokens: 3, total_tokens: 10, attribution: { tools: 5 } }
+      }
+    })
+    const trimmed = structuredClone(reasoningThenText)
+    Object.assign(trimmed[4], {
+      response: {
+        id: 'resp_1',
+        output: [{ type: 'message' }],
+        usage: { input_tokens: 7, output_tokens: 3, total_tokens: 10 }
+      }
+    })
+    const before = await anthropicReply(full, replyContext('sub_a'))
+    const after = await anthropicReply(trimmed, replyContext('sub_a'))
+    expect(after.content).toEqual(before.content)
+    expect(after.usage).toEqual(before.usage)
+    expect(after.stop_reason).toEqual(before.stop_reason)
+    const signature = String((after.content as Bag[])[0].signature)
+    expect(openCodexReasoning(signature)?.encryptedContent).toBe('ENC-1')
   })
 
   test('summary parts share one block, signed once', async () => {

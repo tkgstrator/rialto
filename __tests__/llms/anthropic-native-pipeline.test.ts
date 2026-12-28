@@ -132,7 +132,7 @@ describe('Anthropic API-key native pipeline', () => {
     expect(result.received[0].body).toEqual({
       ...body,
       system: [
-        { type: 'text', text: 'x-anthropic-billing-header: cc_version=2.1.332.47c; cc_entrypoint=sdk-ts;' },
+        { type: 'text', text: 'x-anthropic-billing-header: cc_version=2.1.358.fe1; cc_entrypoint=sdk-ts;' },
         { type: 'text', text: "You are a Claude agent, built on Anthropic's Claude Agent SDK." },
         body.system[1]
       ]
@@ -212,7 +212,7 @@ describe('Anthropic API-key native pipeline', () => {
     expect(result.received[0].body).toEqual({
       ...classifierRequest,
       system: [
-        { type: 'text', text: 'x-anthropic-billing-header: cc_version=2.1.332.47c; cc_entrypoint=sdk-ts;' },
+        { type: 'text', text: 'x-anthropic-billing-header: cc_version=2.1.358.e27; cc_entrypoint=sdk-ts;' },
         {
           type: 'text',
           text: "You are a Claude agent, built on Anthropic's Claude Agent SDK.",
@@ -241,7 +241,7 @@ describe('Anthropic API-key native pipeline', () => {
     expect(result.received[0].body).toEqual({
       ...classifierRequest,
       system: [
-        { type: 'text', text: 'x-anthropic-billing-header: cc_version=2.1.332.47c; cc_entrypoint=sdk-ts;' },
+        { type: 'text', text: 'x-anthropic-billing-header: cc_version=2.1.358.e27; cc_entrypoint=sdk-ts;' },
         {
           type: 'text',
           text: "You are a Claude agent, built on Anthropic's Claude Agent SDK.",
@@ -268,7 +268,7 @@ describe('Anthropic API-key native pipeline', () => {
     expect(result.received[0].body).toEqual({
       ...classifierRequest,
       system: [
-        { type: 'text', text: 'x-anthropic-billing-header: cc_version=2.1.332.47c; cc_entrypoint=sdk-ts;' },
+        { type: 'text', text: 'x-anthropic-billing-header: cc_version=2.1.358.e27; cc_entrypoint=sdk-ts;' },
         {
           type: 'text',
           text: "You are a Claude agent, built on Anthropic's Claude Agent SDK.",
@@ -276,6 +276,35 @@ describe('Anthropic API-key native pipeline', () => {
         },
         ...classifierRequest.system
       ]
+    })
+  })
+
+  // The first two suffixes were captured from claude-code 2.1.358 itself for
+  // these prompts; the last covers a prompt too short for any sampled position.
+  test.each([
+    ['Reply with the single word pong please', 'bc2'],
+    ['Zebras quietly juggle xylophones at dawn', '93a'],
+    ['hi', '79a']
+  ])('fingerprints the version from the typed prompt %p', async (prompt, suffix) => {
+    const body = {
+      ...classifierRequest,
+      system: [{ type: 'text', text: 'x-anthropic-billing-header: cc_entrypoint=cli;' }],
+      messages: [
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: '<system-reminder>\nProject instructions\n</system-reminder>' },
+            { type: 'text', text: prompt }
+          ]
+        },
+        { role: 'assistant', content: 'pong' },
+        { role: 'user', content: 'a later turn does not change the fingerprint' }
+      ]
+    }
+    const result = await exchange(body, Response.json(classifierResponse))
+    expect(result.received[0].body).toMatchObject({
+      system: [{ text: `x-anthropic-billing-header: cc_version=2.1.358.${suffix}; cc_entrypoint=sdk-ts;` }, {}],
+      messages: body.messages
     })
   })
 

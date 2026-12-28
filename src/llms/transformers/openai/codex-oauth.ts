@@ -127,7 +127,8 @@ export class CodexOauthTransformer extends OAuthTransformer {
       threadId,
       subAccountId,
       model: typeof shaped.model === 'string' ? shaped.model : undefined,
-      effort: isObject(reasoning) && typeof reasoning.effort === 'string' ? reasoning.effort : undefined
+      effort: isObject(reasoning) && typeof reasoning.effort === 'string' ? reasoning.effort : undefined,
+      serviceTier: typeof shaped.service_tier === 'string' ? shaped.service_tier : undefined
     })
 
     return {

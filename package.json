@@ -45,7 +45,7 @@
   "license": "MIT",
   "devDependencies": {
     "@biomejs/biome": "^2.6.10",
-    "@openai/codex": "^0.174.0",
+    "@openai/codex": "^0.180.0",
     "@qtmleap/vite-plugin-mock-diff": "^0.1.0",
     "@tailwindcss/node": "^4.3.5",
     "@tailwindcss/oxide": "^4.3.5",
