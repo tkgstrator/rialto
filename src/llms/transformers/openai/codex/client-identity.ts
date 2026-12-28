@@ -1,12 +1,17 @@
 /**
  * How a request to the Codex backend identifies itself: the markers Codex
- * CLI 0.158.0 sends, captured from `codex exec` against a local server.
+ * CLI 0.180.0 sends, captured from `codex exec` on a ChatGPT login against
+ * a local server.
  *
  * The ChatGPT backend tells a CLI request (subscription allotment) from any
  * other (overage) by these markers. Rialto presents itself as `codex exec`,
  * the CLI's non-interactive mode — a server making one-shot turns is
  * exactly that — rather than the TUI (`codex-tui`), and with no terminal,
  * which `codex exec` reports as `unknown`.
+ *
+ * Not reproduced: `x-openai-account-routing-override`, whose value the CLI
+ * looks up per workspace, and `x-openai-internal-codex-responses-lite`,
+ * which describes a body shape Rialto does not send (`./request-shape`).
  */
 
 import { createHash } from 'node:crypto'
@@ -19,9 +24,19 @@ import { PackageJsonSchema } from '@/schemas/wire'
 
 export const CODEX_ORIGINATOR = 'codex_exec'
 
-// The beta features the CLI has enabled, sent on every request; 0.158.0's
+// The beta features the CLI has enabled, sent on every request; 0.180.0's
 // default set.
 const CODEX_BETA_FEATURES = 'remote_compaction_v2'
+
+// What the CLI asks the backend to leave out of its answer. Each entry is
+// something Rialto's stream parser never reads, so the CLI's list holds here
+// too; check that again before adding one:
+//   - the request's tools echoed on the response, and usage attribution;
+//   - `sequence_number` on deltas, which are read in arrival order;
+//   - a reasoning item's encrypted content when it is opened. The copy the
+//     next turn needs is on `output_item.done`, which is not excluded.
+const CODEX_EXCLUDE = 'tools,usage.attribution'
+const CODEX_EXCLUDE_STREAM_FIELDS = 'delta.sequence_number,reasoning.added.encrypted_content'
 
 const safe = (fn: () => string, fallback: string): string => {
   try {
@@ -86,8 +101,8 @@ const RUST_ARCH = new Map([
 const rustArch = RUST_ARCH.get(arch())
 const ARCH_STRING = rustArch === undefined ? arch() : rustArch
 
-// `codex_exec/0.158.0 (Ubuntu 22.4.0; aarch64) unknown (codex_exec; 0.158.0)`
-// as captured with no TERM set. Resolved once at boot; never throws.
+// `codex_exec/0.180.0 (Ubuntu 22.4.0; aarch64) unknown (codex_exec; 0.180.0)`
+// in the form captured with no TERM set. Resolved once at boot; never throws.
 export const CODEX_USER_AGENT = `${CODEX_ORIGINATOR}/${CODEX_CLI_VERSION} (${OS_STRING}; ${ARCH_STRING}) unknown (${CODEX_ORIGINATOR}; ${CODEX_CLI_VERSION})`
 
 // A UUID that is the same every time for the same seed. The CLI keeps its
@@ -109,6 +124,17 @@ export type CodexTurn = {
   subAccountId: string | undefined
   model: string | undefined
   effort: string | undefined
+  serviceTier: string | undefined
+}
+
+// The body's model and tier, said again where a router can read them without
+// opening the body. The CLI sends it on a ChatGPT login only, and names a
+// tier only when it is not the default one.
+function routingHint(turn: CodexTurn): Record<string, string> {
+  if (turn.model === undefined) return {}
+  const named = turn.serviceTier !== undefined && turn.serviceTier !== 'default'
+  const tier = named ? `;tier=${turn.serviceTier}` : ''
+  return { 'x-codex-routing-hint': `model=${turn.model}${tier}` }
 }
 
 /**
@@ -135,6 +161,10 @@ export function codexTurnIdentity(turn: CodexTurn): {
     window_number: 0,
     context_window_id: stableUuid('context-window', turn.threadId),
     request_kind: 'turn',
+    // `new` for every turn of a thread the CLI started itself, tool round
+    // trips and later turns included; `cold_resume` is a thread reloaded
+    // from the CLI's own saved session, which Rialto never does.
+    history_initialization: 'new',
     root_turn_id: turnId,
     thread_source: 'user',
     turn_trigger: 'exec',
@@ -155,10 +185,14 @@ export function codexTurnIdentity(turn: CodexTurn): {
       'thread-id': turn.threadId,
       'x-client-request-id': turn.threadId,
       'x-codex-beta-features': CODEX_BETA_FEATURES,
+      'x-codex-exclude': CODEX_EXCLUDE,
+      'x-codex-exclude-stream-fields': CODEX_EXCLUDE_STREAM_FIELDS,
+      ...routingHint(turn),
       'x-codex-turn-metadata': metadata,
       'x-codex-window-id': windowId
     },
     clientMetadata: {
+      originator: CODEX_ORIGINATOR,
       'x-codex-installation-id': installationId,
       session_id: turn.threadId,
       thread_id: turn.threadId,
