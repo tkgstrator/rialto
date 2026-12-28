@@ -10,9 +10,12 @@ const spentNow = (window: QuotaWindowState | null, now: number): window is Quota
   window.used >= window.limit &&
   (window.resetAt === null || window.resetAt > now)
 
+/** Whether a reading is recent enough to say anything about the account now. */
+export const readingIsFresh = (refreshedAt: number | null, now: number): refreshedAt is number =>
+  refreshedAt !== null && refreshedAt <= now && now - refreshedAt <= MAX_READING_AGE_MS
+
 const accountBlock = (account: AccountQuotaView, now: number): { resetAt: number | null } | null => {
-  if (account.refreshedAt === null || account.refreshedAt > now || now - account.refreshedAt > MAX_READING_AGE_MS)
-    return null
+  if (!readingIsFresh(account.refreshedAt, now)) return null
   const hit = [account.fiveHour, account.weekly].filter((window): window is QuotaWindowState => spentNow(window, now))
   if (hit.length === 0) return null
   // Both windows must roll before this account is usable. An unknown reset

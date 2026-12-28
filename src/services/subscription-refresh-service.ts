@@ -39,10 +39,18 @@
 
 import { getPrismaClient } from '../db/client'
 import { AuthMode, type Prisma, type PrismaClient } from '../generated/prisma/client'
+import dayjs from '../lib/dayjs'
 import { logger } from '../logger'
 import type { SubscriptionRefreshResponse } from '../schemas/api/subscriptions'
 import type { SubscriptionKind } from '../shared/subscription-kind'
-import { clearAccountExhaustion, clearModelExhaustion, isAccountExhausted, modelMarksFor } from './failover-state'
+import {
+  clearAccountExhaustion,
+  clearModelExhaustion,
+  isAccountExhausted,
+  liftAccountExhaustion,
+  modelMarksFor,
+  providerQuotaExhaustedUntil
+} from './failover-state'
 import { republishRoutingSnapshot } from './routing-scheduler'
 import { refreshQuotaSnapshots } from './routing-scheduler/collector'
 import { accountHasHardLimitHit } from './session-account-router'
@@ -84,17 +92,22 @@ function coalesce(
 //
 // Only accounts whose upstream call succeeded are judged, and each mark
 // against the windows that bind for it, with the picker's own predicate:
-//   - an account mark goes when no account-wide window is spent;
+//   - an account mark goes when no account-wide window is spent. While the
+//     provider is parked on quota it must also predate the reading: the
+//     republish below takes a newer refusal as proof the reading is out of
+//     date, and clearing it here would hide that;
 //   - a model mark goes when some freshly read account on its provider
 //     can serve that model, per-model windows (Fable's weekly) included.
-// Provider marks are left alone: they come from `insufficient_quota`, an
-// api_key spend cap no subscription reading can speak for, and expire on
-// their own short cooldown.
+// Provider marks are not judged here. The one that rests on every account
+// being spent is reconciled by the republish that follows
+// (`routing-scheduler/provider-recovery.ts`); the one from
+// `insufficient_quota` is a spend cap no subscription reading can speak
+// for, and expires on its own short cooldown.
 async function releaseRecoveredMarks(
   fresh: {
-    claude: readonly { subAccountId: string }[]
-    codex: readonly { subAccountId: string }[]
-    gemini?: readonly { subAccountId: string }[]
+    claude: readonly { subAccountId: string; usage: { capturedAt: string } }[]
+    codex: readonly { subAccountId: string; usage: { capturedAt: string } }[]
+    gemini?: readonly { subAccountId: string; usage: { capturedAt: string } }[]
   },
   prisma: PrismaClient
 ): Promise<void> {
@@ -115,15 +128,30 @@ async function releaseRecoveredMarks(
     })
   ])
   const providerOf = new Map(owners.map((o) => [o.id, o.provider.name]))
+  const readAt = new Map(
+    [...fresh.claude, ...fresh.codex, ...(fresh.gemini === undefined ? [] : fresh.gemini)].map((r) => [
+      r.subAccountId,
+      dayjs(r.usage.capturedAt).valueOf()
+    ])
+  )
   const now = Date.now()
+  // True when the mark was lifted.
+  const release = (id: string): boolean => {
+    const provider = providerOf.get(id)
+    if (provider === undefined || providerQuotaExhaustedUntil(provider) === null) {
+      clearAccountExhaustion(id)
+      return true
+    }
+    const at = readAt.get(id)
+    return at !== undefined && liftAccountExhaustion(id, at)
+  }
   const canServe = (account: { id: string; kind: SubscriptionKind }, model: string | undefined): boolean => {
     const usage = usageById.get(account.id)
     return usage === undefined || !accountHasHardLimitHit(usage, account.kind, model, now)
   }
 
   for (const account of accounts) {
-    if (isAccountExhausted(account.id) && canServe(account, undefined)) {
-      clearAccountExhaustion(account.id)
+    if (isAccountExhausted(account.id) && canServe(account, undefined) && release(account.id)) {
       logger.info(
         { subAccountId: account.id },
         '[subscriptions] refresh: account is under its limits again; mark lifted'

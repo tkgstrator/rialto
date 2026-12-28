@@ -123,8 +123,8 @@ const requestClaudeUsage = async (info: SubAccountTokenInfo): Promise<ClaudeUsag
 interface PollOutcome<T> {
   results: Array<{ subAccountId: string; usage: T }>
   // Accounts whose upstream call failed this pass. Each keeps its last
-  // cached value in `results` when it has one — a stale reading beats a
-  // gap for the poller's history — but a caller that promised a person
+  // cached value in `results` when it has one. History and quota writers
+  // skip these values, and a caller that promised a person
   // fresh numbers needs to know which account it could not deliver them for.
   failed: string[]
 }

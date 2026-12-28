@@ -16,7 +16,9 @@
  *     drive them from fixtures without a DB or the network.
  *   - Never throws. Per-account failures are logged and counted; the
  *     account keeps its previous row so `quotaRefreshedAt` staleness is
- *     the sole signal of a broken account.
+ *     the sole signal of a broken account. That only holds because the
+ *     column is the reading's `capturedAt`, never the time of this write,
+ *     and because a failed poll's cached value is not written at all.
  */
 
 import { getPrismaClient } from '../../db/client'
@@ -187,7 +189,22 @@ export interface CollectorInput {
   claude?: ReadonlyArray<{ subAccountId: string; usage: ClaudeUsage }>
   codex?: ReadonlyArray<{ subAccountId: string; usage: CodexUsage }>
   gemini?: ReadonlyArray<{ subAccountId: string; usage: GeminiUsage }>
+  // Accounts whose upstream poll failed this pass. What the lists above
+  // hold for them is the previous cached value, so they are not written.
+  failed?: readonly string[]
 }
+
+// Pair each writable reading with the time it was taken. A failed poll is
+// left out, and so is a reading with no usable capture time: there is no
+// honest `quotaRefreshedAt` to give it.
+const readingsOf = <T extends { capturedAt: string }>(
+  polled: ReadonlyArray<{ subAccountId: string; usage: T }>,
+  failed: ReadonlySet<string>
+) =>
+  polled.flatMap(({ subAccountId, usage }) => {
+    const capturedAt = toDate(usage.capturedAt)
+    return failed.has(subAccountId) || capturedAt === null ? [] : [{ subAccountId, usage, capturedAt }]
+  })
 
 // Phase 1 entry point. Called from
 // `usage-history-service.recordUsageSnapshots` once per usage-job tick so
@@ -207,29 +224,35 @@ export async function refreshQuotaSnapshots(
   const gemini = input?.gemini
   const paired =
     claude !== undefined || codex !== undefined || gemini !== undefined
-      ? { claude: claude ? claude : [], codex: codex ? codex : [], gemini: gemini ? gemini : [] }
+      ? {
+          claude: claude ? claude : [],
+          codex: codex ? codex : [],
+          gemini: gemini ? gemini : [],
+          failed: input?.failed ? input.failed : []
+        }
       : await fetchUsageSnapshotWithAccountIds().catch((err) => {
           logger.warn({ err }, '[routing-scheduler] fetchUsageSnapshotWithAccountIds failed')
           return {
             claude: [] as Array<{ subAccountId: string; usage: ClaudeUsage }>,
             codex: [] as Array<{ subAccountId: string; usage: CodexUsage }>,
-            gemini: [] as Array<{ subAccountId: string; usage: GeminiUsage }>
+            gemini: [] as Array<{ subAccountId: string; usage: GeminiUsage }>,
+            failed: []
           }
         })
-  const now = dayjs().toDate()
+  const failed = new Set(paired.failed)
   const out: CollectorResult = { refreshed: 0, failed: 0 }
-  for (const c of paired.claude) {
-    const ok = await upsertOne(c.subAccountId, mapClaudeToQuota(c.usage, now), prisma)
+  for (const c of readingsOf(paired.claude, failed)) {
+    const ok = await upsertOne(c.subAccountId, mapClaudeToQuota(c.usage, c.capturedAt), prisma)
     if (ok) out.refreshed += 1
     else out.failed += 1
   }
-  for (const x of paired.codex) {
-    const ok = await upsertOne(x.subAccountId, mapCodexToQuota(x.usage, now), prisma)
+  for (const x of readingsOf(paired.codex, failed)) {
+    const ok = await upsertOne(x.subAccountId, mapCodexToQuota(x.usage, x.capturedAt), prisma)
     if (ok) out.refreshed += 1
     else out.failed += 1
   }
-  for (const g of paired.gemini) {
-    const ok = await upsertOne(g.subAccountId, mapGeminiToQuota(g.usage, now), prisma)
+  for (const g of readingsOf(paired.gemini, failed)) {
+    const ok = await upsertOne(g.subAccountId, mapGeminiToQuota(g.usage, g.capturedAt), prisma)
     if (ok) out.refreshed += 1
     else out.failed += 1
   }

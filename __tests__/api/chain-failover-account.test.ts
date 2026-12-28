@@ -9,7 +9,7 @@
  * the same session could overwrite it in between.
  */
 
-import { afterEach, describe, expect, test } from 'bun:test'
+import { afterEach, describe, expect, setSystemTime, test } from 'bun:test'
 import { Hono } from 'hono'
 import pino from 'pino'
 import { attemptAccountOf, attemptChainEntry, type ChainCtx } from '../../src/api/v1/chain-failover'
@@ -21,7 +21,15 @@ import { ProviderRegistry } from '../../src/llms/registry/provider'
 import { TokenizerRegistry } from '../../src/llms/registry/tokenizer'
 import { TransformerRegistry } from '../../src/llms/registry/transformer'
 import { AnthropicTransformer } from '../../src/llms/transformers/anthropic'
-import { clearAccountExhaustion, isAccountExhausted, markAccountExhausted } from '../../src/services/failover-state'
+import {
+  clearAccountExhaustion,
+  clearProviderExhaustion,
+  isAccountExhausted,
+  isProviderExhausted,
+  markAccountExhausted,
+  markProviderExhausted,
+  markProviderQuotaExhausted
+} from '../../src/services/failover-state'
 
 const log = pino({ level: 'silent' })
 
@@ -36,15 +44,16 @@ const PROVIDERS = [
   }
 ]
 
-const buildContext = async (): Promise<LlmsContext> => {
+const buildContext = async (authMode: 'api_key' | 'subscription' = 'api_key'): Promise<LlmsContext> => {
+  const configured = PROVIDERS.map((p) => ({ ...p, auth_mode: authMode }))
   const transformers = new TransformerRegistry(log)
   transformers.registerMany([new AnthropicTransformer()])
   const providers = new ProviderRegistry(transformers, log)
-  providers.registerFromConfig(PROVIDERS)
+  providers.registerFromConfig(configured)
   const tokenizers = new TokenizerRegistry(log)
   await tokenizers.initialize()
   return {
-    config: new ConfigStore({ Providers: PROVIDERS, providers: PROVIDERS }),
+    config: new ConfigStore({ Providers: configured, providers: configured }),
     transformers,
     providers,
     tokenizers,
@@ -77,7 +86,9 @@ const invocation = async (): Promise<ResolvedInvocation> => {
 }
 
 afterEach(() => {
+  setSystemTime()
   clearAccountExhaustion('acct-served')
+  clearProviderExhaustion('anthropic')
 })
 
 describe('attemptAccountOf', () => {
@@ -96,8 +107,12 @@ describe('attemptAccountOf', () => {
 })
 
 describe('a successful attempt', () => {
-  const run = async (stamp: string | undefined): Promise<void> => {
-    const ctx = await buildContext()
+  const run = async (
+    stamp: string | undefined,
+    opts: { authMode?: 'api_key' | 'subscription'; status?: number; duringAttempt?: () => void } = {}
+  ): Promise<void> => {
+    const status = opts.status === undefined ? 200 : opts.status
+    const ctx = await buildContext(opts.authMode)
     const plan = planWith(new AnthropicTransformer())
     const app = new Hono()
     app.post('/*', async (c) => {
@@ -110,7 +125,8 @@ describe('a successful attempt', () => {
         attempt: async (inv) => {
           // What the OAuth transformer does on its way out.
           if (stamp !== undefined) inv.request.subAccountId = stamp
-          return new Response('{}', { status: 200 })
+          if (opts.duringAttempt !== undefined) opts.duringAttempt()
+          return new Response('{}', { status })
         },
         errorResponse: () => new Response('unexpected', { status: 500 })
       }
@@ -118,7 +134,7 @@ describe('a successful attempt', () => {
       return outcome.kind === 'done' ? outcome.response : new Response('next', { status: 502 })
     })
     const res = await app.fetch(new Request('http://local/v1/messages', { method: 'POST' }))
-    expect(res.status).toBe(200)
+    expect(res.status).toBe(status)
   }
 
   test('lifts the exhaustion mark of the account that served it', async () => {
@@ -131,5 +147,41 @@ describe('a successful attempt', () => {
     markAccountExhausted('acct-served', Date.now() + 86_400_000)
     await run(undefined)
     expect(isAccountExhausted('acct-served')).toBe(true)
+  })
+  // Marked a minute before the attempt, days from lapsing on its own.
+  const parkProvider = (): void => {
+    const now = Date.now()
+    setSystemTime(now - 60_000)
+    markProviderQuotaExhausted('anthropic', now + 86_400_000)
+    setSystemTime(now)
+  }
+
+  const parkProviderNow = (): void => markProviderQuotaExhausted('anthropic', Date.now() + 86_400_000)
+
+  test('on a subscription lifts the quota mark of the whole provider', async () => {
+    parkProvider()
+    await run('acct-served', { authMode: 'subscription' })
+    expect(isProviderExhausted('anthropic')).toBe(false)
+  })
+
+  test('sent before the provider was parked proves nothing about it now', async () => {
+    await run('acct-served', { authMode: 'subscription', duringAttempt: parkProviderNow })
+    expect(isProviderExhausted('anthropic')).toBe(true)
+  })
+
+  test('that turned out unusable, or named no account, leaves the provider parked', async () => {
+    parkProvider()
+    await run('acct-served', { authMode: 'subscription', status: 502 })
+    await run(undefined, { authMode: 'subscription' })
+    expect(isProviderExhausted('anthropic')).toBe(true)
+  })
+
+  test('on an API key leaves the spend-cap cooldown to run out', async () => {
+    const now = Date.now()
+    setSystemTime(now - 60_000)
+    markProviderExhausted('anthropic')
+    setSystemTime(now)
+    await run('acct-served')
+    expect(isProviderExhausted('anthropic')).toBe(true)
   })
 })

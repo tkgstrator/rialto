@@ -63,6 +63,29 @@ export function acceptsForcedToolChoice(model: string): boolean {
   return true
 }
 
+// The releases documented as taking `role: 'system'` after the first turn
+// (platform.claude.com, "Mid-conversation system messages"). Listed one by
+// one rather than as a floor: a release missing here falls back to hoisting,
+// which every model accepts, while a wrong guess is a 400.
+const MID_CONVERSATION_SYSTEM: Record<Family, ReadonlySet<string>> = {
+  opus: new Set(['4.8', '5.0', '5.5', '5.6']),
+  sonnet: new Set(['5.5', '5.6']),
+  haiku: new Set(['5.5']),
+  fable: new Set(['5.0', '5.1', '5.2']),
+  mythos: new Set(['5.0', '5.1', '5.2'])
+}
+
+/** Whether `messages` may carry a system message past the leading ones. */
+export function acceptsMidConversationSystem(model: string): boolean {
+  if (!isClaude(model)) return false
+  const family = familyOf(model)
+  if (family === undefined) return false
+  const { parts } = parseModelVersion(model)
+  if (parts.length === 0 || parts.length > 2) return false
+  const minor = parts.length > 1 ? parts[1] : 0
+  return MID_CONVERSATION_SYSTEM[family].has(`${parts[0]}.${minor}`)
+}
+
 /**
  * The output cap sent when the caller gave none. Anthropic requires
  * `max_tokens`; the OpenAI wire formats make it optional and the Codex CLI
