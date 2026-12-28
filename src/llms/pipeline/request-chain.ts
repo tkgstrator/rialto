@@ -114,7 +114,9 @@ function isCliContext(block: unknown): boolean {
   const text = block.text.trim()
   return CLAUDE_CODE_CONTEXT_TAGS.some((tag) => {
     const closing = `</${tag}>`
-    return text.startsWith(`<${tag}>`) && text.endsWith(closing) && text.indexOf(closing) === text.length - closing.length
+    return (
+      text.startsWith(`<${tag}>`) && text.endsWith(closing) && text.indexOf(closing) === text.length - closing.length
+    )
   })
 }
 
