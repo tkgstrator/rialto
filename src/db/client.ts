@@ -5,28 +5,33 @@
  * touches the DB. Once instantiated, the same client is reused for the
  * process lifetime so the pg pool isn't torn down per request.
  */
-
 import { PrismaPg } from '@prisma/adapter-pg'
+import { readEnv } from '@/core/env'
 import { PrismaClient } from '../generated/prisma/client'
 
-let client: PrismaClient | null = null
+// Without these, a database that accepts connections but never answers would
+// hold every request open.
+const CONNECT_TIMEOUT_MS = 5_000
+const QUERY_TIMEOUT_MS = 30_000
+
+const singleton: { client: PrismaClient | null } = { client: null }
 
 export function getPrismaClient(): PrismaClient {
-  if (!client) {
-    if (!process.env.DATABASE_URL) {
-      throw new Error(
-        'DATABASE_URL is not set. The server reads Providers / Router from Postgres; ' +
-          'start the postgres service via .devcontainer/compose.yaml and copy .env.example to .env.'
-      )
-    }
-    const adapter = new PrismaPg({ connectionString: process.env.DATABASE_URL })
-    client = new PrismaClient({ adapter })
+  if (singleton.client !== null) return singleton.client
+  const connectionString = readEnv('DATABASE_URL')
+  if (connectionString === undefined) {
+    throw new Error(
+      'DATABASE_URL is not set. Rialto keeps accounts, routes and access tokens in Postgres; ' +
+        'start the postgres service via .devcontainer/compose.yaml and copy .env.example to .env.'
+    )
   }
+  const client = new PrismaClient({
+    adapter: new PrismaPg({
+      connectionString,
+      connectionTimeoutMillis: CONNECT_TIMEOUT_MS,
+      query_timeout: QUERY_TIMEOUT_MS
+    })
+  })
+  singleton.client = client
   return client
-}
-
-// Exposed only for tests that need to swap in a fresh client (e.g. after
-// truncating tables between cases). Never call this in app code.
-export function __resetPrismaClientForTests(): void {
-  client = null
 }

@@ -1,0 +1,225 @@
+/**
+ * Route planning, target filtering, and request-log recording for the router.
+ */
+import type { ClientToken } from '@/core/auth'
+import {
+  type CanonicalChatRequest,
+  type CanonicalUsage,
+  GatewayError,
+  type InboundSurfaceId,
+  totalTokens
+} from '@/core/ir'
+import type { RateLimiter } from '@/core/rate-limit'
+import {
+  type Account,
+  type Modality,
+  type ModelRoute,
+  type ModelRouteTarget,
+  type Prisma,
+  Vendor
+} from '@/generated/prisma/client'
+import { logger } from '@/logger'
+import { IMAGE_VENDORS, isSdkVendor } from './sdk'
+
+export type RouteWithTargets = ModelRoute & { targets: ModelRouteTarget[] }
+export type RequestLogEntry = Prisma.RequestLogCreateManyInput
+
+export interface GatewayStore {
+  findRoute: (modelName: string) => Promise<RouteWithTargets | null>
+  listEnabledRoutes: () => Promise<ModelRoute[]>
+  saveLog: (entry: RequestLogEntry) => Promise<void>
+}
+
+export type Target = Pick<ModelRouteTarget, 'vendor' | 'accountId' | 'upstreamModel'>
+
+export interface Plan {
+  /** null when the client named a vendor and no route covers the model. */
+  route: ModelRoute | null
+  targets: Target[]
+}
+
+/** Gemini SDKs write "models/<name>" where the others write the bare name. */
+export const bareModelName = (model: string): string => model.replace(/^models\//, '')
+
+const VENDORS: readonly Vendor[] = Object.values(Vendor)
+
+const enabledTargets = (route: RouteWithTargets): Target[] =>
+  route.targets.filter(({ enabled }) => enabled).sort((a, b) => a.priority - b.priority)
+
+const noSuchModel = (model: string): GatewayError =>
+  new GatewayError('model_not_found', `The model ${model} does not exist or is not enabled.`)
+
+export const planFor = async (store: GatewayStore, model: string): Promise<Plan> => {
+  const canonical = bareModelName(model)
+  // The full name first: names of routes may contain a slash themselves.
+  const exact = await store.findRoute(canonical)
+  if (exact !== null) {
+    if (!exact.enabled) throw noSuchModel(model)
+    return { route: exact, targets: enabledTargets(exact) }
+  }
+  const vendor = VENDORS.find((name) => canonical.startsWith(`${name}/`))
+  if (vendor === undefined) throw noSuchModel(model)
+  const bare = canonical.slice(vendor.length + 1)
+  if (bare.length === 0) throw noSuchModel(model)
+  const route = await store.findRoute(bare)
+  if (route === null) return { route, targets: [{ vendor, accountId: null, upstreamModel: bare }] }
+  // A disabled route stays disabled under its longer name.
+  if (!route.enabled) throw noSuchModel(model)
+  return { route, targets: enabledTargets(route).filter((target) => target.vendor === vendor) }
+}
+
+const hasTools = (request: CanonicalChatRequest): boolean => request.tools !== undefined && request.tools.length > 0
+
+const hasMultimodalOrToolHistory = (request: CanonicalChatRequest): boolean =>
+  request.messages.some((message) => {
+    if (message.role === 'tool') return true
+    if (typeof message.content === 'string') return false
+    return message.content.some(
+      (part) => part.type === 'file' || part.type === 'tool-call' || part.type === 'tool-result'
+    )
+  })
+
+const imageChatTargets = (route: ModelRoute, targets: Target[], request: CanonicalChatRequest): Target[] => {
+  if (request.surface !== 'gemini-generate') {
+    throw new GatewayError('invalid_request', 'This model generates images; call /v1/images/generations.')
+  }
+  const geminiOnly = targets.filter(
+    ({ vendor, upstreamModel }) => vendor === 'gemini' && !upstreamModel.startsWith('imagen-')
+  )
+  if (geminiOnly.length === 0 && targets.length > 0) {
+    throw new GatewayError(
+      'invalid_request',
+      'This image model cannot be called through generateContent; call /v1/images/generations.'
+    )
+  }
+  if (hasTools(request) && !route.supportsTools) {
+    throw new GatewayError('invalid_request', 'This model does not support tools.')
+  }
+  return geminiOnly
+}
+
+export const chatTargets = ({ route, targets }: Plan, request: CanonicalChatRequest, hasCli: boolean): Target[] => {
+  // Gemini's own clients make images through generateContent, which only
+  // Gemini chat/image models (never OpenAI image models or Imagen) can serve.
+  if (route?.modality === 'image') return imageChatTargets(route, targets, request)
+  const usable = targets.filter(({ vendor }) => hasCli || isSdkVendor(vendor))
+  const needsTools = hasTools(request)
+  if (!needsTools && !hasMultimodalOrToolHistory(request)) return usable
+  const sdkOnly = targets.filter(({ vendor }) => isSdkVendor(vendor))
+  if (sdkOnly.length === 0 && targets.length > 0) {
+    throw new GatewayError(
+      'invalid_request',
+      needsTools
+        ? 'Tools are not supported on CLI harness targets; configure an API key target for this model.'
+        : 'Multimodal inputs and tool history are not supported on CLI harness targets; configure an API key target for this model.'
+    )
+  }
+  if (needsTools && route?.supportsTools === false) {
+    throw new GatewayError('invalid_request', 'This model does not support tools.')
+  }
+  return sdkOnly
+}
+
+export const imageTargets = ({ route, targets }: Plan): Target[] => {
+  const usable = targets.filter(({ vendor }) => IMAGE_VENDORS.some((known) => known === vendor))
+  if (route?.modality === 'chat' || (usable.length === 0 && targets.length > 0)) {
+    throw new GatewayError('invalid_request', 'This model does not generate images.')
+  }
+  return usable
+}
+
+// ------------------------------------------------------------- usage & log
+
+export const ZERO_USAGE: CanonicalUsage = {
+  inputTokens: 0,
+  outputTokens: 0,
+  cacheReadTokens: 0,
+  cacheWriteTokens: 0,
+  reasoningTokens: 0
+}
+
+export const addUsage = (a: CanonicalUsage, b: CanonicalUsage): CanonicalUsage => ({
+  inputTokens: a.inputTokens + b.inputTokens,
+  outputTokens: a.outputTokens + b.outputTokens,
+  cacheReadTokens: a.cacheReadTokens + b.cacheReadTokens,
+  cacheWriteTokens: a.cacheWriteTokens + b.cacheWriteTokens,
+  reasoningTokens: a.reasoningTokens + b.reasoningTokens
+})
+
+export interface Call {
+  token: Pick<ClientToken, 'id'>
+  signal: AbortSignal
+  model: string
+  surface: InboundSurfaceId
+  modality: Modality
+  startedAtMs: number
+}
+
+/** Who answered, or was the last to refuse. */
+export interface Attempt {
+  target: Target
+  account: Account | null
+  failoverCount: number
+  startedAtMs: number
+}
+
+export interface Outcome {
+  status: number
+  errorCode: string | null
+  usage?: CanonicalUsage
+}
+
+/** The client hung up. nginx's status for it; there is no standard one. */
+export const ABANDONED: Outcome = { status: 499, errorCode: null }
+
+export const failureOf = ({ status, code }: GatewayError): Outcome => ({ status, errorCode: code })
+
+// The vendors' usual rates relative to uncached input. Routes only store
+// one input price, and charging cached tokens in full would overstate a
+// long coding session several times over.
+const CACHE_READ_RATE = 0.1
+const CACHE_WRITE_RATE = 1.25
+
+const costOf = (route: ModelRoute | null, usage: CanonicalUsage): number | null => {
+  if (route === null || route.inputPer1M === null || route.outputPer1M === null) return null
+  const input = usage.inputTokens + usage.cacheReadTokens * CACHE_READ_RATE + usage.cacheWriteTokens * CACHE_WRITE_RATE
+  return (input * route.inputPer1M + usage.outputTokens * route.outputPer1M) / 1_000_000
+}
+
+interface RecorderDeps {
+  store: Pick<GatewayStore, 'saveLog'>
+  limiter: Pick<RateLimiter, 'recordTokens'>
+  now: () => number
+}
+
+export const createRecorder = ({ store, limiter, now }: RecorderDeps, call: Call, route: ModelRoute | null) => {
+  return ({ target, account, failoverCount }: Attempt, { status, errorCode, usage }: Outcome): void => {
+    if (usage !== undefined) limiter.recordTokens(call.token.id, totalTokens(usage))
+    const entry: RequestLogEntry = {
+      accessTokenId: call.token.id,
+      accountId: account === null ? null : account.id,
+      vendor: target.vendor,
+      requestedModel: call.model,
+      upstreamModel: target.upstreamModel,
+      surface: call.surface,
+      modality: call.modality,
+      status,
+      failoverCount,
+      ...(usage !== undefined && {
+        inputTokens: usage.inputTokens,
+        outputTokens: usage.outputTokens,
+        cacheReadTokens: usage.cacheReadTokens,
+        cacheWriteTokens: usage.cacheWriteTokens,
+        costUsd: costOf(route, usage)
+      }),
+      durationMs: now() - call.startedAtMs,
+      errorCode
+    }
+    // Not awaited: an answer must not wait for, or fail on, its log line.
+    store.saveLog(entry).catch((err: unknown) => {
+      logger.error({ err, requestedModel: call.model }, 'could not save a request log entry')
+    })
+  }
+}
+
+export type Recorder = ReturnType<typeof createRecorder>

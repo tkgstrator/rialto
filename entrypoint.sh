@@ -11,19 +11,16 @@
 # already gates this on `postgres: condition: service_healthy`.
 set -e
 
-# The @openai/codex dev package is not in the runtime image, so its
-# version is baked at build time; codex-credentials reads it via this
-# env (falls back internally if unset).
-if [ -f /app/.codex-cli-version ]; then
-  CODEX_CLI_VERSION="$(cat /app/.codex-cli-version)"
-  export CODEX_CLI_VERSION
-fi
-
 # prisma is a runtime dependency (installed locally; prisma.config.ts
 # imports `prisma/config`), so this resolves the local, lockfile-pinned
 # CLI — no network fetch.
 echo "[entrypoint] applying prisma migrations (migrate deploy)..."
-bunx prisma migrate deploy
+if ! bunx prisma migrate deploy; then
+  echo "[entrypoint] ERROR: prisma migrate deploy failed." >&2
+  echo "[entrypoint] Rialto v4 requires a fresh PostgreSQL database; in-place upgrades from v3 databases are not supported." >&2
+  echo "[entrypoint] Provision an empty database (or reset the Postgres volume) and restart." >&2
+  exit 1
+fi
 echo "[entrypoint] migrations applied; starting server"
 
 exec "$@"

@@ -7,52 +7,33 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      redis:
-        condition: service_healthy
+    # Reaps what the vendor CLIs leave behind; the server is not an init.
+    init: true
     environment:
-      DATABASE_URL: postgres://postgres:password@postgres:5432/rialto
-      REDIS_URL: redis://redis:6379
-      # Optional break-glass key for /api/*. Nothing is generated when it is
-      # unset; /v1/* takes the access tokens you issue on the Access tokens
-      # page, never this key.
-      # APIKEY: change-me
-      # Speech (/v1/audio/speech, /v1/audio/voices) is relayed to the TTS
-      # server named here, reached by its service name on this network.
-      # Unset, those paths answer 503. See docs/guides/tts-relay.md.
-      # RIALTO_TTS_URL: http://irodori-tts:8000
+      DATABASE_URL: ${DATABASE_URL:-postgres://postgres:password@postgres:5432/rialto}
+      # Encrypts stored account credentials; the server does not start without
+      # it. Generate one with `openssl rand -base64 32` and keep it: a
+      # different value cannot read what is already stored.
+      RIALTO_MASTER_KEY: ${RIALTO_MASTER_KEY:?set it to the output of openssl rand -base64 32}
+      # Opens /api/*, sent as `Authorization: Bearer <token>`, or via
+      # Cloudflare Access (ACCESS_TEAM_DOMAIN + ACCESS_AUD), or loopback
+      # requests when RIALTO_TRUST_LOCAL=true.
+      RIALTO_ADMIN_TOKEN: ${RIALTO_ADMIN_TOKEN:-}
+      ACCESS_TEAM_DOMAIN: ${ACCESS_TEAM_DOMAIN:-}
+      ACCESS_AUD: ${ACCESS_AUD:-}
+      RIALTO_TRUST_LOCAL: ${RIALTO_TRUST_LOCAL:-}
+      # How many requests each of claude, codex and agy serves at once; the
+      # rest wait. Every one of them is a process of a few hundred MB.
+      # RIALTO_HARNESS_CONCURRENCY: 4
     ports:
-      # The server listens on the envelope PORT (default 3456). Map it to
-      # whatever host port you want.
+      # The server listens on PORT (default 3456). Map it to whatever host
+      # port you want.
       - "3456:3456"
-      # Codex OAuth callback. OpenAI's client whitelists exactly
-      # http://localhost:1455/auth/callback, so this one cannot be remapped:
-      # the consent page sends the browser to :1455 on the machine the
-      # BROWSER runs on. Publishing it makes the sign-in complete by itself
-      # when you browse from the Docker host, and binding to the host's own
-      # loopback keeps a credential-minting endpoint off the LAN.
-      #
-      # Drop this line if you reach Rialto from another machine or through a
-      # tunnel — the port cannot help there. Sign in via Providers ->
-      # Connect and paste the dead redirect URL into the box the wizard
-      # shows; the exchange runs server-side from the pasted code.
-      - "127.0.0.1:1455:1455"
     volumes:
-      # Bind-mount the config envelope so config.json is
-      # readable/editable on the host. Adjust the container path to the
-      # image user's home if it is not /root.
-      #
-      # Upgrading from a pre-rename deployment: this used to be
-      # `./ccr-config:/root/.claude-code-router`. Rename the host
-      # directory once (`mv ccr-config rialto-config`) — the in-container
-      # copy from the old home cannot help here, because the old path is
-      # only ever a mount point.
-      - ./rialto-config:/root/.rialto
-      # Claude / Codex subscription credentials, so subscription-mode
-      # providers (claude-code, codex) can authenticate. Read-write
-      # because the Codex token is refreshed in place. Drop these if you
-      # only use api_key providers.
-      - ${HOME}/.claude:/root/.claude
-      - ${HOME}/.codex:/root/.codex
+      # The CLI accounts' sign-ins, one private directory per account. These
+      # are live credentials: keep the directory out of backups you share and
+      # out of Git.
+      - ./rialto-data:/data
     restart: unless-stopped
 
   postgres:
@@ -69,19 +50,7 @@ services:
       timeout: 5s
       retries: 5
       start_period: 10s
-
-  redis:
-    image: redis:8.6.3
-    command: ["redis-server", "--appendonly", "yes"]
-    volumes:
-      - redis_data:/data
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-      start_period: 5s
+    restart: unless-stopped
 
 volumes:
   postgres_data:
-  redis_data:

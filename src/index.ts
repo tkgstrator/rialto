@@ -1,247 +1,35 @@
+/**
+ * Server entry for dev and production.
+ *
+ * In dev, @hono/vite-dev-server imports this module and forwards the API
+ * paths to it. In production Bun runs it and serves the default export.
+ * Migrations are not run here: entrypoint.sh applies them first.
+ */
 import 'dotenv/config'
-import { OpenAPIHono } from '@hono/zod-openapi'
-import { HTTPException } from 'hono/http-exception'
-import { ZodError } from 'zod'
-import { accessCheckRoute } from './api/access-check/route'
-import { accessLog } from './api/access-log'
-import { tokenFoldersRoute } from './api/access-tokens/folders'
-import { accessTokensRoute } from './api/access-tokens/route'
-import { adminAuth, inboundProxyAuth } from './api/api-key-auth'
-import { catalogRoute } from './api/catalog/route'
-import { codexMcpRoute } from './api/codex-mcp/route'
-import { configRoute } from './api/config/route'
-import { healthRoute } from './api/health/route'
-import { identityRoute } from './api/identity/route'
-import { inboundSurfacesRoute } from './api/inbound-surfaces/route'
-import { logsRoute } from './api/logs/route'
-import { modelProviderPrioritiesRoute } from './api/models/provider-priorities/route'
-import { modelsRoute } from './api/models/route'
-import { modelTestRoute } from './api/models/test/route'
-import { modelTestAllRoute } from './api/models/test-all/route'
-import { oauthRoute } from './api/oauth/route'
-import { overviewRoute } from './api/overview/route'
-import { plansRoute } from './api/plans/route'
-import { providerModelRoute } from './api/providers/[name]/models/[model]/route'
-import { providerByNameRoute } from './api/providers/[name]/route'
-import { customProviderRoute } from './api/providers/custom/route'
-import { providerPrioritiesRoute } from './api/providers/priorities'
-import { providersRoute } from './api/providers/route'
-import { providersTestRoute } from './api/providers/test/route'
-import { refreshModelsRoute } from './api/refresh-models/route'
-import { requestLogsRoute } from './api/request-logs/route'
-import { scrapePricesRoute } from './api/scrape-prices/[vendor]/route'
-import { storageRoute } from './api/storage/route'
-import { subscriptionsRoute } from './api/subscriptions/route'
-import { transformersRoute } from './api/transformers/route'
-import { updateCheckRoute } from './api/update/check/route'
-import { updatePerformRoute } from './api/update/perform/route'
-import { usageCostHistoryRoute } from './api/usage/cost/history/route'
-import { usageCostRoute } from './api/usage/cost/route'
-import { usageHistoryRoute } from './api/usage/history/route'
-import { usageRoute } from './api/usage/route'
-import { audioRoute } from './api/v1/audio'
-import { countTokensRoute } from './api/v1/count-tokens'
-import { v1ModelsRoute } from './api/v1/models-list'
-import { v1Route } from './api/v1/route'
-import { geminiModelsRoute } from './api/v1beta/models-list'
-import { INBOUND_MOUNT_PREFIXES } from './llms/inbound/surfaces'
-import { logger, syncLoggerFromEnv } from './logger'
-import { startAuthHealthCheck } from './services/auth-health-job'
-import { readAccessConfig } from './services/cloudflare-access'
-import { initConfig, initDir } from './services/config/envelope'
-import { migrateHomeDir } from './services/config/migrate-home-dir'
-import { captureModelCapabilities } from './services/model-capability-service'
-import { startRoutingScheduler } from './services/routing-scheduler'
-import { startUsageCapture } from './services/usage-job'
-import { CODEX_MCP_PATH } from './shared/codex-mcp'
-import { APP_VERSION } from './version'
+import { isAdminAccessConfigured } from './core/auth'
+import { readMasterKey } from './core/crypto'
+import { readEnv, readPort } from './core/env'
+import { startQuotaCollector } from './gateway/harnesses/quota'
+import { logger } from './logger'
+import { createServer } from './server'
 
-// Hono root. Backend routes live under src/api/<path>/route.ts (one
-// Hono sub-app per file, Next.js-style) and are mounted here. The
-// /v1/* LLM proxy is served natively by v1Route, which drives the
-// absorbed llms router + transformer pipeline directly (no Fastify).
-//
-// Single entry for both dev and prod: in dev, @hono/vite-dev-server
-// imports this module and only forwards /api/* + /v1/* to app.fetch
-// (everything else is Vite-served). In prod, Bun runs this file
-// directly and consumes the default export's { port, fetch, idleTimeout }.
-// The SPA + static-asset handlers below are registered only when
-// ./dist/index.html exists, so dev (no build output) skips them safely.
-//
-// DB schema + first-run seed rows are NOT created here — that's the
-// job of `prisma migrate deploy` + `prisma db seed`, which entrypoint.sh
-// runs before exec'ing this process (or `bun db:migrate` locally).
-
-// Carry a pre-rename ~/.claude-code-router over to ~/.rialto before
-// anything reads or creates the new home. This has to be the first
-// statement: the migration is idempotent by "the destination already
-// exists", so any earlier mkdir of ~/.rialto — initDir(), or the
-// logger's first file write — would make the copy a permanent no-op and
-// silently start the operator on an empty configuration.
-//
-// Skipped when RIALTO_HOME_DIR pins the home elsewhere: ~/.rialto is
-// then not the directory being read, so moving into it would only
-// litter the operator's home.
-if (process.env.RIALTO_HOME_DIR === undefined) {
-  await migrateHomeDir()
+// Stops the boot when the key is missing or malformed, rather than failing
+// on the first account someone adds or uses.
+readMasterKey()
+if (readEnv('RIALTO_MASTER_KEY') === undefined) {
+  logger.warn('RIALTO_MASTER_KEY is not set; using the insecure development key')
 }
-await initDir()
-const envelope = await initConfig()
-// Re-apply LOG_LEVEL to the already-initialised logger: the pino
-// instance is constructed at import time before initConfig() has
-// mirrored config.json's LOG_LEVEL onto process.env.
-syncLoggerFromEnv()
-// Nothing can reach /api/* when the local exemption is switched off and
-// Cloudflare Access is not configured: there is no admin secret to fall
-// back on. Said once at boot, because the UI itself can only answer 401.
-if (process.env.RIALTO_TRUST_LOCAL === 'false' && readAccessConfig() === null) {
+if (!isAdminAccessConfigured()) {
   logger.warn(
-    'RIALTO_TRUST_LOCAL=false and Cloudflare Access is not configured — nothing can reach /api/*. Set ACCESS_TEAM_DOMAIN and ACCESS_AUD, or unset RIALTO_TRUST_LOCAL.'
+    'Nothing can reach /api: set ACCESS_TEAM_DOMAIN and ACCESS_AUD, RIALTO_ADMIN_TOKEN, or RIALTO_TRUST_LOCAL=true'
   )
 }
-// Fire-and-forget: never block server boot on Redis. The job setup
-// is resilient and registers the BullMQ schedule once Redis is reachable;
-// it has its own per-process guard so HMR re-evaluation is a no-op.
-void startUsageCapture()
-// Same pattern: periodically re-probe each subscription account and
-// persist its authStatus so the UI can flag accounts that need
-// re-authentication.
-void startAuthHealthCheck()
-// Record what any subscription model still lacks (context window, effort
-// levels, Claude's thinking-off settings). Two indexed queries when
-// nothing is missing; the first boot after an upgrade fills in the models
-// already switched on, which no toggle or refresh would otherwise revisit.
-void captureModelCapabilities()
-// Routing scheduler. It publishes the quota snapshot the failover path
-// reads — whether a provider's subscription accounts are all spent and
-// when they come back — and the pace adaptive reasoning effort follows.
-// Every subscription request consults it, so it always runs.
-startRoutingScheduler()
 
-const app = new OpenAPIHono()
+const app = createServer()
 
-// Gate everything that hits the paid subscriptions or mutates config.
-// /api/* admits a browser on this machine or a verified Cloudflare Access
-// assertion, and nothing else; /v1/* admits issued access tokens only.
-// The static SPA at `/` stays open so a refused browser can still load
-// /access-denied and read why.
-//
-// The OAuth callback lives at the root path `/callback` (not under
-// /api/*) because Anthropic's OAuth client only whitelists the
-// loopback `http://localhost:<port>/callback` pattern. It is therefore
-// naturally outside this gate; CSRF protection lives on the single-use
-// `state` issued at POST /api/oauth/initiate/* (still gated).
-// Access log runs BEFORE the auth gates so 401s from them are
-// visible too — otherwise a wrong-key probe leaves no trace at all.
-// GET /health mounts BEFORE the auth middleware and BEFORE the SPA
-// catch-all so uptime probes hit a machine-readable JSON body without
-// carrying a credential. Registered here (not inside the /api/* tree) so
-// the outer accessLog / auth gates don't apply to it.
-app.route('/', healthRoute)
-
-app.use('/api/*', accessLog)
-app.use('/api/*', adminAuth)
-// Proxy front door. The prefixes and the credential convention behind
-// each path both come from the inbound-surface registry, so adding a
-// surface does not mean remembering to name its path here — which is
-// exactly the omission that used to leave a new surface either
-// unauthenticated or authenticated by the wrong convention.
-for (const prefix of INBOUND_MOUNT_PREFIXES) {
-  app.use(prefix, accessLog)
-  app.use(prefix, inboundProxyAuth)
-}
-// The Codex MCP server. Logged here like the proxy; its gate lives on its
-// own POST route (src/api/codex-mcp/auth.ts), because the image download
-// under it is authorized by its URL, not a token.
-app.use(CODEX_MCP_PATH, accessLog)
-app.use(`${CODEX_MCP_PATH}/*`, accessLog)
-
-app.onError((err, c) => {
-  if (err instanceof ZodError) {
-    return c.json({ success: false as const, error: { type: 'validation_error' as const, issues: err.issues } }, 400)
-  }
-  if (err instanceof HTTPException) {
-    return err.getResponse()
-  }
-  logger.error({ err }, 'unhandled route error')
-  return c.json(
-    {
-      success: false as const,
-      error: { type: 'internal_error', message: err.message }
-    },
-    500
-  )
-})
-
-// Each sub-app declares its own absolute /api/... paths, so mount them
-// at root. OpenAPIHono.route() also merges their OpenAPI registries.
-app.route('/', configRoute)
-app.route('/', logsRoute)
-app.route('/', transformersRoute)
-app.route('/', subscriptionsRoute)
-app.route('/', usageRoute)
-app.route('/', usageHistoryRoute)
-app.route('/', usageCostRoute)
-app.route('/', usageCostHistoryRoute)
-app.route('/', updateCheckRoute)
-app.route('/', updatePerformRoute)
-app.route('/', catalogRoute)
-app.route('/', refreshModelsRoute)
-app.route('/', providersRoute)
-app.route('/', customProviderRoute)
-app.route('/', providerByNameRoute)
-app.route('/', providerModelRoute)
-app.route('/', providersTestRoute)
-app.route('/', modelsRoute)
-app.route('/', modelProviderPrioritiesRoute)
-app.route('/', providerPrioritiesRoute)
-app.route('/', modelTestRoute)
-app.route('/', modelTestAllRoute)
-app.route('/', scrapePricesRoute)
-app.route('/', requestLogsRoute)
-app.route('/', overviewRoute)
-app.route('/', inboundSurfacesRoute)
-app.route('/', identityRoute)
-app.route('/', accessTokensRoute)
-app.route('/', tokenFoldersRoute)
-app.route('/', plansRoute)
-app.route('/', accessCheckRoute)
-app.route('/', storageRoute)
-app.route('/', oauthRoute)
-
-// OpenAI-compat GET /v1/models — mounted BEFORE v1Route so the wildcard
-// POST handler inside v1Route never has a chance to swallow it.
-app.route('/', v1ModelsRoute)
-// Gemini-native GET /v1beta/models (ListModels) and /v1beta/models/:model
-// (GetModel). GET only, so it cannot collide with the surface's POST mount.
-app.route('/', geminiModelsRoute)
-// Anthropic POST /v1/messages/count_tokens — same ordering requirement:
-// v1Route's `/v1/*` fail-closed lane would answer 404 for it otherwise.
-app.route('/', countTokensRoute)
-// /v1/audio/speech and /v1/audio/voices, relayed to the TTS server — same
-// ordering requirement again.
-app.route('/', audioRoute)
-// Native /v1/* LLM proxy — drives the llms pipeline without Fastify.
-app.route('/', v1Route)
-// Codex MCP server (/codex) and its image downloads (/codex/files/:key).
-app.route('/', codexMcpRoute)
-
-// OpenAPI spec endpoint — useful for tooling and the generated docs.
-app.doc('/api/openapi.json', {
-  openapi: '3.1.0',
-  info: { title: 'Rialto API', version: APP_VERSION }
-})
-
-// SPA + static fallback for production runs (Bun serving the built
-// single-file index.html). Vite handles the SPA in dev, and dist/
-// doesn't exist there, so we skip registration entirely when the build
-// output is missing. Registration order matters: this is attached
-// AFTER every API route, so it can never shadow them or strip auth.
-//
-// Gated on `typeof Bun !== 'undefined'` because @hono/vite-dev-server
-// imports this module in Vite's Node-based SSR runtime, where the Bun
-// global is missing and `hono/bun`'s SSG submodule throws at evaluation
-// time. The dynamic import keeps that submodule out of the Node load path.
+// The built SPA. Registered last, so it can never shadow an API route, and
+// only under Bun: Vite serves the SPA in dev, and `hono/bun` cannot be
+// loaded in the Node runtime Vite uses.
 if (typeof Bun !== 'undefined') {
   const indexHtmlFile = Bun.file('./dist/index.html')
   if (await indexHtmlFile.exists()) {
@@ -250,25 +38,27 @@ if (typeof Bun !== 'undefined') {
     const indexHtml = await indexHtmlFile.text()
     app.get('/*', (c) => c.html(indexHtml))
   }
+  if (import.meta.main) {
+    const collector = startQuotaCollector()
+    const state = { stopping: false }
+    const shutdown = (): void => {
+      if (state.stopping) return
+      state.stopping = true
+      void collector.stop().finally(() => process.exit(0))
+    }
+    process.once('SIGTERM', shutdown)
+    process.once('SIGINT', shutdown)
+  }
 }
 
-// Bun's per-request idle timeout defaults to 10s and kills any socket
-// that goes quiet for that long. LLM calls routinely think for far
-// longer than 10s before the first token, so the default makes Bun
-// abort live requests with "request timed out after 10 seconds". 255
-// is Bun's maximum; lower values just reintroduce the cutoff. The
-// envelope key is in ms — convert to seconds and clamp to 1..255.
-const idleTimeout = envelope.API_TIMEOUT_MS
-  ? Math.min(Math.max(1, Math.round(envelope.API_TIMEOUT_MS / 1000)), 255)
-  : 255
-
-// Bun auto-serves a default export of `{ port, fetch }`. Vite's
-// dev-server only looks at `.fetch`, so the extra fields are harmless
-// in dev. PORT comes from the schema-parsed envelope (default 3456),
-// so any in-app feature that builds a self URL from it matches the
-// port Bun actually bound.
 export default {
-  port: envelope.PORT,
-  idleTimeout,
+  port: readPort(),
+  // Seconds, and Bun's maximum. The default of 10 cuts off models that
+  // think for longer than that before their first token.
+  idleTimeout: 255,
+  // Bytes. Room for a few base64 images, short of exhausting memory.
+  maxRequestBodySize: 64 * 1024 * 1024,
+  // Bun passes its server as the second argument, which is how
+  // core/local-request.ts learns the peer address.
   fetch: app.fetch
 }

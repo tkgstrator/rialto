@@ -1,12 +1,12 @@
-// Rialto's Postgres-backed config store.
+// Rialto v4's Postgres store. The column comments here are the data-model
+// documentation.
 //
-// The upstreams a request can be sent to:
-//   - Provider: one row per LLM provider account (api_base_url + api_key)
-//   - Model:    one row per model name, child of Provider
-// Everything else here is the archive behind Activity and Overview, the
-// subscription accounts and their observed quota, and issued credentials.
-// A request goes to the provider that serves the model it names; there is
-// no routing table.
+//   - Account:              one upstream credential a request can be sent with
+//   - ModelRoute / Target:  the model names clients may ask for, and which
+//                           vendors serve each one, in order
+//   - AccessToken:          credentials issued to clients of the gateway
+//   - RequestLog:           one row per finished request
+//   - AccountQuotaSnapshot: quota readings over time, for charts
 //
 // Prisma 7: the datasource URL lives in prisma.config.ts (passed via a
 // driver adapter), not in this file.
@@ -20,680 +20,182 @@ datasource db {
   provider = "postgresql"
 }
 
-// Outcome of the last real-inference connectivity test for a Model.
-//   - unknown: never tested (or test reset)
-//   - ok:      the vendor returned a successful minimal completion
-//   - fail:    the vendor rejected the request / errored
-enum ModelTestStatus {
-  unknown
-  ok
-  fail
+// Where an Account's credential lives.
+//   - api_key:     in `secretEnc`, sent straight to the vendor's API
+//   - cli_harness: in the vendor CLI's own config directory (`configDir`);
+//                  Rialto drives the CLI and never holds the credential
+enum AccountKind {
+  api_key
+  cli_harness
 }
 
-// Outcome of the last real auth probe for a SubAccount (token refresh +
-// upstream profile/usage fetch). Distinct from expiresAt, which for
-// Claude is an auto-refreshed access-token expiry and for Codex is the
-// subscription end date — neither reliably signals "auth is dead".
-//   - unknown: never probed (or reset)
-//   - live:    the probe authenticated successfully
-//   - invalid: the probe failed — the account needs re-authentication
+enum Vendor {
+  anthropic
+  openai
+  gemini
+  openai_compat
+  claude_cli
+  codex_cli
+  agy_cli
+}
+
+// Outcome of the last real authentication against the upstream.
+//   - unknown: never tried since the credential was set
+//   - live:    the upstream accepted the credential
+//   - invalid: the upstream refused it; excluded from selection until an
+//              operator signs in again
 enum AuthStatus {
   unknown
   live
   invalid
 }
 
-// How a Provider authenticates against its upstream API.
-//   - api_key:      legacy mode; the stored apiKey is sent via Bearer / x-api-key.
-//   - subscription: reuses Claude CLI's OAuth credentials at
-//     ~/.claude/.credentials.json. The token never lands in the DB —
-//     the server reads the file at request time.
-enum AuthMode {
-  api_key
-  subscription
+enum Modality {
+  chat
+  image
 }
 
-// Wire format of a Provider's chat endpoint, used to shape the
-// connectivity test (and, later, the proxy). Always explicitly set per
-// provider by the seed — there is no runtime fallback, so the value in
-// the DB is authoritative. e.g. codex only speaks the OpenAI Responses
-// API, not /chat/completions.
-enum ApiStyle {
-  openai_chat
-  openai_responses
-  anthropic
-  gemini
-  // Google AI Pro / Ultra and Code Assist Standard / Enterprise: a Gemini
-  // body sent to cloudcode-pa.googleapis.com/v1internal with the account's
-  // Cloud project wrapped around it.
-  gemini_code_assist
+model Account {
+  id                  String      @id @default(uuid())
+  name                String      @unique
+  kind                AccountKind
+  vendor              Vendor
+  enabled             Boolean     @default(true)
+  // Lower is tried first. Accounts that share a priority are ordered by how
+  // much quota they have left (src/core/account-pool.ts).
+  priority            Int         @default(100)
+  // Required in practice for openai_compat; an override for the others.
+  baseUrl             String?
+  // AES-256-GCM under RIALTO_MASTER_KEY (src/core/crypto.ts). Null for
+  // cli_harness accounts.
+  secretEnc           String?
+  // The CLI's config directory. Null for api_key accounts.
+  configDir           String?
+  authStatus          AuthStatus  @default(unknown)
+  authError           String?
+  authCheckedAt       DateTime?
+  // Not selected before this moment. A past value means the same as null.
+  cooldownUntil       DateTime?
+  cooldownReason      String?
+  // Drives the back-off when the upstream names no retry time. Reset to 0
+  // by the first success.
+  consecutiveFailures Int         @default(0)
+  // Latest quota reading, shaped by AccountQuotaSchema in
+  // src/core/account-pool.ts. Null when the vendor reports none.
+  quotaJson           Json?
+  quotaUpdatedAt      DateTime?
+  createdAt           DateTime    @default(now())
+  updatedAt           DateTime    @updatedAt
+
+  snapshots AccountQuotaSnapshot[]
+
+  @@index([vendor, enabled, priority])
 }
 
-model Provider {
-  id                   String              @id @default(cuid())
-  name                 String              @unique
-  displayName          String?
-  organizationId       String?
-  workspaceId          String?
-  projectId            String?
-  routingPriority      Int?
-  apiBaseUrl           String
-  // Null means "unset" — the user hasn't supplied a key yet (fresh
-  // seed) or has cleared it. An empty string is never stored; "no key"
-  // is always NULL so the wire shape and UI stay consistent.
-  apiKey               String?
-  authMode             AuthMode            @default(api_key)
-  // Request shape for this provider's chat endpoint. Seeded explicitly
-  // for every provider; the default only covers a row created before
-  // the seed runs.
-  apiStyle             ApiStyle            @default(openai_chat)
-  // Whether this provider is offered for requests at all. This used to be
-  // `providerEnabled` inside a free-form `transformer` JSONB blob, which
-  // meant the one question the request path asks most often could not be
-  // filtered or indexed in SQL. The blob is gone: its other two tenants
-  // were a derived view of `Model.enabled` (`_disabledModels`, rebuilt on
-  // read and stripped before write, so never really stored) and the OAuth
-  // credential the pipeline grafts on at request time (never persisted,
-  // and a column would have written a live secret to disk).
-  //
-  // Defaults true because the blob's absence meant "enabled" — only an
-  // explicit `providerEnabled: false` turned a provider off.
-  enabled              Boolean             @default(true)
-  // No account is designated. A subscription provider's accounts are all
-  // candidates; which one serves a request is decided per request by
-  // session-account-router, and "can this provider authenticate" is asked
-  // of the accounts as a set (shared/subscription-credential.ts). The
-  // dropped `activeSubscriptionAccountId` made both answers hostage to
-  // one promoted row.
-  subscriptionAccounts SubAccount[]        @relation("ProviderSubscriptionAccounts")
-  models               Model[]
-  createdAt            DateTime            @default(now())
-  updatedAt            DateTime            @updatedAt
-}
-
-model SubAccount {
-  id                 String     @id @default(cuid())
-  providerId         String
-  provider           Provider   @relation("ProviderSubscriptionAccounts", fields: [providerId], references: [id], onDelete: Cascade)
-  sourcePath         String
-  // User-facing on/off switch. Only enabled accounts are candidates for
-  // the request-time picker, so a disabled row is ignored at request
-  // time even though its tokens remain on disk.
-  enabled            Boolean    @default(true)
-  label              String
-  userName           String?
-  userEmail          String?
-  userId             String?
-  accountId          String?
-  plan               String?
-  rateLimitTier      String?
-  // Expiry of the stored access token. Refreshed in place whenever the
-  // grant rotates. Codex derives it from the token's own `exp` claim, so
-  // a row written before this column meant that is self-correcting.
-  expiresAt          DateTime?
-  // When the paid subscription itself lapses — Codex only, read from the
-  // id_token's `chatgpt_subscription_active_until`. Kept apart from
-  // expiresAt: conflating them made every near-expiry refresh check
-  // conclude an hour-long access token was good for months.
-  subscriptionEndsAt DateTime?
-  scopes             Json?
-  // The Cloud project the account is onboarded to on the Code Assist
-  // backend. Google provisions one for managed plans (AI Pro / Ultra) at
-  // connect time; a Standard / Enterprise seat supplies the operator's own.
-  // Null for Claude / Codex accounts, and for a Google account that has not
-  // been onboarded yet.
-  codeAssistProjectId String?
-  // Encrypted token payloads. Plain tokens are never persisted.
-  accessTokenEnc     String?
-  refreshTokenEnc    String?
-  idTokenEnc         String?
-  // Monthly subscription price in USD, derived from the plan at sync
-  // time (e.g. claude max → 100, codex pro → 200). Null when the plan
-  // is unknown or free.
-  monthlyPriceUsd    Float?
-  // Last auth-probe outcome + timestamps. authCheckedAt is set on every
-  // probe; authError holds the latest failure reason for display. The
-  // periodic auth-health job and the manual profile sync both write these.
-  authStatus         AuthStatus @default(unknown)
-  authCheckedAt      DateTime?
-  authError          String?
-  lastSyncedAt       DateTime   @default(now())
-  createdAt          DateTime   @default(now())
-  updatedAt          DateTime   @updatedAt
-
-  usage SubAccountUsage[]
-  quota SubAccountQuota?
-
-  @@unique([providerId, sourcePath])
-  @@index([providerId])
-}
-
-// Latest-state per-account rate-limit window snapshot. One row per
-// (subAccountId, metric) pair, upserted by the usage poller every 5 min.
-// Distinct from UsageSnapshot (time-series, aggregated across accounts)
-// — this is the per-account current state the router consults to avoid
-// 429s: an account is treated as exhausted on a window when
-// `percent >= 100` and `resetAt` is still in the future.
-model SubAccountUsage {
-  id           String     @id @default(cuid())
-  subAccountId String
-  subAccount   SubAccount @relation(fields: [subAccountId], references: [id], onDelete: Cascade)
-  // Window key — claude.five_hour, claude.seven_day,
-  // claude.seven_day_sonnet, claude.seven_day_opus, codex.primary,
-  // codex.secondary. Same metric format as UsageSnapshot.
-  metric       String
-  // 0-100 utilization at the most recent poll.
-  percent      Float
-  // Wall-clock time the window resets. Null means the upstream omitted
-  // it (treat as unknown — never blocks routing).
-  resetAt      DateTime?
-  updatedAt    DateTime   @updatedAt
-
-  @@unique([subAccountId, metric])
-  @@index([subAccountId])
-}
-
-// Latest quota state per SubAccount, one row per account (upserted by
-// the routing-scheduler collector). Horizontal layout so the scheduler
-// reads a whole account's state in one row; SubAccountUsage (vertical,
-// per-metric) stays as-is for its existing readers.
-//
-// Unit convention: this deployment's upstreams (Claude oauth/usage,
-// Codex wham/usage) only report percentages, so `*Used` holds the
-// observed utilization pct and `*Limit` is fixed at 100. If a future
-// source reports absolute counts, the same columns hold counts and the
-// ratio stays valid.
-model SubAccountQuota {
-  id           String     @id @default(cuid())
-  subAccountId String     @unique
-  subAccount   SubAccount @relation(fields: [subAccountId], references: [id], onDelete: Cascade)
-
-  // 5h rolling window (claude.five_hour / codex.primary).
-  fiveHourUsed          Float?
-  fiveHourLimit         Float?
-  fiveHourResetAt       DateTime?
-  // Codex reports the actual window length on the wire; Claude is a
-  // fixed 5h. Stored so drainTarget() never has to guess.
-  fiveHourWindowSeconds Int?
-
-  // Weekly window (claude.seven_day / codex.secondary).
-  weeklyUsed          Float?
-  weeklyLimit         Float?
-  weeklyResetAt       DateTime?
-  weeklyWindowSeconds Int?
-
-  // Claude per-model weekly_scoped rows, keyed by scopedMetricKey slug:
-  // { "fable": { "used": 42, "limit": 100, "resetAt": "..." }, ... }.
-  // JSONB because the model set is dictated by the upstream response.
-  scopedWindows Json?
-
-  // Last observed rate-limit event on any model of this account,
-  // written by the reactive 429 path (fire-and-forget).
-  lastRateLimitedAt   DateTime?
-  lastRateLimitStatus Int?
-  // Parsed Retry-After (seconds) from the 429 response, when present.
-  lastRetryAfterSec   Int?
-  // Reserved for a future api_key path: subscription (OAuth) responses
-  // do not carry rate-limit remaining headers, so these stay null in
-  // Phase 1. Kept on the schema so the collector can start writing
-  // them without another migration if upstream behaviour changes.
-  headerRemaining     Float?
-  headerResetAt       DateTime?
-
-  // Banked rate-limit resets (Codex only), from wham/usage's
-  // `rate_limit_reset_credits`. Available is what the account holds;
-  // applicable is how many the vendor would accept now, which is 0 while
-  // no window is spent. Null for Claude accounts and before first read.
-  resetCreditsAvailable  Int?
-  resetCreditsApplicable Int?
-
-  // When the collector last completed a successful upstream refresh for
-  // this account. Stale detection: now - quotaRefreshedAt > 3 * TTL_MS.
-  quotaRefreshedAt DateTime?
-  updatedAt        DateTime  @updatedAt
-}
-
-// Retired: the scheduler publishes quota, not weights, and nothing reads or
-// writes this table any more; left for a later contract migration. Was the audit log of
-// scheduler weight adjustments, one row per (tick, target) whose
-// published weight changed. Pruned after 14 days from the tick
-// path, mirroring UsageSnapshot's retention pattern.
-model RoutingWeightChange {
-  id         String   @id @default(cuid())
-  target     String // "providerName,modelName"
-  fromWeight Float
-  toWeight   Float
-  // Machine slug, i18n-able on the UI side: quota_drop /
-  // quota_recovered / error_rate / reset_soon / probe_floor /
-  // hold_guard / stale_quota / unknown_budget / no_quota_kind.
-  reason     String
-  tickAt     DateTime
-  createdAt  DateTime @default(now())
-
-  @@index([createdAt])
-  @@index([target, createdAt])
-}
-
-model Model {
-  id                String                  @id @default(cuid())
-  providerId        String
-  provider          Provider                @relation(fields: [providerId], references: [id], onDelete: Cascade)
-  name              String
-  // Whether this model is offered for requests / tested. Authoritative
-  // (replaces the old provider.transformer._disabledModels list).
-  // Defaults false, and every row a refresh or a connect creates is
-  // written false: only the operator switches a model on, so a release
-  // never starts serving traffic by itself.
-  enabled           Boolean                 @default(false)
-  // Per-model request-shape override. A single api_key provider (e.g.
-  // openai) hosts both chat models and Responses-only models (codex
-  // family), so the provider-level apiStyle isn't granular enough.
-  // Null means "use the provider's apiStyle"; set explicitly (seeded)
-  // for the models that need a different endpoint.
-  apiStyle          ApiStyle?
-  // Retired: nothing writes or reads it any more; left for a later
-  // contract migration. Was the manual tier override used by the
-  // quota-aware preference selector.
-  manualTier        String?
-  // Manual reasoning-effort override for OpenAI / OpenAI-Responses /
-  // Codex models. Null = pass the request through untouched (vendor
-  // default = 'medium'). Non-null values mirror the OpenAI OpenAPI
-  // ReasoningEffort enum — 'none' | 'minimal' | 'low' | 'medium' |
-  // 'high' | 'xhigh' | 'max', plus Codex's 'ultra' above 'max' — and
-  // are injected into the outgoing
-  // request's `reasoning_effort` (Chat Completions) or
-  // `reasoning.effort` (Responses) at build time. Not every reasoning
-  // model accepts every value; upstream 400s surface as request errors.
-  reasoningEffort   String?
-  // True when the vendor has marked this model as deprecated upstream.
-  // The flag is seeded from src/shared/data/deprecations.ts at
-  // boot and on the UI refresh-models action; we never delete the row
-  // because the user may still be routing to it.
-  deprecated        Boolean                 @default(false)
-  // True when the model sits under the vendor's "legacy" / older-gen
-  // pricing surface (scraped `legacy` flag). Distinct from `deprecated`:
-  // a model can be legacy-priced but not formally deprecated.
-  legacy            Boolean                 @default(false)
-  // Official per-1M-token USD prices scraped from the vendor pricing
-  // page (src/shared/data/providers/<vendor>/prices.json). A
-  // subscription-auth model gets the API price of the same model name
-  // (price-seed-service syncSubscriptionPrices), so its traffic is priced
-  // as if it had been sent with an API key. Null for a model no API
-  // vendor lists and for any api_key model the scrape didn't cover.
-  inputPer1M        Float?
-  outputPer1M       Float?
-  // USD per 1M cached-input (cache-read) tokens, scraped alongside
-  // input/output. Null when the vendor doesn't publish a cache rate.
-  cachedInputPer1M  Float?
-  // Max context window in tokens, scraped from the vendor's model
-  // pages alongside pricing. Null when the vendor doesn't publish it
-  // (older Anthropic ids absent from the comparison table, Gemini
-  // pending, subscription-only models).
-  contextWindow     Int?
-  // Last real-inference connectivity test outcome + timestamps.
-  // testCheckedAt is set on every attempt; testPassedAt only on the
-  // most recent success (kept even after a later failure so the UI can
-  // show "last passed on ..."). testError holds the latest failure
-  // reason for display.
-  testStatus        ModelTestStatus         @default(unknown)
-  testCheckedAt     DateTime?
-  testPassedAt      DateTime?
-  testError         String?
-  providerPreference ModelProviderPreference?
-  capability        ModelCapability?
-  createdAt         DateTime                @default(now())
-  updatedAt         DateTime                @updatedAt
-
-  @@unique([providerId, name])
-  @@index([providerId])
-}
-
-// One position in the global preference for a bare model name shared by
-// multiple providers. The model FK removes a stale choice when that model
-// disappears; writes verify the stored name still matches the model row.
-// A missing preference is intentionally ambiguous, not an implicit first
-// provider based on database or catalog order.
-model ModelProviderPreference {
-  modelId   String @id
-  model     Model  @relation(fields: [modelId], references: [id], onDelete: Cascade)
-  modelName String
-  priority  Int
-
-  @@unique([modelName, priority])
-}
-
-// What a subscription model (claude-code, codex) accepts, read once. A
-// model id is a pinned snapshot, so its context window, effort levels and
-// `thinking` settings never change; only its price and whether it is
-// listed at all do, and those stay on the refresh. A row here means the
-// vendor's model list has been read for this model: the context window
-// went to Model.contextWindow at the same moment, where every reader
-// already looks, and no refresh overwrites it afterwards.
-// See src/services/model-capability-service.ts.
-model ModelCapability {
-  modelId              String    @id
-  model                Model     @relation(fields: [modelId], references: [id], onDelete: Cascade)
-  // Effort levels the upstream accepts, low to high, from the vendor's
-  // own list (Anthropic GET /v1/models `capabilities.effort`, Codex
-  // `supported_reasoning_levels`). Empty = the model takes no effort.
-  // Validated by Zod, kept strings so a new level is a code change.
-  efforts              String[]
-  // Claude Code only: the efforts each "thinking off" setting was accepted
-  // with, where 'default' is a request that sends no effort. Neither the
-  // catalog nor /v1/models says whether a model takes `disabled` or
-  // `between_tools` (Sonnet 5 takes only the first, Sonnet 5.5 only the
-  // second), so each pair is sent to count_tokens, which validates them
-  // without running inference. Probed only once the model is switched on;
-  // thinkingProbedAt null = not probed, and `thinking` then goes upstream
-  // untouched.
-  thinkingProbedAt     DateTime?
-  thinkingDisabled     String[]  @default([])
-  thinkingBetweenTools String[]  @default([])
-  recordedAt           DateTime  @default(now())
-}
-
-// One row per client session. The id is the raw session token from
-// the upstream client (Codex: thread_id, Claude Code: x-claude-session-id).
-// Using the external ID as PK avoids a surrogate key round-trip on every
-// request: the proxy can upsert by id without fetching first.
-model Session {
-  id          String       @id
-  createdAt   DateTime     @default(now())
-  updatedAt   DateTime     @updatedAt
-  // Archive (soft-delete) marker. Non-null hides the session from the
-  // History list, but its RequestLog rows stay so cost/usage totals are
-  // preserved. Reset to null when the session receives new activity, so a
-  // resumed session reappears in the list. Never physically deleted here.
-  archivedAt  DateTime?
-  // First-observed inbound wire type for this session: 'anthropic',
-  // 'openai' or 'gemini' (the `inboundType` of the surface it arrived
-  // on — see src/llms/inbound/surfaces.ts). Set once on the first
-  // request that carries an inboundType and never overwritten, so a
-  // subsequent OpenAI-compat request that happens to reuse a Claude Code
-  // session id (rare, but possible) does not silently flip the tag. Null
-  // for pre-migration sessions. Deliberately a plain nullable TEXT and
-  // not a Postgres enum: the set of wire formats grows with the surface
-  // registry, and an enum would make each new one a DDL migration and a
-  // deploy-order hazard for no read-side benefit.
-  inboundType String?
-  // Bounded plain text of the first user input, used to identify sessions.
-  firstUserInput String?
-  logs        RequestLog[]
-  messages    Message[]
-}
-
-// Historical chat turns, kept for existing installations and retention.
-
-model Message {
-  id        String   @id @default(cuid())
-  sessionId String
-  session   Session  @relation(fields: [sessionId], references: [id], onDelete: Cascade)
-  role      String
-  content   Json
-  createdAt DateTime @default(now())
-
-  @@index([sessionId, createdAt])
-}
-
-// Per-LLM-request stats: one row per upstream call that reaches the provider.
-// Stored for the History view (model, tokens, cost, cache).
-// No message content is ever stored here.
-
-// Which billing method serves a token. A `_first` mode moves on to the other
-// method after a 429/503 and an `_only` mode never does; there is no separate
-// fallback flag, because a preferred method that may not fall back is `_only`.
-enum TokenProviderMode {
-  system
-  subscription_only
-  api_key_only
-  subscription_first
-  api_key_first
-}
-
-model AccessTokenFolder {
-  id                      String              @id @default(cuid())
-  name                    String
-  parentId                String?
-  parent                  AccessTokenFolder?  @relation("TokenFolderTree", fields: [parentId], references: [id], onDelete: Restrict)
-  children                AccessTokenFolder[] @relation("TokenFolderTree")
-  defaultPlanId           String?
-  defaultPlan             Plan?               @relation(fields: [defaultPlanId], references: [id], onDelete: SetNull)
-  defaultProviderMode     TokenProviderMode   @default(system)
-  tokens                  AccessToken[]
-
-  @@index([parentId])
-  @@index([defaultPlanId])
-}
-
-// A credential a client presents to /v1/*.
-//
-// Replaces the single envelope APIKEY for machine traffic. The plaintext
-// is shown once at issue time and never stored — only its sha256 — so a
-// database read cannot hand out working credentials. `prefix` is the
-// visible first characters, enough to tell two tokens apart in a list
-// without being enough to use.
-//
-// Scoping is the reason this is a table rather than a longer key:
-// `surfaces` pins a token to the inbound surfaces it may call, and `plan`
-// says which models it may use and how much it may spend.
-model AccessToken {
-  id           String                   @id @default(cuid())
-  name         String
-  tokenHash    String                   @unique
-  prefix       String
-  // InboundSurface ids this token may call. Empty = every surface.
-  //
-  // A list rather than a single id because one client legitimately speaks
-  // more than one: Codex uses /v1/responses and /v1/chat/completions, so
-  // pinning it to either meant the other 401'd and the only way out was
-  // an unscoped token — which is the scoping turned off, not narrowed.
-  surfaces     String[]
-  lastUsedAt   DateTime?
-  requestCount Int                      @default(0)
-  // When the secret behind this row was last replaced. Null means it is
-  // still the one issued at createdAt. Rotation keeps the row — the id,
-  // the name, the scope and every RequestLog pointing at it — and swaps
-  // only tokenHash/prefix, so createdAt stops being the age of the
-  // current credential and this becomes the field that answers it.
-  rotatedAt    DateTime?
-  // Revoking a token deletes the row; there is no revoked state. The
-  // RequestLog rows it authenticated keep its id (not a foreign key), so
-  // they still group as one client after it is gone.
-  expiresAt    DateTime?
-  createdAt    DateTime                 @default(now())
-  // The plan this token spends under: which models it may use and how
-  // much it may spend per 5-hour and 7-day window. Null = unrestricted, as
-  // operator-issued tokens have always been. Referenced rather than
-  // copied, so editing a plan reaches every token on it at their next
-  // request. Restrict, because a plan deleted from under its tokens would
-  // silently lift their limits.
-  planId       String?
-  plan         Plan?                    @relation(fields: [planId], references: [id], onDelete: Restrict)
-  usageWindows AccessTokenUsageWindow[]
-
-  folderId         String?
-  folder           AccessTokenFolder? @relation(fields: [folderId], references: [id], onDelete: Restrict)
-  restrictModels   Boolean            @default(false)
-  allowedModels    String[]           @default([])
-  providerMode     TokenProviderMode  @default(system)
-  // Models that pick their own billing method: [{ model, mode }],
-  // validated by ModelProviderRulesSchema (src/schemas/domain/access-token.ts).
-  // `model` is the bare name, so one rule covers the subscription and the API
-  // key that both serve it; a model not listed follows providerMode.
-  // JSON rather than a table because the rules are only
-  // ever read and written whole, with the token, and are never queried by
-  // model. Folders have no counterpart: rules belong to the token.
-  modelProviderRules Json             @default("[]")
-
-  @@index([planId])
-  @@index([folderId])
-}
-
-// What a token on it may spend. `models` is the allow-list of
-// `provider,model` ids. A request naming one of them goes to it, a request
-// naming any other model is refused with 403, and a request naming no
-// model at all goes to `defaultModel`.
-model Plan {
-  id                    String              @id @default(cuid())
-  name                  String              @unique
-  models                String[]
-  // Always one of `models`; the service refuses a plan where it is not.
-  defaultModel          String
-  // USD spent per usage window at Rialto pricing. Null means no limit.
-  // Subscription calls count at the API price of the same model.
-  fiveHourSpendLimitUsd Float?
-  sevenDaySpendLimitUsd Float?
-  tokens                AccessToken[]
-  tokenFolders          AccessTokenFolder[]
-  createdAt             DateTime            @default(now())
-  updatedAt             DateTime            @updatedAt
-}
-
-// One token's usage in one window, the ledger behind a plan's limits.
-//
-// Windows work like the subscription quotas rather than sliding: a window
-// opens at the first request counted while none is open, and everything
-// in it is forgotten once `startedAt` + its length ('5h' or '7d') has
-// passed — the next request then opens a fresh one. So a row is only
-// "the current window" while it has not expired; an expired row is left
-// in place and overwritten by the next admission, never read as usage.
-//
-// Rows exist only for tokens on a plan with at least one limit; the
-// admin reset deletes them.
-model AccessTokenUsageWindow {
-  accessTokenId String
-  accessToken   AccessToken @relation(fields: [accessTokenId], references: [id], onDelete: Cascade)
-  // '5h' or '7d', validated by UsageWindowSchema.
-  window        String
-  startedAt     DateTime
-  // Completions admitted in this window.
-  requests      Int         @default(0)
-  // USD priced so far. Added after each call completes, so the request
-  // that crosses a spend limit finishes and the next one is refused.
-  costUsd       Float       @default(0)
-
-  @@id([accessTokenId, window])
-}
-
-// Per-surface settings.
-//
-// One row per InboundSurface; a surface with no row has no denied targets.
-model InboundSurfaceConfig {
-  id            String   @id @default(cuid())
-  surface       String   @unique
-  // `provider,model` pairs a caller may NOT name on this surface. A deny
-  // list rather than an allow list because the rule is "anything enabled
-  // is nameable": an empty array is exactly that behaviour, so a model
-  // added to a provider later stays reachable without anyone editing a
-  // list.
-  //
-  // Distinct from `Model.enabled`, which is whether the provider serves
-  // the model at all — that one is shared by every surface. This is per
-  // surface.
-  deniedTargets String[] @default([])
+model ModelRoute {
+  id            String   @id @default(uuid())
+  // The name clients send in `model`.
+  modelName     String   @unique
+  enabled       Boolean  @default(true)
+  modality      Modality @default(chat)
+  supportsTools Boolean  @default(true)
+  // USD per million tokens. Null means the price is unknown, which is not
+  // the same as free: RequestLog.costUsd stays null too.
+  inputPer1M    Float?
+  outputPer1M   Float?
+  createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
+
+  targets ModelRouteTarget[]
+}
+
+model ModelRouteTarget {
+  id            String     @id @default(uuid())
+  routeId       String
+  route         ModelRoute @relation(fields: [routeId], references: [id], onDelete: Cascade)
+  vendor        Vendor
+  // Pins the target to one account; null means any account of `vendor`.
+  // Not a foreign key: a pin whose account is gone must match nothing, not
+  // turn into "any account" and move the spend somewhere unexpected.
+  accountId     String?
+  // The model name sent upstream, which may differ from the route's.
+  upstreamModel String
+  // Lower is tried first.
+  priority      Int        @default(100)
+  enabled       Boolean    @default(true)
+
+  @@unique([routeId, vendor, upstreamModel])
+}
+
+model AccessToken {
+  id             String    @id @default(uuid())
+  name           String
+  // SHA-256 of the token. The plaintext is shown once, at issue.
+  tokenHash      String    @unique
+  // First characters of the plaintext, to tell tokens apart in a list.
+  prefix         String
+  // Explicit rather than "allowedModels is non-empty", so that removing the
+  // last model from a restricted token denies everything instead of
+  // allowing everything.
+  restrictModels Boolean   @default(false)
+  allowedModels  String[]  @default([])
+  // Requests / tokens per sliding minute. Null means no limit.
+  rpmLimit       Int?
+  tpmLimit       Int?
+  lastUsedAt     DateTime?
+  requestCount   Int       @default(0)
+  // When the secret was last replaced. Null: still the one from createdAt.
+  rotatedAt      DateTime?
+  expiresAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
 }
 
 model RequestLog {
-  id                 String   @id @default(cuid())
-  sessionId          String
-  session            Session  @relation(fields: [sessionId], references: [id])
-  provider           String
-  model              String
-  // What the client (Claude Code) asked for in body.model, and the
-  // scenario the request was recorded under. Every request is
-  // "passthrough" now; rows written while scenario routing existed carry
-  // its scenario (default / think / longContext), and older ones a
-  // requested tier (fable / opus / sonnet / haiku / other). Both null
-  // for rows written before this landed (backfill is not possible — the
-  // original request is gone), so readers treat null as "untracked".
-  // `model`/`provider` above stay the actual upstream target.
-  requestedModel     String?
-  scenario           String?
-  // Whether the request carried a <RIALTO-SUBAGENT-MODEL> tag. Null for
-  // rows written before this column landed (untracked); true / false
-  // thereafter. Kept nullable so a reader can distinguish "no data" from
-  // "data says agent".
-  isSubagent         Boolean?
-  // Which wire format the client came in on: 'anthropic' for
-  // /v1/messages (Claude Code), 'openai' for /v1/chat/completions and
-  // /v1/responses, 'gemini' for /v1beta/models/*. Null for rows written
-  // before this landed (untracked). Persisted so the History view can
-  // filter by inbound type without re-parsing anything from the payload.
-  // Nullable TEXT rather than an enum, for the reason on Session above.
-  inboundType        String?
-  // Which inbound surface the request arrived on, as an
-  // `InboundSurface.id` slug (see src/llms/inbound/surfaces.ts). Finer
-  // than `inboundType`: /v1/chat/completions and /v1/responses are both
-  // 'openai' but are separate surfaces with their own settings, and
-  // Overview / Activity break traffic down per surface. Null on rows
-  // written before this landed (untracked, not backfillable).
-  surface            String?
-  // Which AccessToken served the request, when one did. Null for rows
-  // written before tokens existed, and for traffic on the since-removed
-  // envelope bootstrap token. Not a foreign key: a token may be
-  // deleted outright, and losing the attribution is worse than keeping
-  // a dangling id that still tells you the requests came from one
-  // client.
-  accessTokenId      String?
-  // Which subscription account served the request: the one the OAuth
-  // transformer resolved for the attempt that succeeded. Null for
-  // api_key providers and for rows written before this landed. Not a
-  // foreign key, for the same reason as accessTokenId: an account can be
-  // removed, and its history is still worth attributing to one account.
-  subAccountId       String?
-  // The reasoning effort the request actually carried to the upstream, read
-  // from the outbound body after Auto / manual overrides were applied, so
-  // it is what the vendor was told rather than what the client asked for.
-  // Null when neither the client nor Rialto set one (the vendor's own
-  // default applied), when the upstream's wire format has no effort field
-  // Rialto reads (Gemini), and for rows written before this landed — the
-  // outbound body is gone, so backfill is not possible. Nullable TEXT
-  // rather than an enum, for the reason on `inboundType` above: a vendor
-  // adding a new level (`ultra` was one) should not be a DDL migration.
-  reasoningEffort    String?
-  inputTokens        Int      @default(0)
-  outputTokens       Int      @default(0)
-  cacheReadTokens    Int      @default(0)
-  cacheWriteTokens   Int      @default(0)
-  // The part of cacheWriteTokens written with a 1-hour TTL — included in
-  // it, not added. Priced at 2x input against 1.25x for the 5-minute
-  // TTL; zero for vendors that do not split cache writes by TTL.
-  cacheWrite1hTokens Int      @default(0)
-  totalInputTokens   Int      @default(0)
-  cacheHitPct        Int      @default(0)
-  durationMs         Int      @default(0)
-  status             Int      @default(200)
-  createdAt          DateTime @default(now())
+  id               String   @id @default(uuid())
+  // Neither id is a foreign key: deleting a token or an account must not
+  // delete, or lose the attribution of, what it already spent.
+  accessTokenId    String?
+  accountId        String?
+  // Who served the request, after any failover.
+  vendor           Vendor
+  requestedModel   String
+  upstreamModel    String
+  // An InboundSurfaceId (src/core/ir.ts). TEXT rather than an enum so a new
+  // surface is not a migration.
+  surface          String
+  modality         Modality @default(chat)
+  // The HTTP status the client was answered with.
+  status           Int
+  // Attempts that failed before the one recorded here.
+  failoverCount    Int      @default(0)
+  // Uncached input only; the total is input + cacheRead + cacheWrite.
+  inputTokens      Int      @default(0)
+  outputTokens     Int      @default(0)
+  cacheReadTokens  Int      @default(0)
+  cacheWriteTokens Int      @default(0)
+  // Null when the route has no price.
+  costUsd          Float?
+  durationMs       Int
+  // A GatewayErrorCode (src/core/ir.ts); null on success.
+  errorCode        String?
+  createdAt        DateTime @default(now())
 
   @@index([createdAt])
-  @@index([sessionId])
-  @@index([provider, model])
-  @@index([surface, createdAt])
-  // Overview's per-account weekly / 30-day aggregates filter by
-  // subAccountId first and then by createdAt; the compound index lets
-  // them land on a single range scan instead of a 30-day scan filtered
-  // row by row.
-  @@index([subAccountId, createdAt])
+  @@index([accessTokenId, createdAt])
+  @@index([accountId, createdAt])
+  @@index([requestedModel, createdAt])
 }
 
-// Time series of per-account subscription windows. `metric` is the
-// window key (e.g. claude.five_hour, codex.primary); `percent` is the
-// vendor's unmodified use. `projectedPct` is the pace at capture time,
-// nullable when too early or missing a reset/length. Older aggregate
-// rows have no account, weight or forecast and cannot be reconstructed.
-// Keep account ids without an FK so deleting a credential retains history.
-model UsageSnapshot {
-  id           String    @id @default(cuid())
-  provider     String
-  metric       String
-  percent      Float
-  resetAt      DateTime?
-  subAccountId String?
-  planWeight   Float?
-  projectedPct Float?
-  capturedAt   DateTime  @default(now())
+model AccountQuotaSnapshot {
+  id             String    @id @default(uuid())
+  accountId      String
+  account        Account   @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  // Which of the vendor's quota windows, e.g. "5h" or "7d".
+  windowKey      String
+  utilizationPct Float
+  resetAt        DateTime?
+  capturedAt     DateTime  @default(now())
 
-  @@index([provider, metric, capturedAt])
-  @@index([capturedAt])
+  @@index([accountId, windowKey, capturedAt])
 }
