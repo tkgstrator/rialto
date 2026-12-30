@@ -11,7 +11,6 @@ import { isIP } from 'node:net'
 import { readEnv } from '@/core/env'
 import { kindOfAddress } from '@/core/ip-policy'
 import { GatewayError } from '@/core/ir'
-import type { Account } from '@/generated/prisma/client'
 import { logger } from '@/logger'
 
 export type Fetch = (input: string | URL | Request, init?: RequestInit) => Promise<Response>
@@ -167,8 +166,8 @@ export const createGuardedFetch = (overrides: Partial<GuardedFetchDeps> = {}): F
 const guardedFetch = createGuardedFetch()
 
 /** The vendors' own addresses are constants here and need no checking. */
-export const fetchFor = ({ baseUrl }: Pick<Account, 'baseUrl'>): Fetch =>
-  baseUrl === null || baseUrl.trim().length === 0 ? patientFetch : guardedFetch
+export const fetchFor = ({ baseUrl }: { baseUrl?: string | null }): Fetch =>
+  baseUrl === undefined || baseUrl === null || baseUrl.trim().length === 0 ? patientFetch : guardedFetch
 
 // Bun's `fetch` type also has a `preconnect` property nobody calls.
 export const asFetch = (send: Fetch): typeof fetch =>

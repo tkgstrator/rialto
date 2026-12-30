@@ -14,11 +14,9 @@ import { bareModelName } from '@/core/model-name'
 import { pendingWrites } from '@/core/pending-writes'
 import type { RateLimiter } from '@/core/rate-limit'
 import { isApiKeyVendor, VENDORS } from '@/core/vendors'
-import type { Account, Modality, ModelRoute, ModelRouteTarget, Prisma, Vendor } from '@/generated/prisma/client'
+import type { Account, Modality, ModelRoute, ModelRouteTarget, Prisma } from '@/generated/prisma/client'
 import { logger } from '@/logger'
-import { outputRefusal } from './harnesses/contract'
-import { vendorRefusal } from './harnesses/vendor-gate'
-import { IMAGE_VENDORS, requestRefusal } from './sdk'
+import { getProvider } from './providers'
 
 export type RouteWithTargets = ModelRoute & { targets: ModelRouteTarget[] }
 export type RequestLogEntry = Prisma.RequestLogCreateManyInput
@@ -97,23 +95,12 @@ export const planFor = async (store: GatewayStore, model: string): Promise<Plan>
 
 const hasTools = (request: CanonicalChatRequest): boolean => request.tools !== undefined && request.tools.length > 0
 
-const hasMultimodalOrToolHistory = (request: CanonicalChatRequest): boolean =>
-  request.messages.some((message) => {
-    if (message.role === 'tool') return true
-    if (typeof message.content === 'string') return false
-    return message.content.some(
-      (part) => part.type === 'file' || part.type === 'tool-call' || part.type === 'tool-result'
-    )
-  })
-
 const imageChatTargets = (route: ModelRoute, targets: Target[], request: CanonicalChatRequest): Target[] => {
   if (request.surface !== 'gemini-generate') {
     throw new GatewayError('invalid_request', 'This model generates images; call /v1/images/generations.')
   }
-  const geminiOnly = targets.filter(
-    ({ vendor, upstreamModel }) => vendor === 'gemini' && !upstreamModel.startsWith('imagen-')
-  )
-  if (geminiOnly.length === 0 && targets.length > 0) {
+  const servable = targets.filter(({ vendor, upstreamModel }) => getProvider(vendor).supportsImageChat(upstreamModel))
+  if (servable.length === 0 && targets.length > 0) {
     throw new GatewayError(
       'invalid_request',
       'This image model cannot be called through generateContent; call /v1/images/generations.'
@@ -122,24 +109,7 @@ const imageChatTargets = (route: ModelRoute, targets: Target[], request: Canonic
   if (hasTools(request) && !route.supportsTools) {
     throw new GatewayError('invalid_request', 'This model does not support tools.')
   }
-  return geminiOnly
-}
-
-const cliRefusal = (request: CanonicalChatRequest): string | null => {
-  if (hasTools(request)) {
-    return 'Tools are not supported on CLI harness targets; configure an API key target for this model.'
-  }
-  if (hasMultimodalOrToolHistory(request)) {
-    return 'Multimodal inputs and tool history are not supported on CLI harness targets; configure an API key target for this model.'
-  }
-  return outputRefusal(request)
-}
-
-/** Why a vendor cannot answer the request the way it asks; null when it can. */
-const refusalOf = (request: CanonicalChatRequest, vendor: Vendor): string | null => {
-  if (isApiKeyVendor(vendor)) return requestRefusal(request, vendor)
-  const disabled = vendorRefusal(vendor)
-  return disabled === null ? cliRefusal(request) : disabled
+  return servable
 }
 
 /**
@@ -148,7 +118,7 @@ const refusalOf = (request: CanonicalChatRequest, vendor: Vendor): string | null
  * client is told why instead of getting an answer that ignores its terms.
  */
 const capableTargets = (targets: Target[], request: CanonicalChatRequest): Target[] => {
-  const judged = targets.map((target) => ({ target, refusal: refusalOf(request, target.vendor) }))
+  const judged = targets.map((target) => ({ target, refusal: getProvider(target.vendor).refuseTarget(request) }))
   const capable = judged.filter(({ refusal }) => refusal === null).map(({ target }) => target)
   if (capable.length > 0) return capable
   // What a CLI says is to add an API key target; one that is there says more.
@@ -170,7 +140,7 @@ export const chatTargets = ({ route, targets }: Plan, request: CanonicalChatRequ
 }
 
 export const imageTargets = ({ route, targets }: Plan): Target[] => {
-  const usable = targets.filter(({ vendor }) => IMAGE_VENDORS.some((known) => known === vendor))
+  const usable = targets.filter(({ vendor }) => getProvider(vendor).supportsImages)
   if (route?.modality === 'chat' || (usable.length === 0 && targets.length > 0)) {
     throw new GatewayError('invalid_request', 'This model does not generate images.')
   }

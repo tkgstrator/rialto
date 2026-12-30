@@ -20,9 +20,9 @@ export const apiKeyOf = (account: Pick<Account, 'id' | 'secretEnc'>): string => 
  * Always explicit. Left out, the SDKs read OPENAI_BASE_URL and the like,
  * and would send a stored key wherever the environment points.
  */
-export const baseUrlOf = (account: Pick<Account, 'id' | 'baseUrl'>, fallback?: string): string => {
-  const configured = account.baseUrl === null ? '' : account.baseUrl.trim()
-  if (configured.length > 0) return configured
+export const baseUrlOf = (account: { id: string; baseUrl?: string | null }, fallback?: string): string => {
+  const configured = account.baseUrl?.trim()
+  if (configured !== undefined && configured.length > 0) return configured
   if (fallback === undefined) throw misconfigured(`account ${account.id} has no base URL`)
   return fallback
 }
