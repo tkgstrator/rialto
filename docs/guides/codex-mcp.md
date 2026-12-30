@@ -1,3 +1,6 @@
+> [!WARNING]
+> Archived v3 documentation — this feature was removed in Rialto v4. See [README.md](../../README.md) for current v4 documentation.
+
 # Codex MCP サーバー（`/codex`）
 
 Rialto に登録した Codex サブスクリプションを、MCP サーバーとして HTTP で公開する。

@@ -20,6 +20,7 @@ import {
   camelKeys,
   camelKeysShallow,
   FlagSchema,
+  isRecord,
   JsonObjectSchema,
   JsonSchemaSchema,
   listOf,
@@ -228,12 +229,16 @@ const functionTool = (declared: z.infer<typeof FunctionSchema>): CanonicalTool =
   return { type: 'function', name, description: optional(description), inputSchema }
 }
 
+// Google's clients may write either case; the SDK sends the settings as they are.
+const searchTool = (settings: JSONObject): CanonicalTool => {
+  const args = camelKeys(settings)
+  return { type: 'provider', id: 'google.google_search', name: 'google_search', args: isRecord(args) ? args : {} }
+}
+
 const toTools = (tools: z.infer<typeof ToolSchema>[], allowed: string[]): CanonicalTool[] =>
   tools.flatMap(({ functionDeclarations, googleSearch }) => [
     ...functionDeclarations.filter(({ name }) => allowed.length === 0 || allowed.includes(name)).map(functionTool),
-    ...(googleSearch === undefined
-      ? []
-      : [{ type: 'provider' as const, id: 'google.google_search' as const, name: 'google_search', args: {} }])
+    ...(googleSearch === undefined ? [] : [searchTool(googleSearch)])
   ])
 
 const toToolChoice = (mode: string | null | undefined, allowed: string[]): CanonicalToolChoice | undefined => {

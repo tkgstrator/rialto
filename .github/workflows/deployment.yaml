@@ -210,11 +210,152 @@ jobs:
       - run: bunx tsc -b
       - run: RIALTO_SKIP_LIVE_TESTS=1 bun test __tests__/
 
-  build-and-push:
-    name: Build and Push
+  # Boots the image before anything is pushed: a published tag is pulled by
+  # running installs. amd64 only, the runner's own platform.
+  smoke-test:
+    name: Smoke Test Image
     needs: [change-scope, check-release, verify]
     if: >-
       ${{ !cancelled() && needs.verify.result == 'success' && (
+        (github.ref == 'refs/heads/develop' && !(needs.change-scope.result == 'success' && needs.change-scope.outputs.code_changed == 'false')) ||
+        (github.ref == 'refs/heads/master' && needs.check-release.outputs.should_release == 'true')
+      ) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: smoke-owner-password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - uses: docker/setup-buildx-action@v4
+      - name: Build the image for this runner
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: rialto:smoke
+          secrets: |
+            gh_token=${{ secrets.GH_TOKEN }}
+      - name: Boot the image against PostgreSQL
+        env:
+          IMAGE: rialto:smoke
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+          PG_PORT: ${{ job.services.postgres.ports['5432'] }}
+          PG_PASSWORD: smoke-owner-password
+          APP_DB_PASSWORD: smoke-app-password
+          APP_PORT: '3456'
+        run: |
+          set -euo pipefail
+
+          fail() {
+            echo "::error::$1"
+            exit 1
+          }
+          sql() {
+            docker exec "$PG_CONTAINER" psql -U postgres -d "$1" -v ON_ERROR_STOP=1 -tAc "$2"
+          }
+          owner_url() {
+            echo "postgres://postgres:$PG_PASSWORD@127.0.0.1:$PG_PORT/$1"
+          }
+          app_url() {
+            echo "postgres://rialto_app:$2@127.0.0.1:$PG_PORT/$1"
+          }
+
+          server_env=(
+            -e "PORT=$APP_PORT"
+            -e "RIALTO_MASTER_KEY=$(openssl rand -base64 32)"
+            -e "RIALTO_ADMIN_TOKEN=$(openssl rand -hex 32)"
+          )
+          trap 'docker rm -f rialto-smoke rialto-v3 rialto-shared > /dev/null 2>&1 || true' EXIT
+
+          # JSON as well as 200: an unknown GET is answered by the SPA's HTML
+          # with a 200.
+          expect_ok() {
+            answer=
+            for _ in $(seq 1 60); do
+              answer=$(curl -s -o /dev/null --max-time 5 -w '%{http_code} %{content_type}' \
+                "http://127.0.0.1:$APP_PORT$1") || true
+              case "$answer" in
+                '200 application/json'*)
+                  echo "$1: $answer"
+                  return
+                  ;;
+              esac
+              [ "$(docker inspect -f '{{.State.Running}}' rialto-smoke)" = true ] || break
+              sleep 2
+            done
+            docker logs rialto-smoke
+            fail "$1 did not answer 200 with JSON, last answer: $answer"
+          }
+
+          # expect_refusal <container> <message in its log> <docker run args>
+          expect_refusal() {
+            name=$1
+            message=$2
+            shift 2
+            status=0
+            log=$(timeout 120 docker run --name "$name" --network host "${server_env[@]}" "$@" "$IMAGE" 2>&1) || status=$?
+            echo "$log"
+            # 124 comes from timeout: the server started instead of refusing.
+            if [ "$status" -eq 0 ] || [ "$status" -eq 124 ]; then
+              fail "$name: expected a refusal, got exit $status"
+            fi
+            grep -Fq -- "$message" <<< "$log" || fail "$name: exit $status without '$message'"
+            echo "$name: refused with exit $status"
+          }
+
+          for db in smoke_fresh smoke_v3 smoke_shared; do
+            sql postgres "CREATE DATABASE $db"
+          done
+
+          echo '::group::Fresh database, then a restart'
+          docker run -d --init --name rialto-smoke --network host "${server_env[@]}" \
+            -e "MIGRATION_DATABASE_URL=$(owner_url smoke_fresh)" \
+            -e "DATABASE_URL=$(app_url smoke_fresh "$APP_DB_PASSWORD")" \
+            "$IMAGE"
+          expect_ok /health
+          expect_ok /ready
+          docker restart rialto-smoke
+          expect_ok /health
+          docker logs rialto-smoke
+          docker rm -f rialto-smoke
+          echo '::endgroup::'
+
+          echo '::group::A v3 database is refused untouched'
+          sql smoke_v3 'CREATE TABLE "AccessToken"(id text); CREATE TABLE "RequestLog"(id text);'
+          expect_refusal rialto-v3 'existing Rialto v3 database schema' \
+            -e "MIGRATION_DATABASE_URL=$(owner_url smoke_v3)" \
+            -e "DATABASE_URL=$(app_url smoke_v3 "$APP_DB_PASSWORD")"
+          untouched=$(sql smoke_v3 "SELECT to_regclass('public._prisma_migrations') IS NULL")
+          [ "$untouched" = t ] || fail 'the v3 database got a _prisma_migrations table'
+          echo '::endgroup::'
+
+          echo '::group::One password for both database roles is refused'
+          expect_refusal rialto-shared 'must not share the same password' \
+            -e "MIGRATION_DATABASE_URL=$(owner_url smoke_shared)" \
+            -e "DATABASE_URL=$(app_url smoke_shared "$PG_PASSWORD")"
+          echo '::endgroup::'
+
+  build-and-push:
+    name: Build and Push
+    needs: [change-scope, check-release, verify, smoke-test]
+    if: >-
+      ${{ !cancelled() && needs.verify.result == 'success' && needs.smoke-test.result == 'success' && (
         (github.ref == 'refs/heads/develop' && !(needs.change-scope.result == 'success' && needs.change-scope.outputs.code_changed == 'false')) ||
         (github.ref == 'refs/heads/master' && needs.check-release.outputs.should_release == 'true')
       ) }}

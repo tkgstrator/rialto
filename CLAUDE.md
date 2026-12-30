@@ -1,15 +1,18 @@
 # CLAUDE.md
 
-Guidance for Claude Code in this repository. Kept short on purpose: the design lives in `docs/`,
-and this file only holds what the code will not tell you.
+Guidance for Claude Code in this repository. Kept short on purpose: this file only holds what the
+code will not tell you.
 
 ## What Rialto is
 
-A routing gateway. It accepts several LLM wire formats inbound and dispatches each request to an
-upstream vendor — API keys, or Claude / Codex / Gemini subscriptions over OAuth. One package: a
-Hono server plus a React SPA built by Vite, Postgres through Prisma. There are no workspaces, no
-CLI (`package.json` has no `bin`; the old `ccr` / `rialto` commands are gone), and no
-`@musistudio/llms` dependency (absorbed into `src/llms/`).
+A self-hosted AI gateway. It accepts the Anthropic, OpenAI (Chat Completions, Responses, Images) and
+Gemini wire formats, and sends each request to an upstream account: an API key served through the
+AI SDK, or a vendor CLI (`claude`, `codex`, `agy`) signed in to a subscription. One package: a Hono
+server on Bun plus a React SPA built by Vite, Postgres through Prisma.
+
+v4 was a rewrite. `docs/architecture/`, `docs/guides/`, `docs/plan/` and `mocks/` were not rewritten
+with it and largely describe v3 (`src/llms/`, scenarios, providers, `/codex`). Check them against the
+source before relying on them; the READMEs are current.
 
 ## Rules
 
@@ -18,51 +21,49 @@ CLI (`package.json` has no `bin`; the old `ccr` / `rialto` commands are gone), a
 - **Never edit or grep `src/generated/`** — the Prisma client, which inlines the whole schema as one string.
 - **Do not start a dev server.** One is normally already running on :16175.
 - bun and bunx only, never npm / npx.
-- Code comments in English, explaining *why*. `src/prisma/schema.prisma` and `src/llms/` are the house style.
+- Code comments in English, explaining *why*. `src/prisma/schema.prisma` and `src/core/` are the house style.
 - New documentation goes under `docs/`, not the repo root.
-- `src/shared/` is bundled into the browser: nothing there may import Node built-ins, Prisma or `src/services/`.
-- There is no `@/schemas` barrel. Import from the layer: `@/schemas/domain/provider`, `@/schemas/wire/...`.
+- Files under `src/` are limited to 400 lines (`src/generated` and `src/components/ui` excepted); CI enforces it.
 
 ## Layout
 
 | Path | Contents |
 |---|---|
-| `src/index.ts` | Hono entry: `/api/*`, the inbound surfaces, `/codex`, `/health`, the OAuth `/callback` |
-| `src/api/` | One `route.ts` per endpoint, Next.js-style directories |
-| `src/llms/` | Transformers, request pipeline, router, tokenizers, inbound-surface descriptors |
-| `src/services/` | Config, OAuth, usage, routing scheduler, access tokens, model sync |
-| `src/vendors/` | Per-vendor model-list and price adapters. Never on the request path |
-| `src/schemas/` | Zod in four layers: `primitives / wire / domain / api` |
-| `src/components/rialto/` | The UI screens |
-| `src/prisma/schema.prisma` | Its column comments are the data-model documentation |
-| `__tests__/` | Mirrors `src/` |
-| `mocks/` | Human-approved static HTML mocks — the implementation target for UI work |
-| `docs/architecture/` | Inbound surfaces, routing, pipeline, request flow, testing map |
+| `src/index.ts` | Process entry: boot checks, the built SPA, `Bun.serve`, shutdown |
+| `src/server.ts` | The Hono app without side effects: `/health`, `/ready`, `/v1`, `/v1beta`, `/api` |
+| `src/core/` | The canonical request and response (`ir.ts`), auth, account pool, crypto, rate limits, errors |
+| `src/gateway/` | `routes.ts`, `router.ts` and failover; `transformers/` (wire formats), `sdk/` (API keys), `harnesses/` (CLIs) |
+| `src/api/admin/` | The admin API, mounted at `/api` |
+| `src/db/` | Prisma client and retention |
+| `src/prisma/` | `schema.prisma`, whose column comments are the data-model documentation, and migrations |
+| `src/app/`, `src/pages/` | The SPA: Usage `/`, Tokens `/tokens`, Accounts `/accounts` |
+| `__tests__/`, `e2e/` | `bun test` suites and Playwright |
 
 ## Commands
 
 ```bash
-bun run dev             # Vite on :16175 (SPA + the Hono app). Usually already running.
+bun run dev               # Vite on :16175 (SPA + the Hono app). Usually already running.
 bun run build
 bunx tsc --noEmit
+bunx tsc -p tsconfig.test.json   # also typechecks __tests__
 bunx biome check --write src __tests__
-bunx knip               # dead code
+bunx knip                 # dead code
 
-bun test                # full suite. CI runs: RIALTO_SKIP_LIVE_TESTS=1 bun test __tests__/
-bun run test            # only __tests__/lib, db, preset — NOT the full suite
-bun run test:e2e        # against the running dev server; skips itself when :16175 is down
-bun run db:migrate:test # after any Prisma migration
+bun run test              # what CI runs: RIALTO_SKIP_LIVE_TESTS=1 bun test __tests__/
+bun run test:e2e          # needs TEST_DATABASE_URL and `bun run build`; starts its own server on :16199
+bun run db:migrate:test   # after any Prisma migration
 ```
 
-- Tests that touch Postgres use the separate `rialto_test` database. If they fail with
-  `TableDoesNotExist`, that database is behind: run `bun run db:migrate:test`.
+- Tests that touch Postgres use the separate `rialto_test` database, and are skipped when
+  `TEST_DATABASE_URL` is unset. A missing table means that database is behind: run
+  `bun run db:migrate:test`.
 - `bun install` needs `GH_TOKEN` with `read:packages`: the `@qtmleap` scope comes from GitHub
   Packages (`bunfig.toml`). `.envrc` fills it from `gh auth token`.
 
 ## Code style
 
-Biome, plus GritQL rules in `biome-plugins/` (a git submodule; see its README). They report as
-warnings but are the house rules:
+Biome, plus GritQL rules in `biome-plugins/` (a git submodule; see its README) and `lint/`. They are
+the house rules, whether they report as errors or warnings:
 
 - No `??`, no `|| ''` / `|| []` style fallbacks, no `let`, no `while`, no type assertions.
 - No `new Date()` — use dayjs (`src/lib/dayjs`).
@@ -72,37 +73,33 @@ warnings but are the house rules:
 
 ## Things that are easy to get wrong
 
-- **Inbound surfaces** are one descriptor each in `src/llms/inbound/surfaces.ts`. Adding a surface
-  should mean adding one descriptor; if it takes edits in several files, knowledge has leaked out
-  of it. `docs/architecture/inbound-surfaces.md`.
-- **There is no routing.** Every surface is passthrough — the caller's `body.model` wins and the
-  upstream is picked by provider priority. `routed` mode, scenarios, lanes, tiers, TierRoute,
-  profiles, the Long context tuner and the subagent-lane switch were removed in v3. The off-plan
-  response is now 403, not a redirect to `defaultModel`. `docs/architecture/routing.md`,
-  `docs/guides/migration-v3.md`.
-- **`/codex` is not an inbound surface.** It is the Codex MCP server, reached with its own
-  `codex-mcp` token scope. `docs/guides/codex-mcp.md`.
-- **Subagent tag**: `<RIALTO-SUBAGENT-MODEL>` in the second system block is stripped on entry and
-  its presence is recorded in `RequestLog.isSubagent`; the tag's value is not read and no lane is
-  switched. The legacy `<CCR-SUBAGENT-MODEL>` spelling must stay accepted (`SUBAGENT_TAGS` in
-  `src/llms/router/request-signals.ts`).
-- **Three things are called "provider"**: the Prisma `Provider` row (an upstream you can route to),
-  `src/llms/registry/provider.ts` (the runtime registry, on the request path), and `src/vendors/`
-  (catalog and pricing only).
-- **There is no preset feature.** `src/schemas/domain/preset.ts` only holds the JSON value schemas;
-  the name is historical. Do not build on it.
+- **Every wire format goes through `src/core/ir.ts`.** A transformer decodes into it and encodes out
+  of it; upstreams and harnesses see nothing else. Do not translate one format directly into another.
+- **The model name alone decides where a request goes**: a `ModelRoute` lists targets in order.
+  `vendor/model` reaches an unrouted model only with `RIALTO_ALLOW_PASSTHROUGH=true`. There are no
+  scenarios, tiers or routing modes.
+- **CLI accounts serve text chat only.** Tools, attachments and tool history need an API key target.
+- **The browser bundle** may import `@/core/vendors`, `@/core/request-outcome` and, as types only,
+  `@/api/admin/*`. Nothing it reaches may import Node built-ins or Prisma.
+- **The server does not migrate.** `entrypoint.sh` does, and refuses a v3 database: v4 needs a fresh
+  one. The smoke test in `deployment.yaml` matches its error messages, so change both together.
 
 ## UI work
 
-Screens are built against `mocks/` and checked by screenshot diff — use the `ui-mock-diff` skill
-(`bun run mocks:css | mocks:serve | mocks:shoot | mocks:diff`). The Mock Diff Viewer is at
-http://localhost:16175/mock-diff/.
+The `ui-mock-diff` skill compares screens with `mocks/` by screenshot diff
+(`bun run mocks:css | mocks:serve | mocks:shoot | mocks:diff`). The mocks are of the v3 screens, so
+there is no approved mock for the current three.
 
-## Git flow
+## CI and Git flow
 
-- `feature → develop → master`. Feature PRs target `develop` and are squash-merged; merging into
-  `develop` deploys the development environment. Only `develop` may open a PR into `master`
-  (`pr-base-guard.yaml`); that is the release.
+- `.github/workflows/integration.yaml` checks pull requests and pushes to `develop` and `master`;
+  `Build` turns red when any job it needs, E2E included, did not pass. Documentation-only changes skip
+  the heavy jobs (`docs/development/ci-change-scope.md`).
+- `.github/workflows/deployment.yaml` publishes `:develop` from `develop`. On `master`, a
+  `package.json` version newer than the latest tag is verified, smoke-tested, published to GHCR, then
+  tagged with a GitHub Release. Nothing is triggered by a tag.
+- `feature → develop → master`. Feature PRs target `develop` and are squash-merged. Only `develop`
+  may open a PR into `master` (the `pr-base-guard` job); that is the release.
 - Commit messages follow `.commitlintrc.yaml` (`ui` and `format` are valid types); header, body and
   footer lines at most 128 characters.
 - Do not bump the version in a feature PR. Bumps are their own `chore: bump version to X.Y.Z` PR.

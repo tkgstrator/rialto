@@ -77,10 +77,10 @@ export default defineConfig({
     tailwindcss(),
     devServer({
       entry: './src/index.ts',
-      // Hono owns /api/*, /v1/*, /v1beta/* and /health. Every other path
+      // Hono owns /api/*, /v1/*, /v1beta/*, /health and /ready. Every other path
       // (the SPA, Vite's module shims, static assets) goes through Vite.
       // A backend path missing here is answered with the SPA's HTML.
-      exclude: [/^(?!\/api\/|\/v1\/|\/v1beta\/|\/health(?:\?|$)).*$/]
+      exclude: [/^(?!\/api\/|\/v1\/|\/v1beta\/|\/(?:health|ready)(?:\?|$)).*$/]
     })
   ]
 })

@@ -1,7 +1,7 @@
 {
   "name": "rialto",
   "version": "4.0.0",
-  "description": "Use Claude Code without an Anthropics account and route it to another LLM provider",
+  "description": "Self-hosted multi-provider AI gateway with OpenAI, Anthropic, and Gemini APIs",
   "scripts": {
     "dev": "vite --host --port 16175",
     "build": "vite build",

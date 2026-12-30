@@ -13,7 +13,7 @@ import { getPrismaClient } from '@/db/client'
 import type { ModelRoute, ModelRouteTarget, Prisma } from '@/generated/prisma/client'
 import { PrioritySchema } from './account-schemas'
 import type { AdminAccountStore } from './accounts'
-import { found, isUniqueViolation, parseBody } from './tokens'
+import { ExpectedVersionSchema, found, isUniqueViolation, parseBody, unlessStale } from './tokens'
 
 // --------------------------------------------------------------- schemas
 
@@ -58,7 +58,7 @@ const RouteCreateSchema = RouteFieldsSchema.extend({
   outputPer1M: PriceSchema.default(null)
 })
 
-const RoutePatchSchema = RouteFieldsSchema.partial()
+const RoutePatchSchema = RouteFieldsSchema.extend({ expectedVersion: ExpectedVersionSchema }).partial()
 
 export type ModelCreateInput = z.input<typeof RouteCreateSchema>
 export type ModelPatchInput = z.input<typeof RoutePatchSchema>
@@ -78,7 +78,8 @@ export interface ModelRouteStore {
   find: (id: string) => Promise<RouteRecord | null>
   findByName: (modelName: string) => Promise<RouteRecord | null>
   create: (data: RouteData) => Promise<RouteRecord>
-  update: (id: string, data: Partial<RouteData>) => Promise<RouteRecord>
+  /** Null when the route is no longer at `expectedVersion`. */
+  update: (id: string, data: Partial<RouteData>, expectedVersion?: number) => Promise<RouteRecord | null>
   remove: (id: string) => Promise<boolean>
 }
 
@@ -105,11 +106,20 @@ export const prismaModelRouteStore: ModelRouteStore = {
   },
   create: ({ targets, ...data }) =>
     getPrismaClient().modelRoute.create({ data: { ...data, targets: { create: targets } }, include: withTargets }),
-  update: (id, { targets, ...data }) =>
-    getPrismaClient().modelRoute.update({
-      where: { id },
-      data: { ...data, ...replaceTargets(targets) },
-      include: withTargets
+  update: (id, { targets, ...data }, expectedVersion) =>
+    getPrismaClient().$transaction(async (tx) => {
+      // First, and on its own: this locks the row, so that a concurrent edit
+      // waits here and then finds the version gone, before it touches a target.
+      const { count } = await tx.modelRoute.updateMany({
+        where: { id, version: expectedVersion },
+        data: { version: { increment: 1 } }
+      })
+      if (count === 0 && expectedVersion !== undefined) return null
+      return tx.modelRoute.update({
+        where: { id },
+        data: { ...data, ...replaceTargets(targets) },
+        include: withTargets
+      })
     }),
   remove: async (id) => (await getPrismaClient().modelRoute.deleteMany({ where: { id } })).count > 0
 }
@@ -124,6 +134,7 @@ const toRouteView = (route: RouteRecord) => ({
   supportsTools: route.supportsTools,
   inputPer1M: route.inputPer1M,
   outputPer1M: route.outputPer1M,
+  version: route.version,
   targets: [...route.targets]
     .sort((a, b) => a.priority - b.priority)
     .map((target) => ({
@@ -188,13 +199,13 @@ export const createModelRoutes = (store: ModelRouteStore, accounts: AccountLooku
   })
 
   app.patch('/:id', async (c) => {
-    const patch = await parseBody(c, RoutePatchSchema)
+    const { expectedVersion, ...patch } = await parseBody(c, RoutePatchSchema)
     const id = c.req.param('id')
     const existing = found(await store.find(id), 'model route')
     if (patch.targets !== undefined) await assertPinsMatch(accounts, patch.targets, existing.targets)
     if (patch.modelName !== undefined) await assertUniqueModelName(store, patch.modelName, id)
     try {
-      return c.json({ model: toRouteView(await store.update(id, patch)) })
+      return c.json({ model: toRouteView(unlessStale(await store.update(id, patch, expectedVersion), 'Model route')) })
     } catch (error) {
       if (isUniqueViolation(error)) throw new GatewayError('conflict', 'That model name is already in use.')
       throw error

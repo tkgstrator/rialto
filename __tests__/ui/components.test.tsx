@@ -32,6 +32,29 @@ const sampleAccount: Account = {
   updatedAt: '2026-12-30T00:00:00.000Z'
 }
 
+const sampleKeyAccount: Account = {
+  ...sampleAccount,
+  id: 'acc-2',
+  name: 'Anthropic Key',
+  kind: 'api_key',
+  vendor: 'anthropic',
+  configDir: null,
+  hasSecret: true,
+  authCheckedAt: null
+}
+
+const renderAccounts = (accounts: Account[], harnesses: Parameters<typeof AccountsTable>[0]['harnesses']): string =>
+  renderToStaticMarkup(
+    <AccountsTable
+      accounts={accounts}
+      harnesses={harnesses}
+      reload={async () => undefined}
+      onEdit={() => undefined}
+      onSignIn={() => undefined}
+      onConfirm={() => undefined}
+    />
+  )
+
 const sampleToken: Token = {
   id: 'tok-1',
   name: 'Local Dev',
@@ -53,6 +76,9 @@ const sampleLog429: RequestLogRow = {
   upstreamModel: 'claude-sonnet',
   accountId: 'acc-1',
   accessTokenId: 'tok-1',
+  vendor: 'claude_cli',
+  surface: 'anthropic',
+  modality: 'chat',
   status: 429,
   errorCode: 'rate_limit_exceeded',
   inputTokens: 120,
@@ -113,6 +139,41 @@ describe('UI component accessibility & responsive markup', () => {
     const errorLogHtml = renderToStaticMarkup(<LogStatusBadges log={sampleLog429} />)
     expect(errorLogHtml).toContain('type="button"')
     expect(errorLogHtml).toContain('aria-label="429 — View error details"')
+  })
+
+  test('AccountStatus shows an API key as Not tested, Ready or refused', () => {
+    const untested = renderToStaticMarkup(<AccountStatus account={sampleKeyAccount} />)
+    expect(untested).toContain('Not tested')
+    expect(untested).not.toContain('Ready')
+
+    const live = renderToStaticMarkup(<AccountStatus account={{ ...sampleKeyAccount, authStatus: 'live' }} />)
+    expect(live).toContain('Ready')
+
+    const refused = renderToStaticMarkup(
+      <AccountStatus account={{ ...sampleKeyAccount, authStatus: 'invalid', authError: '401 Unauthorized' }} />
+    )
+    expect(refused).toContain('aria-label="API key refused — View error details for Anthropic Key"')
+    expect(refused).not.toContain('Sign-in refused')
+  })
+
+  test('AccountsTable offers Test to API-key accounts only, in both layouts', () => {
+    const keyHtml = renderAccounts([sampleKeyAccount], undefined)
+    expect(keyHtml.split('aria-label="Test Anthropic Key"')).toHaveLength(3)
+    expect(keyHtml).not.toContain('aria-label="Sign in Anthropic Key"')
+    expect(keyHtml).not.toContain('aria-label="Probe Anthropic Key"')
+    expect(renderAccounts([sampleAccount], undefined)).not.toContain('aria-label="Test Claude CLI Main"')
+  })
+
+  test('AccountsTable reserves the CLI versions row before the versions arrive', () => {
+    const pending = renderAccounts([sampleKeyAccount], undefined)
+    expect(pending).toContain('aria-label="Installed CLI harnesses"')
+    expect(pending).toContain('min-h-[28px]')
+    expect(pending).not.toContain('Not installed')
+
+    const loaded = renderAccounts([sampleKeyAccount], { claude_cli: '2.1.0', codex_cli: null, agy_cli: null })
+    expect(loaded).toContain('min-h-[28px]')
+    expect(loaded).toContain('2.1.0')
+    expect(loaded).toContain('Not installed')
   })
 
   test('MultiCombobox sets button types, remove aria-labels, aria-invalid, and theme-safe hover', () => {
@@ -179,11 +240,13 @@ describe('UI component accessibility & responsive markup', () => {
             model: 'claude-sonnet',
             requests: 42,
             errors: 1,
+            failoverCount: 0,
             inputTokens: 12000,
             outputTokens: 3400,
             cacheReadTokens: 800,
             cacheWriteTokens: 200,
-            costUsd: 0.1234
+            costUsd: 0.1234,
+            unpricedRequests: 0
           }
         ]}
       />

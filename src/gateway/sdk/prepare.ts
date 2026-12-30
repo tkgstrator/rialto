@@ -2,6 +2,7 @@
 import type { JSONObject, SharedV4ProviderOptions } from '@ai-sdk/provider'
 import { type CanonicalChatRequest, type CanonicalMessage, type CanonicalTool, GatewayError } from '@/core/ir'
 import type { Vendor } from '@/generated/prisma/client'
+import { isWebSearch, maxSearchesOf, searchRefusal, searchToolFor } from './web-search'
 
 const withOptions = (
   options: SharedV4ProviderOptions | undefined,
@@ -9,21 +10,32 @@ const withOptions = (
   defaults: JSONObject
 ): SharedV4ProviderOptions => ({ ...options, [provider]: { ...defaults, ...options?.[provider] } })
 
-const isWebSearch = (tool: CanonicalTool): boolean =>
-  tool.type === 'provider' && /^(anthropic\.web_search_\d+|openai\.web_search|google\.google_search)/.test(tool.id)
-
-// Every vendor has a web search of its own. The settings differ too much to
-// carry over, so another vendor's search runs with its defaults.
-const WEB_SEARCH: Partial<Record<Vendor, CanonicalTool>> = {
-  anthropic: { type: 'provider', id: 'anthropic.web_search_20250305', name: 'web_search', args: {} },
-  openai: { type: 'provider', id: 'openai.web_search', name: 'web_search', args: {} },
-  gemini: { type: 'provider', id: 'google.google_search', name: 'google_search', args: {} }
-}
-
 const PROVIDER_PREFIX: Partial<Record<Vendor, string>> = {
   anthropic: 'anthropic.',
   openai: 'openai.',
   gemini: 'google.'
+}
+
+const isNative = (tool: CanonicalTool, vendor: Vendor): boolean => {
+  if (tool.type === 'function') return true
+  const prefix = PROVIDER_PREFIX[vendor]
+  return prefix !== undefined && tool.id.startsWith(prefix)
+}
+
+const refusalOf = (tool: CanonicalTool, vendor: Vendor): string | null => {
+  if (tool.type === 'function' || isNative(tool, vendor)) return null
+  if (isWebSearch(tool)) return searchRefusal(tool, vendor)
+  return `Tool "${tool.name}" (${tool.id}) is specific to its native provider and is not supported by ${vendor}.`
+}
+
+/**
+ * Why `vendor` cannot offer the model these tools as the client asked; null
+ * when it can. The router asks first, to leave out targets that cannot.
+ */
+export const toolRefusal = (tools: CanonicalTool[] | undefined, vendor: Vendor): string | null => {
+  if (tools === undefined) return null
+  const refusal = tools.map((tool) => refusalOf(tool, vendor)).find((reason) => reason !== null)
+  return refusal === undefined ? null : refusal
 }
 
 const adaptTool = (tool: CanonicalTool, { surface }: CanonicalChatRequest, vendor: Vendor): CanonicalTool => {
@@ -33,14 +45,9 @@ const adaptTool = (tool: CanonicalTool, { surface }: CanonicalChatRequest, vendo
     const isUnaware = vendor === 'openai' && surface !== 'openai-responses' && tool.strict === undefined
     return isUnaware ? { ...tool, strict: false } : tool
   }
-  const prefix = PROVIDER_PREFIX[vendor]
-  if (prefix !== undefined && tool.id.startsWith(prefix)) return tool
-  const search = WEB_SEARCH[vendor]
-  if (isWebSearch(tool) && search !== undefined) return search
-  throw new GatewayError(
-    'invalid_request',
-    `Tool "${tool.name}" (${tool.id}) is specific to its native provider and is not supported by ${vendor}.`
-  )
+  if (isNative(tool, vendor) || !isWebSearch(tool)) return tool
+  const search = searchToolFor(tool, vendor)
+  return search === null ? tool : search
 }
 
 /** Non-Anthropic vendors cannot read Anthropic's custom tool_reference blocks. */
@@ -69,12 +76,16 @@ const adaptToolReferences = (messages: CanonicalMessage[]): CanonicalMessage[] =
   })
 
 export const prepareRequest = (request: CanonicalChatRequest, vendor: Vendor): CanonicalChatRequest => {
+  const refusal = toolRefusal(request.tools, vendor)
+  if (refusal !== null) throw new GatewayError('invalid_request', refusal)
   const messages = vendor === 'anthropic' ? request.messages : adaptToolReferences(request.messages)
   const adapted = { ...request, messages, tools: request.tools?.map((tool) => adaptTool(tool, request, vendor)) }
   // Nothing is stored: the next turn may go to another account, which could
   // not look it up. The reasoning then comes back encrypted instead.
   if (vendor === 'openai') {
-    return { ...adapted, providerOptions: withOptions(request.providerOptions, 'openai', { store: false }) }
+    const maxToolCalls = maxSearchesOf(request.tools)
+    const defaults = { store: false, ...(maxToolCalls === undefined ? {} : { maxToolCalls }) }
+    return { ...adapted, providerOptions: withOptions(request.providerOptions, 'openai', defaults) }
   }
   // The client's own thinking and effort settings are in the provider
   // options; the canonical effort is a translation for the other vendors.

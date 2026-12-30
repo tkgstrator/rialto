@@ -14,9 +14,10 @@ import { bareModelName } from '@/core/model-name'
 import { pendingWrites } from '@/core/pending-writes'
 import type { RateLimiter } from '@/core/rate-limit'
 import { isApiKeyVendor, VENDORS } from '@/core/vendors'
-import type { Account, Modality, ModelRoute, ModelRouteTarget, Prisma } from '@/generated/prisma/client'
+import type { Account, Modality, ModelRoute, ModelRouteTarget, Prisma, Vendor } from '@/generated/prisma/client'
 import { logger } from '@/logger'
-import { IMAGE_VENDORS } from './sdk'
+import { outputRefusal } from './harnesses/contract'
+import { IMAGE_VENDORS, toolRefusal } from './sdk'
 
 export type RouteWithTargets = ModelRoute & { targets: ModelRouteTarget[] }
 export type RequestLogEntry = Prisma.RequestLogCreateManyInput
@@ -123,26 +124,45 @@ const imageChatTargets = (route: ModelRoute, targets: Target[], request: Canonic
   return geminiOnly
 }
 
+const cliRefusal = (request: CanonicalChatRequest): string | null => {
+  if (hasTools(request)) {
+    return 'Tools are not supported on CLI harness targets; configure an API key target for this model.'
+  }
+  if (hasMultimodalOrToolHistory(request)) {
+    return 'Multimodal inputs and tool history are not supported on CLI harness targets; configure an API key target for this model.'
+  }
+  return outputRefusal(request)
+}
+
+/** Why a vendor cannot answer the request the way it asks; null when it can. */
+const refusalOf = (request: CanonicalChatRequest, vendor: Vendor): string | null =>
+  isApiKeyVendor(vendor) ? toolRefusal(request.tools, vendor) : cliRefusal(request)
+
+/**
+ * The targets able to do all the request asks for. Left out rather than tried,
+ * so that a mixed route goes straight to one that can; when there is none, the
+ * client is told why instead of getting an answer that ignores its terms.
+ */
+const capableTargets = (targets: Target[], request: CanonicalChatRequest): Target[] => {
+  const judged = targets.map((target) => ({ target, refusal: refusalOf(request, target.vendor) }))
+  const capable = judged.filter(({ refusal }) => refusal === null).map(({ target }) => target)
+  if (capable.length > 0) return capable
+  // What a CLI says is to add an API key target; one that is there says more.
+  const ofApiKey = judged.find(({ target }) => isApiKeyVendor(target.vendor))
+  const told = ofApiKey === undefined ? judged.at(0) : ofApiKey
+  if (told === undefined || told.refusal === null) return []
+  throw new GatewayError('invalid_request', told.refusal)
+}
+
 export const chatTargets = ({ route, targets }: Plan, request: CanonicalChatRequest, hasCli: boolean): Target[] => {
   // Gemini's own clients make images through generateContent, which only
   // Gemini chat/image models (never OpenAI image models or Imagen) can serve.
   if (route?.modality === 'image') return imageChatTargets(route, targets, request)
-  const usable = targets.filter(({ vendor }) => hasCli || isApiKeyVendor(vendor))
-  const needsTools = hasTools(request)
-  if (!needsTools && !hasMultimodalOrToolHistory(request)) return usable
-  const sdkOnly = targets.filter(({ vendor }) => isApiKeyVendor(vendor))
-  if (sdkOnly.length === 0 && targets.length > 0) {
-    throw new GatewayError(
-      'invalid_request',
-      needsTools
-        ? 'Tools are not supported on CLI harness targets; configure an API key target for this model.'
-        : 'Multimodal inputs and tool history are not supported on CLI harness targets; configure an API key target for this model.'
-    )
-  }
-  if (needsTools && route?.supportsTools === false) {
+  const capable = capableTargets(targets, request)
+  if (hasTools(request) && route?.supportsTools === false) {
     throw new GatewayError('invalid_request', 'This model does not support tools.')
   }
-  return sdkOnly
+  return capable.filter(({ vendor }) => hasCli || isApiKeyVendor(vendor))
 }
 
 export const imageTargets = ({ route, targets }: Plan): Target[] => {
@@ -219,8 +239,16 @@ interface RecorderDeps {
   now: () => number
 }
 
+/**
+ * `isTerminal` is false for a billed attempt that another one follows. Each
+ * request has exactly one terminal entry, by which requests are counted.
+ */
 export const createRecorder = ({ store, limiter, now }: RecorderDeps, call: Call, route: ModelRoute | null) => {
-  return ({ target, account, failoverCount }: Attempt, { status, errorCode, usage }: Outcome): void => {
+  return (
+    { target, account, failoverCount }: Attempt,
+    { status, errorCode, usage }: Outcome,
+    isTerminal = true
+  ): void => {
     if (usage !== undefined) limiter.recordTokens(call.token.id, totalTokens(usage))
     const entry: RequestLogEntry = {
       accessTokenId: call.token.id,
@@ -232,6 +260,7 @@ export const createRecorder = ({ store, limiter, now }: RecorderDeps, call: Call
       modality: call.modality,
       status,
       failoverCount,
+      isTerminal,
       ...(usage !== undefined && {
         inputTokens: usage.inputTokens,
         outputTokens: usage.outputTokens,

@@ -31,6 +31,7 @@ services:
       # Optional retention windows (days, integer 1..3650).
       RIALTO_LOG_RETENTION_DAYS: ${RIALTO_LOG_RETENTION_DAYS:-90}
       RIALTO_QUOTA_SNAPSHOT_RETENTION_DAYS: ${RIALTO_QUOTA_SNAPSHOT_RETENTION_DAYS:-14}
+      LOG_RETENTION_DAYS: ${LOG_RETENTION_DAYS:-14}
       # Optional. true lets `vendor/model` reach a model that no route covers.
       RIALTO_ALLOW_PASSTHROUGH: ${RIALTO_ALLOW_PASSTHROUGH:-false}
       # Optional. true lets a base URL point to a private, loopback or LAN
@@ -43,9 +44,10 @@ services:
       # rest wait. Every one of them is a process of a few hundred MB.
       # RIALTO_HARNESS_CONCURRENCY: 4
     ports:
-      # The server listens on PORT (default 3456). Map it to whatever host
-      # port you want.
-      - "3456:3456"
+      # Loopback only, because the server speaks plain HTTP: put TLS in front
+      # of it, or drop `127.0.0.1:` to publish on every interface. PORT picks
+      # the host port; inside the container the server listens on 3456.
+      - "127.0.0.1:${PORT:-3456}:3456"
     volumes:
       # The CLI accounts' sign-ins, one private directory per account. These
       # are live credentials: keep them out of backups you share.

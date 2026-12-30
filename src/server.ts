@@ -6,10 +6,12 @@ import { randomUUID } from 'node:crypto'
 import { Hono, type MiddlewareHandler } from 'hono'
 import { HTTPException } from 'hono/http-exception'
 import { type AdminDeps, createAdminRoutes } from './api/admin'
-import { adminAuth, type ClientAuthEnv, createClientAuth } from './core/auth'
+import { type AdminAuthEnv, type ClientAuthEnv, createAdminAuth, createClientAuth } from './core/auth'
 import { logServerError, setRequestId } from './core/error-log'
 import { errorResponse, toGatewayError } from './core/error-response'
 import { GatewayError } from './core/ir'
+import { createReadiness, type ReadinessProbe } from './core/readiness'
+import { securityHeaders } from './core/security-headers'
 import { executeCliHarness } from './gateway/harnesses'
 import { createV1BetaRoutes, createV1Routes, type GatewayRouteDeps } from './gateway/routes'
 import { logger } from './logger'
@@ -41,12 +43,25 @@ const ADMIN_PREFIX = '/api/*'
 
 export interface ServerOptions {
   clientAuth?: MiddlewareHandler<ClientAuthEnv>
+  adminAuth?: MiddlewareHandler<AdminAuthEnv>
   gateway?: GatewayRouteDeps
   admin?: Partial<AdminDeps>
+  /** What /ready asks. The database, when left out. */
+  readiness?: ReadinessProbe
 }
 
-export const createServer = ({ clientAuth = createClientAuth(), gateway, admin }: ServerOptions = {}): Hono => {
+export const createServer = ({
+  clientAuth = createClientAuth(),
+  adminAuth = createAdminAuth(),
+  gateway,
+  admin,
+  readiness
+}: ServerOptions = {}): Hono => {
   const app = new Hono()
+  const isReady = createReadiness(readiness)
+
+  // First, so that it covers what is registered later as well: the SPA.
+  app.use('*', securityHeaders)
 
   app.onError((error, c) => {
     // Hono's own refusals (a bad static path, …) are already responses.
@@ -58,6 +73,12 @@ export const createServer = ({ clientAuth = createClientAuth(), gateway, admin }
 
   // For uptime probes: before every gate, and out of the access log.
   app.get('/health', (c) => c.json({ status: 'ok', version: APP_VERSION }))
+
+  app.get('/ready', async (c) => {
+    const ready = await isReady()
+    c.header('cache-control', 'no-store')
+    return c.json({ status: ready ? 'ready' : 'not_ready' }, ready ? 200 : 503)
+  })
 
   for (const prefix of CLIENT_PREFIXES) app.use(prefix, accessLog, clientAuth)
   app.use(ADMIN_PREFIX, accessLog, adminAuth)

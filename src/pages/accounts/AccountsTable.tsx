@@ -1,5 +1,5 @@
 import { cn } from 'cn'
-import { Activity, LogIn } from 'lucide-react'
+import { Activity, LogIn, PlugZap } from 'lucide-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
 import { type Account, api, type HarnessVersions, messageOf, type ProbeResult } from '@/app/api-client'
@@ -30,7 +30,14 @@ const ACCOUNT_COLUMNS = [
 
 const EMPTY_SET: ReadonlySet<string> = new Set()
 
+const describeKeyTest = ({ account, probe: { auth } }: ProbeResult): { ok: boolean; text: string } => {
+  if (auth.state === 'invalid') return { ok: false, text: `${account.name}: API key refused: ${auth.reason}` }
+  if (auth.state === 'unknown') return { ok: false, text: `${account.name}: test inconclusive: ${auth.reason}` }
+  return { ok: true, text: `${account.name}: API key accepted.` }
+}
+
 const describeProbe = (result: ProbeResult): { ok: boolean; text: string } => {
+  if (result.account.kind === 'api_key') return describeKeyTest(result)
   const { auth } = result.probe
   if (auth.state === 'live') return { ok: true, text: 'Probe succeeded: credential is live.' }
   if (auth.state === 'present') return { ok: true, text: 'Probe succeeded: CLI credentials found.' }
@@ -38,16 +45,21 @@ const describeProbe = (result: ProbeResult): { ok: boolean; text: string } => {
   return { ok: false, text: `Probe inconclusive: ${auth.reason}` }
 }
 
+const harnessVersionLabel = (version: string | null | undefined): string => {
+  if (version === undefined) return '—'
+  return version === null ? 'Not installed' : version
+}
+
+// Rendered before the versions arrive too, so that their arrival does not push the table down.
 export function HarnessVersionBar({ harnesses }: { harnesses: HarnessVersions | undefined }) {
-  if (harnesses === undefined) return null
   return (
-    <section className='flex flex-wrap items-center gap-2 text-xs' aria-label='Installed CLI harnesses'>
+    <section className='flex min-h-[28px] flex-wrap items-center gap-2 text-xs' aria-label='Installed CLI harnesses'>
       <span className='text-muted-foreground'>CLI harnesses:</span>
       {CLI_VENDORS.map((vendor) => {
-        const version = harnesses[vendor]
+        const version = harnesses === undefined ? undefined : harnesses[vendor]
         return (
-          <Badge key={vendor} variant={version === null ? 'outline' : 'secondary'}>
-            {VENDOR_LABELS[vendor]}: {version === null ? 'Not installed' : version}
+          <Badge key={vendor} variant={typeof version === 'string' ? 'secondary' : 'outline'}>
+            {VENDOR_LABELS[vendor]}: {harnessVersionLabel(version)}
           </Badge>
         )
       })}
@@ -94,7 +106,20 @@ function AccountRowActions({ account, probing, wrap, onSignIn, onProbe, onEdit, 
             {probing ? 'Probing…' : 'Probe'}
           </Button>
         </>
-      ) : null}
+      ) : (
+        <Button
+          type='button'
+          variant='outline'
+          size='sm'
+          className='shrink-0'
+          aria-label={`Test ${account.name}`}
+          disabled={probing}
+          onClick={onProbe}
+        >
+          <PlugZap className={cn(probing && 'animate-pulse')} />
+          {probing ? 'Testing…' : 'Test'}
+        </Button>
+      )}
     </RowActions>
   )
 }

@@ -53,6 +53,7 @@ export const route = (
   supportsTools: true,
   inputPer1M: null,
   outputPer1M: null,
+  version: 0,
   createdAt: EPOCH,
   updatedAt: EPOCH,
   ...overrides,

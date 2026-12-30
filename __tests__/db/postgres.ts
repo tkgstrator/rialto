@@ -8,16 +8,9 @@
 import { afterAll, beforeAll, beforeEach, describe } from 'bun:test'
 import { readEnv } from '@/core/env'
 import { disconnectPrisma, getPrismaClient } from '@/db/client'
+import { assertSafeTestDatabaseUrl } from '../../e2e/db-guard'
 
 const testDatabaseUrl = readEnv('TEST_DATABASE_URL')
-
-export const assertSafeTestDatabase = (url: string): string => {
-  const dbName = decodeURIComponent(new URL(url).pathname.replace(/^\//, ''))
-  if (!dbName.toLowerCase().includes('test')) {
-    throw new Error(`Refusing to truncate non-test database "${dbName}" from TEST_DATABASE_URL`)
-  }
-  return dbName
-}
 
 export const requireUrl = (): string => {
   if (testDatabaseUrl === undefined) throw new Error('TEST_DATABASE_URL is not set')
@@ -28,8 +21,10 @@ export const describePostgres = (name: string, tests: () => void): void => {
   describe.skipIf(testDatabaseUrl === undefined)(name, () => {
     const savedDatabaseUrl = process.env.DATABASE_URL
 
+    // The preload (__tests__/setup.ts) has already compared the URL with the
+    // developer's DATABASE_URL and replaced that, so only the name is left.
     beforeAll(async () => {
-      assertSafeTestDatabase(requireUrl())
+      assertSafeTestDatabaseUrl(requireUrl())
       await disconnectPrisma()
       process.env.DATABASE_URL = requireUrl()
     })
@@ -41,7 +36,7 @@ export const describePostgres = (name: string, tests: () => void): void => {
     })
 
     beforeEach(async () => {
-      assertSafeTestDatabase(requireUrl())
+      assertSafeTestDatabaseUrl(requireUrl())
       const prisma = getPrismaClient()
       await prisma.$executeRawUnsafe(
         'TRUNCATE TABLE "AccountQuotaSnapshot", "RequestLog", "ModelRouteTarget", "ModelRoute", "AccessToken", "Account" CASCADE'

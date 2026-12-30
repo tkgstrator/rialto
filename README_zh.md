@@ -12,7 +12,7 @@
 
 - **四种对话格式**：Anthropic Messages、OpenAI Chat Completions、OpenAI Responses 和 Gemini `generateContent`，另有 OpenAI 风格的图像生成与编辑。
 - **模型路由**：由你决定客户端可以请求哪些模型名，以及各由哪些厂商按什么顺序提供。
-- **账户与故障切换**：每个厂商可登记多个账户，按优先级和剩余配额依次使用。失败的账户会暂停使用，改由下一个账户处理。
+- **账户与故障切换**：每个厂商可登记多个账户，按优先级和剩余配额依次使用。失败的账户会暂停使用，改由下一个账户处理。目前只有 `agy_cli` 会测量配额；`claude_cli` 和 `codex_cli` 账户按优先级和冷却状态排序。
 - **API Key 与 CLI 订阅**：Anthropic、OpenAI、Gemini 和 OpenAI 兼容的 Key，或 Claude Code、Codex CLI、agy 账户。
 - **访问令牌**：为每个客户端单独签发，可设置允许的模型列表、每分钟请求数与 token 数上限、过期日期，并支持轮换。
 - **用量**：token 数、估算费用、各账户配额和最近的请求。
@@ -86,6 +86,8 @@ grep RIALTO_ADMIN_TOKEN .env
 
 登录状态保持到关闭标签页为止。
 
+端口只发布在 `127.0.0.1` 上，因此以上操作需在运行 Docker 的机器上进行。要从其他机器访问，请参阅 [对外开放](#对外开放)。
+
 ### 4. 添加账户、模型和令牌
 
 1. **Accounts → Accounts 标签页 → Add account**。填写名称，Type 选 **API key**，再选 Vendor，粘贴 Key 并保存。
@@ -145,7 +147,8 @@ CLI 的登录信息保存在 Docker 卷 `rialto_data` 中。它们是可直接�
 | `GET /v1/models`、`GET /v1/models/{id}` | OpenAI 格式列表；请求带 `anthropic-version` 时返回 Anthropic 格式 |
 | `POST /v1beta/models/{model}:generateContent`、`:streamGenerateContent`、`:countTokens` | Gemini |
 | `GET /v1beta/models`、`GET /v1beta/models/{id}` | Gemini |
-| `GET /health` | 无需认证 |
+| `GET /health` | 无需认证。存活检查（liveness）：服务器运行时返回 **200** |
+| `GET /ready` | 无需认证。数据库就绪检查（readiness）：返回 **200**，数据库无法响应时返回 **503** |
 
 `/v1` 和 `/v1beta` 只接受在 Tokens 页面签发的令牌，可通过 `Authorization: Bearer`、`x-api-key`、`x-goog-api-key` 或 `?key=` 发送。错误以调用方 SDK 自身的格式返回。
 
@@ -167,7 +170,8 @@ Rialto 通过环境变量配置；账户、路由和令牌存储在 PostgreSQL �
 | `RIALTO_ADMIN_TOKEN` | 未设置 | 界面与 `/api/*` 的管理员登录 |
 | `ACCESS_TEAM_DOMAIN`、`ACCESS_AUD` | 未设置 | 让 `/api/*` 接受 Cloudflare Access 登录。两者都需要 |
 | `RIALTO_TRUST_LOCAL` | 未设置 | 设为 `true` 后，本机浏览器无需凭据即可进入。经由发布的 Docker 端口、代理或隧道访问时无效 |
-| `RIALTO_LOG_RETENTION_DAYS` | `90` | 请求日志保留天数（1–3650） |
+| `RIALTO_LOG_RETENTION_DAYS` | `90` | 请求历史（PostgreSQL 中的 `RequestLog` 行）保留天数（1–3650） |
+| `LOG_RETENTION_DAYS` | `14` | 磁盘上按天生成的 JSONL 日志文件（`~/.rialto/logs`）保留天数（1–3650） |
 | `RIALTO_QUOTA_SNAPSHOT_RETENTION_DAYS` | `14` | 配额历史保留天数（1–3650） |
 | `RIALTO_HARNESS_CONCURRENCY` | `4` | 每个 CLI 厂商的并发请求数 |
 | `RIALTO_ALLOW_PASSTHROUGH` | `false` | 设为 `true` 后，`vendor/model` 可以访问没有路由的模型 |
@@ -178,11 +182,11 @@ Rialto 通过环境变量配置；账户、路由和令牌存储在 PostgreSQL �
 
 如果 `RIALTO_ADMIN_TOKEN`、Cloudflare Access 和 `RIALTO_TRUST_LOCAL` 都没有设置，任何人都无法访问管理 API。
 
-只有 `compose.yaml` 的 `environment:` 中列出的变量会传入容器。要设置 `RIALTO_HARNESS_CONCURRENCY`，请取消该行的注释。
+只有 `compose.yaml` 的 `environment:` 中列出的变量会传入容器。要设置 `RIALTO_HARNESS_CONCURRENCY`，请取消该行的注释；要设置 `LOG_RETENTION_DAYS`，请为它添加一行。
 
 ### 对外开放
 
-`compose.yaml` 以明文 HTTP 在所有网络接口上发布端口 `3456`。在不受信任的网络中，请把映射改为 `127.0.0.1:3456:3456`，并在前面加上 TLS，例如 `tailscale serve` 或 Cloudflare Tunnel。如果置于 Cloudflare Access 之后，`/v1/*` 和 `/v1beta/*` 必须绕过 Access，因为 API 客户端无法完成它的登录；这两个路径由访问令牌保护。
+`compose.yaml` 只在 `127.0.0.1` 上以明文 HTTP 发布端口 `3456`。要从其他机器访问，请在前面加上 TLS，例如 `tailscale serve` 或 Cloudflare Tunnel。要使用其他宿主机端口，请在 `.env` 中设置 `PORT`。如需在所有网络接口上发布，请把映射改为 `"${PORT:-3456}:3456"`，且仅限受信任的网络。如果置于 Cloudflare Access 之后，`/v1/*` 和 `/v1beta/*` 必须绕过 Access，因为 API 客户端无法完成它的登录；这两个路径由访问令牌保护。
 
 ### 日常运维
 
@@ -212,7 +216,7 @@ docker compose exec -T rialto tar -C /data -cf - . > rialto-data.tar
 
 1. 备份 v3：在 v3 目录中执行 `docker compose exec postgres pg_dump -U postgres rialto > rialto-v3.sql`。
 2. 按照快速开始把 v4 安装到 **另一个目录**，这样 Compose 会创建独立的数据库卷。不要在原地替换 v3 的 `compose.yaml`。
-3. 如果 v3 仍占用端口 3456，请把 v4 映射到另一个主机端口（`"3457:3456"`），并在上述步骤中使用该端口。
+3. 如果 v3 仍占用端口 3456，请在 v4 的 `.env` 中添加 `PORT=3457`，并在上述步骤中使用该端口。
 4. 在 v4 中重新创建账户、模型路由和令牌。不会导入任何数据，v3 的令牌在 v4 中无效。
 5. 把客户端切换过去之后再停掉 v3。确认无误之前请保留它的数据卷。
 
@@ -251,11 +255,23 @@ bun run test:e2e                 # 用 dist/ 在 :16199 启动独立服务器后
 
 ```shell
 bunx tsc --noEmit
+bunx tsc -p tsconfig.test.json   # 同时检查 __tests__ 的类型
 bunx biome check --write src __tests__
 bunx knip
 ```
 
-推送 `v*.*.*` 标签会发布 `linux/amd64` 和 `linux/arm64` 的 `ghcr.io/tkgstrator/rialto` 镜像。
+### 发布
+
+把 `package.json` 的版本号提升到高于最新的 `vX.Y.Z` 标签，然后合并到 `master`。`.github/workflows/deployment.yaml` 会依次执行：
+
+1. 验证该提交（Biome、类型检查、测试）；
+2. 把构建出的 `linux/amd64` 镜像连接到 PostgreSQL 做冒烟测试；
+3. 发布 `linux/amd64` 和 `linux/arm64` 的 `ghcr.io/tkgstrator/rialto` 镜像（`X.Y.Z`、`X.Y`、`X`、`latest` 以及提交 SHA）；
+4. 创建 `vX.Y.Z` 标签（创建后不再移动）和对应的 GitHub Release。
+
+没有由标签触发的流程：手动推送标签不会发布任何内容。合并到 `develop` 会在通过同样的检查后发布 `:develop` 镜像。
+
+变更记录见 [CHANGELOG.md](CHANGELOG.md)，漏洞报告方式见 [SECURITY.md](SECURITY.md)。
 
 ## 许可证
 

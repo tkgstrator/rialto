@@ -1,9 +1,20 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
-import { appendFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { readLoggerEnv } from '@/core/env'
 import { createLogFile } from '@/core/log-file'
 import dayjs from '@/lib/dayjs'
+import { withEnv } from './env-vars'
 
 const state = { dir: '' }
 beforeEach(() => {
@@ -66,6 +77,51 @@ describe('the log file', () => {
     second.write('full\n')
     await second.flush()
     expect(read(2)).toBe('full\n')
+  })
+
+  describe('retention', () => {
+    const daysAgo = (days: number, suffix = ''): string =>
+      `${dayjs().subtract(days, 'day').format('YYYY-MM-DD')}${suffix}.log`
+    const OLD = [daysAgo(4), daysAgo(4, '-12'), daysAgo(400)]
+    const KEPT = [daysAgo(3), daysAgo(1, '-2'), 'notes.log', `old-${daysAgo(9)}`, `${daysAgo(9)}.gz`]
+    const fill = (): void => {
+      mkdirSync(state.dir, { recursive: true })
+      for (const name of [...OLD, ...KEPT]) writeFileSync(path.join(state.dir, name), 'x')
+    }
+
+    test('files past it are deleted with the first line of a day, and nothing else is', async () => {
+      fill()
+      // Has the name of an old file, but cannot be deleted like one.
+      mkdirSync(path.join(state.dir, daysAgo(500)))
+      const log = createLogFile({ dir: state.dir, maxBytes: 100, retentionDays: 3 })
+      expect(readdirSync(state.dir)).toContain(OLD[0])
+      log.write('today\n')
+      await log.flush()
+      expect(readdirSync(state.dir).sort()).toEqual([...KEPT, daysAgo(500), nameOf()].sort())
+      expect(read()).toBe('today\n')
+    })
+
+    test('without one, everything is kept', async () => {
+      fill()
+      const log = createLogFile({ dir: state.dir, maxBytes: 100 })
+      log.write('today\n')
+      await log.flush()
+      expect(readdirSync(state.dir).sort()).toEqual([...OLD, ...KEPT, nameOf()].sort())
+    })
+
+    test('LOG_RETENTION_DAYS is 14 unless it is a whole number of days', async () => {
+      const cases: [string | undefined, number][] = [
+        [undefined, 14],
+        ['', 14],
+        ['0', 14],
+        ['1.5', 14],
+        ['two weeks', 14],
+        ['30', 30]
+      ]
+      for (const [value, days] of cases) {
+        await withEnv({ LOG_RETENTION_DAYS: value }, () => expect(readLoggerEnv().LOG_RETENTION_DAYS).toBe(days))
+      }
+    })
   })
 
   test('the directory is created for the first line, not before', async () => {

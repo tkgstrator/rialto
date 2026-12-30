@@ -1,5 +1,6 @@
 import { Plus } from 'lucide-react'
 import { useState } from 'react'
+import { toast } from 'sonner'
 import { api, type Token, useResource } from '@/app/api-client'
 import {
   type Confirmation,
@@ -12,6 +13,7 @@ import {
 } from '@/app/layout'
 import { addPendingId, removePendingId } from '@/app/ui-helpers'
 import { Button } from '@/components/ui/button'
+import { attemptSave } from './save-conflict'
 import { SecretDialog } from './tokens/SecretDialog'
 import { type IssuedToken, type TokenEditing, TokenFormDialog } from './tokens/TokenFormDialog'
 import { TokensTable } from './tokens/TokensTable'
@@ -44,15 +46,25 @@ export function TokensPage() {
   const rotate = (token: Token): Promise<boolean> =>
     withRowPending(token.id, async () => {
       const fresh: IssuedToken[] = []
-      const ok = await mutate(async () => {
-        const result = await api.tokens.rotate(token.id)
-        fresh.push({ name: result.accessToken.name, secret: result.token })
-      }, 'Token rotated')
-      if (ok) {
+      const outcome = await attemptSave(
+        async () => {
+          const version = token.version === undefined ? undefined : { expectedVersion: token.version }
+          const result = await api.tokens.rotate(token.id, version)
+          fresh.push({ name: result.accessToken.name, secret: result.token })
+        },
+        'Token rotated',
+        token.version !== undefined
+      )
+      if (outcome.status === 'saved') {
         setIssued(fresh[0])
         await tokens.reload()
+        return true
       }
-      return ok
+      if (outcome.status === 'failed') return false
+      // The confirmation was asked about a token that has since changed: close it and show the current one.
+      toast.error(outcome.message)
+      await tokens.reload()
+      return true
     })
 
   const remove = (token: Token): Promise<boolean> =>
@@ -106,6 +118,10 @@ export function TokensPage() {
       <TokenFormDialog
         editing={editing}
         enabledModels={enabledModels}
+        modelsLoading={models.loading}
+        modelsError={models.error === undefined ? null : models.error}
+        onRetryModels={() => void models.reload()}
+        onStale={() => void tokens.reload()}
         onClose={() => setEditing(undefined)}
         onSaved={(fresh) => {
           setEditing(undefined)

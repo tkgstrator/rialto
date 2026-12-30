@@ -31,6 +31,9 @@ interface PinnedInit extends RequestInit {
   tls?: { serverName: string }
 }
 
+/** Exactly "true", like every setting that opens something. */
+export const allowsPrivateUpstreams = (): boolean => readEnv('RIALTO_ALLOW_PRIVATE_UPSTREAMS') === 'true'
+
 export interface GuardedFetchDeps {
   resolve: (hostname: string) => Promise<Address[]>
   send: (url: string, init: PinnedInit) => Promise<Response>
@@ -41,8 +44,7 @@ const DEFAULTS: GuardedFetchDeps = {
   // IPv4 first: containers often have IPv6 addresses to go to but no route.
   resolve: (hostname) => lookup(hostname, { all: true, order: 'ipv4first' }),
   send: patientFetch,
-  // Exactly "true", like every setting that opens something.
-  allowPrivate: () => readEnv('RIALTO_ALLOW_PRIVATE_UPSTREAMS') === 'true'
+  allowPrivate: allowsPrivateUpstreams
 }
 
 /** `service_unavailable` moves on to the next account without resting this one. */

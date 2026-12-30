@@ -87,6 +87,7 @@ describe('server integration', () => {
       enabled: true,
       modality: 'chat',
       supportsTools: true,
+      version: 0,
       inputPer1M: null,
       outputPer1M: null,
       createdAt: dayjs(NOW).toDate(),

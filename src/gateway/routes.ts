@@ -9,10 +9,11 @@ import { randomUUID } from 'node:crypto'
 import { type Context, Hono } from 'hono'
 import { type ClientAuthEnv, isModelAllowed } from '@/core/auth'
 import { logServerError } from '@/core/error-log'
-import { toGatewayError } from '@/core/error-response'
+import { errorBody, toGatewayError } from '@/core/error-response'
 import {
   type CanonicalChatRequest,
   type CanonicalImageRequest,
+  type CanonicalImageResponse,
   type CanonicalStreamEvent,
   GatewayError
 } from '@/core/ir'
@@ -21,7 +22,7 @@ import type { ModelRoute } from '@/generated/prisma/client'
 import dayjs from '@/lib/dayjs'
 import { type ChatAnswer, createGatewayRouter, type GatewayDeps, type GatewayRouter } from './router'
 import { canonicalModelName } from './router-helpers'
-import { DEFAULT_KEEP_ALIVE_MS, jsonArrayResponse, sse, sseResponse, within } from './sse'
+import { DEFAULT_KEEP_ALIVE_MS, jsonArrayResponse, sseResponse, within } from './sse'
 import {
   anthropicEncoder,
   type ChatEncoder,
@@ -38,7 +39,8 @@ import {
   estimateTokens,
   geminiEncoder,
   openaiChatEncoder,
-  openaiResponsesEncoder
+  openaiResponsesEncoder,
+  type SseFrame
 } from './transformers'
 
 interface StreamTiming {
@@ -95,6 +97,43 @@ const allowSilence = (c: ClientContext): void => {
   if (isBunServer(env)) env.timeout(c.req.raw, 0)
 }
 
+interface Client {
+  /** Aborted when the client goes away. */
+  signal: AbortSignal
+  onCancel: () => void
+}
+
+const clientOf = (c: ClientContext): Client => {
+  // The request's own signal need not fire when the body is cancelled.
+  const cancelled = new AbortController()
+  return {
+    signal: AbortSignal.any([c.req.raw.signal, cancelled.signal]),
+    onCancel: () => cancelled.abort(new DOMException('The client closed the request', 'AbortError'))
+  }
+}
+
+interface LateAnswer<T> extends Client {
+  framesOf: (answer: T) => AsyncIterable<SseFrame>
+  /** The status is already sent, so a failure has to be an event. */
+  framesOfError: (error: GatewayError) => AsyncIterable<SseFrame>
+  keepAliveMs?: number
+}
+
+/** Begins an SSE answer before there is anything to say, so the client goes on waiting. */
+const answerLate = <T>(c: ClientContext, pending: Promise<T>, late: LateAnswer<T>): Response => {
+  const { signal, onCancel, framesOf, framesOfError, keepAliveMs } = late
+  // The handler is done from here on, and a shutdown would not wait for it.
+  pendingWrites.track(pending)
+  const frames = async function* () {
+    yield* await pending.then(framesOf).catch((error: unknown) => {
+      const shown = toGatewayError(error)
+      if (shown.status >= 500 && !signal.aborted) logServerError(c, error, shown, 'request failed')
+      return framesOfError(shown)
+    })
+  }
+  return sseResponse(frames(), { onCancel, keepAliveMs, isOverdue: true })
+}
+
 // ---------------------------------------------------------------- chat
 
 interface ChatCall extends StreamTiming {
@@ -120,10 +159,7 @@ const answerChat = async (c: ClientContext, router: GatewayRouter, call: ChatCal
   const { request, body, encoder, asJsonArray = false, keepAliveMs, graceMs = DEFAULT_KEEP_ALIVE_MS } = call
   requireModel(c, request.model)
   allowSilence(c)
-  // The request's own signal need not fire when the body is cancelled.
-  const client = new AbortController()
-  const signal = AbortSignal.any([c.req.raw.signal, client.signal])
-  const onCancel = (): void => client.abort(new DOMException('The client closed the request', 'AbortError'))
+  const { signal, onCancel } = clientOf(c)
   const contextFor = (model: string): EncodeContext => ({
     request,
     body,
@@ -139,34 +175,52 @@ const answerChat = async (c: ClientContext, router: GatewayRouter, call: ChatCal
   // JSON has no comments, so only an SSE answer can begin before the model does.
   const answer = request.stream && !asJsonArray ? await within(pending, graceMs) : await pending
   if (answer === null) {
-    // The handler is done from here on, and a shutdown would not wait for it.
-    pendingWrites.track(pending)
-    const late = async function* () {
-      const settled = await pending.then(requireStream).catch((error: unknown) => {
-        const shown = toGatewayError(error)
-        if (shown.status >= 500 && !signal.aborted) logServerError(c, error, shown, 'request failed')
-        return { model: request.model, events: failedStream(shown) }
-      })
-      yield* framesOf(settled)
-    }
-    return sseResponse(late(), { onCancel, keepAliveMs, isOverdue: true })
+    return answerLate(c, pending, {
+      signal,
+      onCancel,
+      keepAliveMs,
+      framesOf: (settled) => framesOf(requireStream(settled)),
+      framesOfError: (error) => framesOf({ model: request.model, events: failedStream(error) })
+    })
   }
   if (answer.type === 'response') return c.json(encoder.encodeResponse(answer.response, contextFor(answer.model)))
   const frames = framesOf(answer)
   return asJsonArray ? jsonArrayResponse(frames, onCancel) : sseResponse(frames, { onCancel, keepAliveMs })
 }
 
+// -------------------------------------------------------------- images
+
+async function* imageFrames(response: CanonicalImageResponse, request: CanonicalImageRequest) {
+  yield* encodeImageStream(response, request)
+}
+
+async function* imageErrorFrames(error: GatewayError, path: string): AsyncGenerator<SseFrame> {
+  yield { event: 'error', data: { type: 'error', ...errorBody(error, path) } }
+}
+
 const answerImage = async (
   c: ClientContext,
   router: GatewayRouter,
-  request: CanonicalImageRequest
+  request: CanonicalImageRequest,
+  { keepAliveMs, graceMs = DEFAULT_KEEP_ALIVE_MS }: StreamTiming
 ): Promise<Response> => {
   requireModel(c, request.model)
   allowSilence(c)
-  const response = await router.image(request, { token: c.get('accessToken'), signal: c.req.raw.signal })
-  if (!request.stream) return c.json(encodeImageResponse(response))
-  const text = encodeImageStream(response, request).map(sse).join('')
-  return new Response(text, { headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' } })
+  const { signal, onCancel } = clientOf(c)
+  const pending = router.image(request, { token: c.get('accessToken'), signal })
+  if (!request.stream) return c.json(encodeImageResponse(await pending))
+  // The vendors are called without streaming, so an image that takes minutes
+  // is minutes without a byte, and proxies give up long before.
+  const answer = await within(pending, graceMs)
+  const framesOf = (response: CanonicalImageResponse) => imageFrames(response, request)
+  if (answer !== null) return sseResponse(framesOf(answer), { onCancel, keepAliveMs })
+  return answerLate(c, pending, {
+    signal,
+    onCancel,
+    keepAliveMs,
+    framesOf,
+    framesOfError: (error) => imageErrorFrames(error, c.req.path)
+  })
 }
 
 // -------------------------------------------------------------- models
@@ -275,9 +329,13 @@ export const createV1Routes = (deps: GatewayRouteDeps = {}): Hono<ClientAuthEnv>
     })
   })
 
-  app.post('/images/generations', async (c) => answerImage(c, router, decodeImageGenerationRequest(await readJson(c))))
+  app.post('/images/generations', async (c) =>
+    answerImage(c, router, decodeImageGenerationRequest(await readJson(c)), timing)
+  )
 
-  app.post('/images/edits', async (c) => answerImage(c, router, await decodeImageEditRequest(await readForm(c))))
+  app.post('/images/edits', async (c) =>
+    answerImage(c, router, await decodeImageEditRequest(await readForm(c)), timing)
+  )
 
   app.get('/models', async (c) => {
     const routes = await allowedModels(c, router)

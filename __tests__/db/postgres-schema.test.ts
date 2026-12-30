@@ -9,7 +9,8 @@ import { prismaAdminAccountStore } from '@/api/admin/accounts'
 import { createAdminRoutes } from '@/api/admin/index'
 import { prismaModelRouteStore } from '@/api/admin/models'
 import { createPrismaClient, getPrismaClient } from '@/db/client'
-import { assertSafeTestDatabase, describePostgres, requireUrl, settled } from './postgres'
+import { assertSafeTestDatabaseUrl } from '../../e2e/db-guard'
+import { describePostgres, requireUrl, settled } from './postgres'
 
 describePostgres('PostgreSQL 17 stores integration', () => {
   test('prismaModelRouteStore batched pin validation, ModelRouteTarget cascade, and DB constraints', async () => {
@@ -133,7 +134,7 @@ describePostgres('PostgreSQL 17 stores integration', () => {
   test('non-superuser runtime role supports Prisma DML CRUD and is denied DDL with SQLSTATE 42501', async () => {
     const prisma = getPrismaClient()
     const baseUrl = new URL(requireUrl())
-    const dbName = assertSafeTestDatabase(baseUrl.toString())
+    const dbName = assertSafeTestDatabaseUrl(baseUrl.toString())
     const roleName = `rialto_app_test_${randomUUID().replace(/-/g, '').slice(0, 12)}`
     const rolePassword = `rialto_app_pw_${randomUUID().replace(/-/g, '')}`
     let created = false

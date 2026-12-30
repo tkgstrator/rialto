@@ -35,8 +35,7 @@ describe('accounts', () => {
     )
     const { account: apiAcc } = await read(AccountResultSchema, await call('POST', '/accounts', claudeKey))
 
-    // Probe works on CLI, rejected on API key.
-    expect((await call('POST', `/accounts/${apiAcc.id}/probe`)).status).toBe(400)
+    // API key accounts are probed too: account-probe.test.ts.
     const probed = await read(ProbeResultSchema, await call('POST', `/accounts/${agyCli.id}/probe`))
     expect(probed.probe.auth).toEqual({ state: 'live' })
     expect(probed.account.authStatus).toBe('live')

@@ -23,8 +23,9 @@ ARG TARGETARCH
 ARG CLAUDE_VERSION=2.1.358
 ARG CODEX_VERSION=0.180.0
 # Google publishes only its current version, so this cannot select one. It
-# is the version expected; the build warns when it gets another. Change it to
-# make the build download again.
+# is the version expected, and the build fails when it gets another: a CLI
+# nobody has tried must not reach an image by itself. After a release, check
+# the flags and output parsers against it, then change this.
 ARG AGY_VERSION=1.6.5
 WORKDIR /harnesses
 COPY <<'EOF' /tmp/fetch.ts
@@ -73,7 +74,10 @@ const codex = async () => {
 const agy = async () => {
   const manifests = 'https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests'
   const { version, url, sha512 } = await (await get(`${manifests}/linux_${TARGETARCH}.json`)).json()
-  if (version !== AGY_VERSION) console.warn(`WARNING: expected agy ${AGY_VERSION}, got ${version}`)
+  if (version !== AGY_VERSION) {
+    console.error(`expected agy ${AGY_VERSION}, but Google now publishes ${version}; update AGY_VERSION`)
+    process.exit(1)
+  }
   await extract(await download(url, 'sha512', 'hex', sha512), 'agy', 'antigravity')
 }
 
@@ -136,7 +140,7 @@ ENV AGY_CLI_DISABLE_AUTO_UPDATE=true \
     RIALTO_DATA_DIR=/data
 
 # Sources needed to resolve + run.
-COPY package.json bun.lock ./
+COPY LICENSE package.json bun.lock ./
 COPY tsconfig.json tsconfig.base.json tsconfig.runtime.json biome.json ./
 COPY prisma.config.ts ./
 COPY src ./src

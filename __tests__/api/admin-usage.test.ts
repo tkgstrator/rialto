@@ -83,6 +83,10 @@ describe('usage', () => {
     expect(empty.totals.costUsd).toBe(0)
     const unpriced = setup([slot('2026-12-29T10:00:00Z', { costUsd: null, unpriced: 1 })])
     expect((await read(OverviewSchema, await unpriced.call('GET', '/usage/overview'))).totals.costUsd).toBeNull()
+    // The billed attempts of a request that ended in the next slot.
+    const attempts = setup([slot('2026-12-29T10:00:00Z', { requests: 0, costUsd: null })])
+    const { totals } = await read(OverviewSchema, await attempts.call('GET', '/usage/overview'))
+    expect(totals).toMatchObject({ requests: 0, inputTokens: 100, costUsd: null })
   })
 
   test('logs take filters, ignoring empty ones', async () => {

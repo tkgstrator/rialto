@@ -2,12 +2,13 @@
  * The two front doors.
  *
  *   - clientAuth guards /v1 and /v1beta: issued access tokens only.
- *   - adminAuth guards /api: Cloudflare Access, RIALTO_ADMIN_TOKEN, or, when
+ *   - createAdminAuth guards /api: Cloudflare Access, RIALTO_ADMIN_TOKEN, or, when
  *     RIALTO_TRUST_LOCAL=true, a browser on this machine.
  *
  * Neither has a permissive default. Whatever is unset, unreachable or
  * unreadable ends in a refusal.
  */
+import { isIP } from 'node:net'
 import type { Context, MiddlewareHandler } from 'hono'
 import { z } from 'zod'
 import { getPrismaClient } from '@/db/client'
@@ -17,11 +18,12 @@ import { logger } from '@/logger'
 import { readAccessConfig, verifyAccessJwt } from './cloudflare-access'
 import { hashToken, looksLikeAccessToken, secretsMatch } from './crypto'
 import { readEnv } from './env'
+import { kindOfAddress } from './ip-policy'
 import { GatewayError } from './ir'
-import { isLocalRequest } from './local-request'
+import { isLocalRequest, peerAddress } from './local-request'
 import { bareModelName } from './model-name'
 import { pendingWrites } from './pending-writes'
-import { type RateLimitDecision, type RateLimiter, rateLimiter } from './rate-limit'
+import { createRateLimiter, type RateLimitDecision, type RateLimiter, rateLimiter } from './rate-limit'
 
 export type ClientToken = Pick<
   AccessToken,
@@ -32,8 +34,13 @@ export interface ClientAuthEnv {
   Variables: { accessToken: ClientToken }
 }
 
+interface Admin {
+  via: 'cloudflare_access' | 'admin_token' | 'local'
+  email: string | null
+}
+
 export interface AdminAuthEnv {
-  Variables: { admin: { via: 'cloudflare_access' | 'admin_token' | 'local'; email: string | null } }
+  Variables: { admin: Admin }
 }
 
 export interface AccessTokenStore {
@@ -191,35 +198,88 @@ export const createClientAuth = (deps: Partial<ClientAuthDeps> = {}): Middleware
   }
 }
 
-export const adminAuth: MiddlewareHandler<AdminAuthEnv> = async (c, next) => {
-  const admin = await identifyAdmin(c)
-  if (admin === null) {
-    throw new GatewayError(
-      'authentication_failed',
-      'Sign in through Cloudflare Access, or send RIALTO_ADMIN_TOKEN as Authorization: Bearer <token>.'
-    )
-  }
-  c.set('admin', admin)
-  await next()
-}
-
-const identifyAdmin = async (c: Context): Promise<AdminAuthEnv['Variables']['admin'] | null> => {
+const identifyByAccess = async (c: Context): Promise<Admin | null> => {
   const access = readAccessConfig()
   const assertion = headerOf(c, 'cf-access-jwt-assertion')
-  if (access !== null && assertion.length > 0) {
-    const identity = await verifyAccessJwt(assertion, access)
-    if (identity !== null) return { via: 'cloudflare_access', email: identity.email }
-  }
-  const expected = readEnv('RIALTO_ADMIN_TOKEN')
-  const presented = bearerOf(c)
-  if (expected !== undefined && presented !== undefined && secretsMatch(presented, expected)) {
-    return { via: 'admin_token', email: null }
-  }
-  // Exactly "true": this one opens the door, so nothing else may.
-  if (readEnv('RIALTO_TRUST_LOCAL') === 'true' && isLocalRequest(c)) return { via: 'local', email: null }
-  return null
+  if (access === null || assertion.length === 0) return null
+  const identity = await verifyAccessJwt(assertion, access)
+  return identity === null ? null : { via: 'cloudflare_access', email: identity.email }
 }
 
-/** Whether anyone at all could pass adminAuth with the current settings. */
+const isAdminToken = (presented: string): boolean => {
+  const expected = readEnv('RIALTO_ADMIN_TOKEN')
+  return expected !== undefined && secretsMatch(presented, expected)
+}
+
+/**
+ * Who a wrong token is held against. Every visitor through a tunnel has the
+ * tunnel's address, so where Cloudflare is in front its own header tells them
+ * apart. It counts only from a private peer: from any other, the client could
+ * have made it up, and with it a fresh allowance for every guess.
+ */
+const guesserOf = (c: Context): string => {
+  const peer = peerAddress(c)
+  if (peer === null) return 'unknown'
+  const forwarded = headerOf(c, 'cf-connecting-ip')
+  const address = peer.replace(/^::ffff:(?=[\d.]+$)/i, '')
+  const isBehindCloudflare = readAccessConfig() !== null && kindOfAddress(address) === 'private'
+  return isBehindCloudflare && isIP(forwarded) !== 0 ? forwarded : address
+}
+
+export const ADMIN_FAILURES_PER_MINUTE = 10
+
+interface AdminAuthDeps {
+  /** Counts wrong tokens where clientAuth counts spent ones. */
+  failures: Pick<RateLimiter, 'checkTpm' | 'recordTokens'>
+  maxFailures: number
+}
+
+/**
+ * RIALTO_ADMIN_TOKEN is the one credential here that can be guessed, so only
+ * requests that present a token count, and only those are held up: a sign-in
+ * through Cloudflare Access goes on working while somebody else is guessing
+ * from behind the same address.
+ */
+export const createAdminAuth = (deps: Partial<AdminAuthDeps> = {}): MiddlewareHandler<AdminAuthEnv> => {
+  const { failures, maxFailures }: AdminAuthDeps = {
+    failures: createRateLimiter(),
+    maxFailures: ADMIN_FAILURES_PER_MINUTE,
+    ...deps
+  }
+
+  const identifyByToken = (c: Context): Admin | null => {
+    const presented = bearerOf(c)
+    if (presented === undefined) return null
+    const guesser = guesserOf(c)
+    // Before the comparison: a right guess must not stand out from the rest.
+    const decision = failures.checkTpm(guesser, maxFailures)
+    if (!decision.allowed) {
+      const { retryAfterSeconds } = decision
+      throw new GatewayError('rate_limited', `Too many failed sign-ins. Retry in ${retryAfterSeconds}s.`, {
+        retryAfterSeconds
+      })
+    }
+    if (isAdminToken(presented)) return { via: 'admin_token', email: null }
+    failures.recordTokens(guesser, 1)
+    return null
+  }
+
+  return async (c, next) => {
+    const admin = await identifyByAccess(c)
+    // Exactly "true": this one opens the door, so nothing else may.
+    const isTrustedLocal = readEnv('RIALTO_TRUST_LOCAL') === 'true' && isLocalRequest(c)
+    const identified = admin === null && !isTrustedLocal ? identifyByToken(c) : admin
+    if (identified === null && !isTrustedLocal) {
+      throw new GatewayError(
+        'authentication_failed',
+        'Sign in through Cloudflare Access, or send RIALTO_ADMIN_TOKEN as Authorization: Bearer <token>.'
+      )
+    }
+    c.set('admin', identified === null ? { via: 'local', email: null } : identified)
+    await next()
+  }
+}
+
+/** Whether anyone at all could pass createAdminAuth's check with the current settings. */
 export const isAdminAccessConfigured = (): boolean =>
   readAccessConfig() !== null || readEnv('RIALTO_ADMIN_TOKEN') !== undefined || readEnv('RIALTO_TRUST_LOCAL') === 'true'

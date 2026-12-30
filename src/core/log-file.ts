@@ -5,9 +5,10 @@
  * Lines are queued and appended in the background, since a request must not
  * wait for the disk. What arrives during one append goes into the next, so a
  * busy server makes fewer, larger writes. Lines reach the disk in the order
- * they came. Logging never throws.
+ * they came. Logging never throws. Files past their retention are deleted when
+ * a new day's file is begun.
  */
-import { appendFileSync, existsSync, mkdirSync, statSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readdirSync, statSync, unlinkSync } from 'node:fs'
 import { appendFile } from 'node:fs/promises'
 import path from 'node:path'
 import dayjs from '@/lib/dayjs'
@@ -18,6 +19,8 @@ const MAX_WAITING_CHARS = 8 * 1024 * 1024
 export interface LogFileOptions {
   dir: string
   maxBytes: number
+  /** How many days before today are kept. Everything is, when left out. */
+  retentionDays?: number
   append?: (file: string, text: string) => Promise<void>
   maxWaitingChars?: number
 }
@@ -60,13 +63,38 @@ const appendChunksSync = (chunks: Chunk[]): void => {
   }
 }
 
+// Only the names given below: whatever else is in the directory is not ours.
+const LOG_FILE_NAME = /^(\d{4}-\d{2}-\d{2})(?:-\d+)?\.log$/
+
+/**
+ * Goes by the date in the name, which a copy or a restored backup keeps.
+ * Synchronous, like the rest of starting a day: it is once a day, over a
+ * short directory.
+ */
+const deleteExpired = (dir: string, today: string, retentionDays: number): void => {
+  const oldestKept = dayjs(today).subtract(retentionDays, 'day').format('YYYY-MM-DD')
+  try {
+    for (const name of readdirSync(dir)) {
+      const match = LOG_FILE_NAME.exec(name)
+      if (match === null || match[1] >= oldestKept) continue
+      try {
+        unlinkSync(path.join(dir, name))
+      } catch {
+        /* one that cannot be deleted must not keep the others */
+      }
+    }
+  } catch {
+    /* logging must never throw */
+  }
+}
+
 /**
  * Names the file each line belongs to. Size-based rotation on top of the
  * daily cadence, so a single busy day produces a series of digestible files
  * instead of one multi-hundred-MB blob. A restart mid-day resumes at the
  * highest existing suffix.
  */
-const createRotation = (dir: string, maxBytes: number) => {
+const createRotation = (dir: string, maxBytes: number, retentionDays: number | undefined) => {
   const state = { date: '', seq: 0, bytes: 0 }
 
   // The directory (~/.rialto/logs) already scopes these files to Rialto, so
@@ -83,6 +111,7 @@ const createRotation = (dir: string, maxBytes: number) => {
     } catch {
       /* logging must never throw */
     }
+    if (retentionDays !== undefined) deleteExpired(dir, date, retentionDays)
     state.date = date
     state.seq = lastSeq(date)
     try {
@@ -107,10 +136,11 @@ const createRotation = (dir: string, maxBytes: number) => {
 export const createLogFile = ({
   dir,
   maxBytes,
+  retentionDays,
   append = appendFile,
   maxWaitingChars = MAX_WAITING_CHARS
 }: LogFileOptions): LogFile => {
-  const fileFor = createRotation(dir, maxBytes)
+  const fileFor = createRotation(dir, maxBytes, retentionDays)
   const state: { waiting: Chunk[]; waitingChars: number; writing: Chunk[]; draining: Promise<void> | null } = {
     waiting: [],
     waitingChars: 0,

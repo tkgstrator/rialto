@@ -1,3 +1,6 @@
+> [!WARNING]
+> Archived v3 documentation — this feature was removed in Rialto v4. See [README.md](../../README.md) for current v4 documentation.
+
 # プランと利用枠
 
 アクセストークンは **プラン** に載せられる（Access tokens → Plans、トークンの詳細ページか発行ダイアログで選ぶ）。

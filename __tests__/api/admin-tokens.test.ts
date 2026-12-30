@@ -66,6 +66,37 @@ describe('tokens', () => {
     expect(tokens.get(first.accessToken.id).rotatedAt).toEqual(dayjs(NOW).toDate())
   })
 
+  test('an edit or a rotation based on an outdated version is a 409 and changes nothing', async () => {
+    const { call, tokens } = setup()
+    const { accessToken } = await read(IssuedTokenSchema, await call('POST', '/tokens', { name: 't' }))
+    const path = `/tokens/${accessToken.id}`
+    expect(tokens.get(accessToken.id).version).toBe(0)
+
+    const patched = await call('PATCH', path, { name: 'renamed', expectedVersion: 0 })
+    expect((await patched.json()).accessToken).toMatchObject({ name: 'renamed', version: 1 })
+    expect((await call('PATCH', path, { name: 'lost', expectedVersion: 0 })).status).toBe(409)
+
+    const before = tokens.get(accessToken.id).tokenHash
+    expect((await call('POST', `${path}/rotate`, { expectedVersion: 0 })).status).toBe(409)
+    expect(tokens.get(accessToken.id)).toMatchObject({ name: 'renamed', tokenHash: before })
+
+    const rotated = await call('POST', `${path}/rotate`, { expectedVersion: 1 })
+    expect((await rotated.json()).accessToken.version).toBe(2)
+    // Without a version, as before: the last write wins.
+    expect((await call('POST', `${path}/rotate`)).status).toBe(200)
+    expect(tokens.get(accessToken.id).version).toBe(3)
+  })
+
+  test.each([{ expectedVersion: -1 }, { expectedVersion: '0' }, { version: 0 }])(
+    'refuses to rotate with %j',
+    async (body) => {
+      const { call, tokens } = setup()
+      const { accessToken } = await read(IssuedTokenSchema, await call('POST', '/tokens', { name: 't' }))
+      expect((await call('POST', `/tokens/${accessToken.id}/rotate`, body)).status).toBe(400)
+      expect(tokens.get(accessToken.id).version).toBe(0)
+    }
+  )
+
   test('unknown ids are 404', async () => {
     const { call } = setup()
     expect((await call('PATCH', '/tokens/nope', { name: 'x' })).status).toBe(404)

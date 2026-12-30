@@ -72,6 +72,8 @@ export default defineConfig({
             RIALTO_ADMIN_TOKEN: adminToken,
             RIALTO_MASTER_KEY: masterKey,
             RIALTO_TRUST_LOCAL: 'false',
+            // The specs' accounts point at a port on this machine.
+            RIALTO_ALLOW_PRIVATE_UPSTREAMS: 'true',
             LOG_LEVEL: 'warn'
           }
         }

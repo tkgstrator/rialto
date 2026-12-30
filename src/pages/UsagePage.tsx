@@ -80,7 +80,7 @@ function QuotaMeter({ window }: { window: QuotaWindow }) {
   )
 }
 
-function AccountHealthCard({ account }: { account: Account }) {
+export function AccountHealthCard({ account }: { account: Account }) {
   const probeState = useSyncExternalStore(
     subscribeProbeCache,
     () => readAccountProbeState(account),
@@ -92,8 +92,11 @@ function AccountHealthCard({ account }: { account: Account }) {
     <li className='flex min-w-0 flex-col gap-3 rounded-lg border bg-card p-4'>
       <div className='flex items-start justify-between gap-2'>
         <div className='flex min-w-0 flex-col items-start gap-1.5'>
-          <div className='flex max-w-full items-baseline gap-2'>
-            <span className='truncate font-medium'>{account.name}</span>
+          {/* Wraps rather than truncates: names often differ only at the end. */}
+          <div className='flex max-w-full flex-wrap items-baseline gap-x-2 gap-y-0.5'>
+            <span className='min-w-0 font-medium break-words' title={account.name}>
+              {account.name}
+            </span>
             <span className='shrink-0 text-xs text-muted-foreground'>{VENDOR_LABELS[account.vendor]}</span>
           </div>
           <AccountStatus account={account} probeState={probeState} />

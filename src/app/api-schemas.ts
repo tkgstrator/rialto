@@ -8,6 +8,8 @@ import { VENDORS } from '@/core/vendors'
 const text = z.string().max(1_000_000)
 const id = z.string().nonempty()
 const timestamp = z.iso.datetime({ offset: true })
+// Sent back as expectedVersion on a write. Absent from a server that does not version the row.
+const rowVersion = z.number().int().nonnegative().optional()
 
 export const VendorSchema = z.enum(VENDORS)
 export type Vendor = z.infer<typeof VendorSchema>
@@ -23,7 +25,8 @@ export const TokenSchema = z.object({
   expiresAt: timestamp.nullable(),
   lastUsedAt: timestamp.nullable(),
   requestCount: z.number(),
-  createdAt: timestamp
+  createdAt: timestamp,
+  version: rowVersion
 })
 export type Token = z.infer<typeof TokenSchema>
 
@@ -142,7 +145,8 @@ export const ModelSchema = z.object({
   supportsTools: z.boolean(),
   inputPer1M: z.number().nullable(),
   outputPer1M: z.number().nullable(),
-  targets: z.array(TargetSchema)
+  targets: z.array(TargetSchema),
+  version: rowVersion
 })
 export type ModelRoute = z.infer<typeof ModelSchema>
 

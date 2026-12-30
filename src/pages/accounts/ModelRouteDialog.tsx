@@ -1,137 +1,26 @@
 import { Plus, Trash2 } from 'lucide-react'
 import { type FormEvent, useId, useRef, useState } from 'react'
 import { toast } from 'sonner'
-import { type Account, api, type ModelRoute, type Vendor, VendorSchema } from '@/app/api-client'
-import { FormField, mutate, VENDOR_LABELS } from '@/app/layout'
+import { type Account, api, messageOf, VendorSchema } from '@/app/api-client'
+import { FormField, VENDOR_LABELS } from '@/app/layout'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { VENDORS } from '@/core/vendors'
-import { type Choice, ChoiceSelect, dialogTitle, EditorDialog, FormFooter, isWholeNumber, Toggle } from './shared'
+import { attemptSave, ConflictAlert } from '../save-conflict'
+import {
+  ANY_ACCOUNT,
+  type InvalidField,
+  type ModelDraft,
+  type ModelEditing,
+  modelProblem,
+  newTarget,
+  saveModel,
+  type TargetDraft,
+  toModelDraft
+} from './model-route-draft'
+import { type Choice, ChoiceSelect, dialogTitle, EditorDialog, FormFooter, Toggle } from './shared'
 
-type Modality = ModelRoute['modality']
-
-// Radix Select has no empty value, so "any account" needs one of its own.
-const ANY_ACCOUNT = 'any'
-
-export type ModelEditing = { mode: 'create' } | { mode: 'edit'; model: ModelRoute }
-
-interface TargetDraft {
-  key: string
-  vendor: Vendor
-  accountId: string
-  upstreamModel: string
-  priority: string
-  enabled: boolean
-}
-
-type InvalidField =
-  | { kind: 'modelName' }
-  | { kind: 'inputPer1M' }
-  | { kind: 'outputPer1M' }
-  | { kind: 'targets' }
-  | { kind: 'targetModel'; key: string }
-  | { kind: 'targetPriority'; key: string }
-
-interface ModelValidation {
-  field: InvalidField
-  message: string
-}
-
-// Not crypto.randomUUID: it is missing when the page is served over plain HTTP.
-const sequence = { value: 0 }
-const nextKey = (): string => {
-  sequence.value += 1
-  return `target-${sequence.value}`
-}
-
-const newTarget = (priority: number): TargetDraft => ({
-  key: nextKey(),
-  vendor: 'anthropic',
-  accountId: ANY_ACCOUNT,
-  upstreamModel: '',
-  priority: String(priority),
-  enabled: true
-})
-
-const priceText = (price: number | null): string => (price === null ? '' : String(price))
-
-const toModelDraft = (editing: ModelEditing) => {
-  if (editing.mode === 'create') {
-    const modality: Modality = 'chat'
-    return {
-      modelName: '',
-      modality,
-      supportsTools: true,
-      enabled: true,
-      inputPer1M: '',
-      outputPer1M: '',
-      targets: [newTarget(100)]
-    }
-  }
-  const { model } = editing
-  return {
-    modelName: model.modelName,
-    modality: model.modality,
-    supportsTools: model.supportsTools,
-    enabled: model.enabled,
-    inputPer1M: priceText(model.inputPer1M),
-    outputPer1M: priceText(model.outputPer1M),
-    targets: model.targets.map(
-      (target): TargetDraft => ({
-        key: target.id,
-        vendor: target.vendor,
-        accountId: target.accountId === null ? ANY_ACCOUNT : target.accountId,
-        upstreamModel: target.upstreamModel,
-        priority: String(target.priority),
-        enabled: target.enabled
-      })
-    )
-  }
-}
-
-type ModelDraft = ReturnType<typeof toModelDraft>
-
-const modelProblem = (draft: ModelDraft): ModelValidation | undefined => {
-  if (draft.modelName.trim().length === 0) return { field: { kind: 'modelName' }, message: 'Give the model a name.' }
-  if (draft.inputPer1M !== '' && !(Number(draft.inputPer1M) >= 0)) {
-    return { field: { kind: 'inputPer1M' }, message: 'Prices cannot be negative.' }
-  }
-  if (draft.outputPer1M !== '' && !(Number(draft.outputPer1M) >= 0)) {
-    return { field: { kind: 'outputPer1M' }, message: 'Prices cannot be negative.' }
-  }
-  if (draft.targets.length === 0) return { field: { kind: 'targets' }, message: 'Add at least one target.' }
-  const missingModel = draft.targets.find((target) => target.upstreamModel.trim().length === 0)
-  if (missingModel !== undefined) {
-    return { field: { kind: 'targetModel', key: missingModel.key }, message: 'Every target needs an upstream model.' }
-  }
-  const badPriority = draft.targets.find((target) => !isWholeNumber(target.priority))
-  if (badPriority !== undefined) {
-    return {
-      field: { kind: 'targetPriority', key: badPriority.key },
-      message: 'Priority is a whole number from 0 to 10000.'
-    }
-  }
-  return undefined
-}
-
-const saveModel = (editing: ModelEditing, draft: ModelDraft) => {
-  const input = {
-    modelName: draft.modelName.trim(),
-    modality: draft.modality,
-    supportsTools: draft.supportsTools,
-    enabled: draft.enabled,
-    inputPer1M: draft.inputPer1M === '' ? null : Number(draft.inputPer1M),
-    outputPer1M: draft.outputPer1M === '' ? null : Number(draft.outputPer1M),
-    targets: draft.targets.map((target) => ({
-      vendor: target.vendor,
-      accountId: target.accountId === ANY_ACCOUNT ? null : target.accountId,
-      upstreamModel: target.upstreamModel.trim(),
-      priority: Number(target.priority),
-      enabled: target.enabled
-    }))
-  }
-  return editing.mode === 'create' ? api.models.create(input) : api.models.update(editing.model.id, input)
-}
+export type { ModelEditing } from './model-route-draft'
 
 const accountChoices = (accounts: Account[], target: TargetDraft): Choice[] => {
   const own = accounts.filter((account) => account.vendor === target.vendor)
@@ -223,12 +112,15 @@ function TargetFields({
 }
 
 function ModelForm({
-  editing,
+  editing: opened,
   accounts,
+  onStale,
   onDone
 }: {
   editing: ModelEditing
   accounts: Account[]
+  /** The route changed under the dialog, so the list behind it is out of date. */
+  onStale: () => void
   onDone: (saved: boolean) => void
 }) {
   const id = useId()
@@ -237,6 +129,10 @@ function ModelForm({
   const inputPriceRef = useRef<HTMLInputElement>(null)
   const outputPriceRef = useRef<HTMLInputElement>(null)
   const addTargetRef = useRef<HTMLButtonElement>(null)
+  // The saved route the draft started from; reloading after a conflict replaces it.
+  const [editing, setEditing] = useState(opened)
+  const [conflict, setConflict] = useState<string | undefined>(undefined)
+  const [reloading, setReloading] = useState(false)
   const [draft, setDraft] = useState(() => toModelDraft(editing))
   const [invalidField, setInvalidField] = useState<InvalidField | undefined>(undefined)
   const [saving, setSaving] = useState(false)
@@ -276,6 +172,28 @@ function ModelForm({
     if (node instanceof HTMLElement) node.focus()
   }
 
+  const reloadLatest = async () => {
+    if (editing.mode === 'create') return
+    setReloading(true)
+    try {
+      const latest = (await api.models.list()).find((model) => model.id === editing.model.id)
+      if (latest === undefined) {
+        toast.error('This model route no longer exists.')
+        onDone(true)
+        return
+      }
+      const next: ModelEditing = { mode: 'edit', model: latest }
+      setEditing(next)
+      setDraft(toModelDraft(next))
+      setInvalidField(undefined)
+      setConflict(undefined)
+    } catch (error) {
+      toast.error(messageOf(error))
+    } finally {
+      setReloading(false)
+    }
+  }
+
   const submit = async (event: FormEvent) => {
     event.preventDefault()
     const problem = modelProblem(draft)
@@ -286,9 +204,18 @@ function ModelForm({
       return
     }
     setSaving(true)
-    const saved = await mutate(() => saveModel(editing, draft), creating ? 'Model added' : 'Model saved')
+    setConflict(undefined)
+    const outcome = await attemptSave(
+      () => saveModel(editing, draft),
+      creating ? 'Model added' : 'Model saved',
+      editing.mode === 'edit' && editing.model.version !== undefined
+    )
     setSaving(false)
-    if (saved) onDone(true)
+    if (outcome.status === 'saved') onDone(true)
+    if (outcome.status === 'conflict') {
+      setConflict(outcome.message)
+      onStale()
+    }
   }
 
   return (
@@ -367,6 +294,9 @@ function ModelForm({
         <Plus />
         Add target
       </Button>
+      {conflict === undefined ? null : (
+        <ConflictAlert message={conflict} reloading={reloading} onReload={() => void reloadLatest()} />
+      )}
       <FormFooter submit={creating ? 'Add model' : 'Save changes'} saving={saving} onCancel={() => onDone(false)} />
     </form>
   )
@@ -381,9 +311,21 @@ export function ModelRouteDialog({
   accounts: Account[]
   onDone: (saved: boolean) => void
 }) {
+  // After a conflict, closing has to refresh the list just as saving does.
+  const stale = useRef(false)
+  const done = (saved: boolean) => {
+    const refresh = saved || stale.current
+    stale.current = false
+    onDone(refresh)
+  }
+  const markStale = () => {
+    stale.current = true
+  }
   return (
-    <EditorDialog title={dialogTitle(editing, 'model')} wide onClose={() => onDone(false)}>
-      {editing === undefined ? null : <ModelForm editing={editing} accounts={accounts} onDone={onDone} />}
+    <EditorDialog title={dialogTitle(editing, 'model')} wide onClose={() => done(false)}>
+      {editing === undefined ? null : (
+        <ModelForm editing={editing} accounts={accounts} onStale={markStale} onDone={done} />
+      )}
     </EditorDialog>
   )
 }

@@ -107,6 +107,29 @@ describe('resolveAccountStatus & probe cache', () => {
     })
   })
 
+  test('never reports an untested API key as Ready', () => {
+    const untested = { ...baseCli, kind: 'api_key' as const }
+    expect(resolveAccountStatus(untested)).toEqual({
+      kind: 'not_tested',
+      label: 'Not tested',
+      detail: null,
+      needsAttention: false
+    })
+    expect(resolveAccountStatus(untested, 'present').label).toBe('Not tested')
+    expect(resolveAccountStatus({ ...untested, authStatus: 'live' })).toMatchObject({ kind: 'ready', label: 'Ready' })
+  })
+
+  test('words a refusal by account kind', () => {
+    const refused = { ...baseCli, authStatus: 'invalid' as const, authError: '401 Unauthorized' }
+    expect(resolveAccountStatus({ ...refused, kind: 'api_key' })).toMatchObject({
+      kind: 'invalid',
+      label: 'API key refused',
+      detail: '401 Unauthorized',
+      needsAttention: true
+    })
+    expect(resolveAccountStatus(refused)).toMatchObject({ kind: 'invalid', label: 'Sign-in refused' })
+  })
+
   test('probe cache stores present state and invalidates when authCheckedAt or authStatus changes', () => {
     clearAccountProbeCache()
     recordAccountProbeState(baseCli.id, 'present', baseCli.authCheckedAt)

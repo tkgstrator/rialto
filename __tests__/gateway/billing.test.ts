@@ -2,7 +2,7 @@
 import { describe, expect, test } from 'bun:test'
 import { createClientAuth } from '@/core/auth'
 import { generateAccessToken } from '@/core/crypto'
-import type { CanonicalChatResponse, CanonicalStreamEvent, CanonicalUsage } from '@/core/ir'
+import { type CanonicalChatResponse, type CanonicalStreamEvent, type CanonicalUsage, GatewayError } from '@/core/ir'
 import { createRateLimiter } from '@/core/rate-limit'
 import type { ChatExecutor } from '@/gateway/sdk'
 import { createServer } from '@/server'
@@ -216,8 +216,14 @@ describe.each(['error', 'interrupted'] as const)('a blocking answer that finishe
     expect(rows.get('a')?.cooldownUntil).not.toBeNull()
     expect(rows.get('a')?.consecutiveFailures).toBe(3)
     expect(logs).toHaveLength(2)
-    expect(logs[0]).toMatchObject({ accountId: 'a', status: 502, errorCode: 'upstream_error', outputTokens: 2 })
-    expect(logs[1]).toMatchObject({ accountId: 'b', status: 200, failoverCount: 1 })
+    expect(logs[0]).toMatchObject({
+      accountId: 'a',
+      status: 502,
+      errorCode: 'upstream_error',
+      outputTokens: 2,
+      isTerminal: false
+    })
+    expect(logs[1]).toMatchObject({ accountId: 'b', status: 200, failoverCount: 1, isTerminal: true })
   })
 
   test('is not a 200 when nobody else is left, and is logged once', async () => {
@@ -226,7 +232,37 @@ describe.each(['error', 'interrupted'] as const)('a blocking answer that finishe
     expect(response.status).toBe(502)
     expect((await response.json()).error.code).toBe('upstream_error')
     expect(logs).toHaveLength(1)
+    expect(logs[0]).toMatchObject({ isTerminal: true, status: 502, outputTokens: 2 })
   })
+
+  test('has one terminal entry when every account was billed and none answered', async () => {
+    const { post, logs, recorded } = setupBlocking({ a: answer(unified), b: answer(unified), c: answer(unified) })
+    expect((await post('/v1/chat/completions', CHAT)).status).toBe(502)
+    expect(logs.map(({ accountId, isTerminal, failoverCount }) => [accountId, isTerminal, failoverCount])).toEqual([
+      ['a', false, 0],
+      ['b', false, 1],
+      ['c', true, 2]
+    ])
+    expect(recorded.map(({ tokens }) => tokens)).toEqual([5, 5, 5])
+  })
+})
+
+test('a billed failure before one that cost nothing leaves the request to the last', async () => {
+  const { post, logs } = createGateway({
+    accounts: [account('a', 'openai', { priority: 1 }), account('b', 'openai', { priority: 2 })],
+    routes: [route('gpt', [{ vendor: 'openai', upstreamModel: 'm' }])],
+    deps: {
+      chatExecutor: async ({ account: { id } }) => {
+        if (id === 'a') return answer('error')
+        throw new GatewayError('upstream_rate_limited', 'Failed')
+      }
+    }
+  })
+  expect((await post('/v1/chat/completions', CHAT)).status).toBe(429)
+  expect(logs.map(({ accountId, isTerminal, status }) => [accountId, isTerminal, status])).toEqual([
+    ['a', false, 502],
+    ['b', true, 429]
+  ])
 })
 
 test('a finished stream is billed once, as reported', async () => {

@@ -12,9 +12,11 @@ set -e
 # `bun run release` — which runs from the root, as package.json declares —
 # died on `require('../package.json')` before it reached Docker at all.
 #
-# This is a manual path. The shipped release is built by
-# `.github/workflows/docker-publish.yml` on a `v*.*.*` tag; this script
-# is for building and pushing the same image by hand.
+# This is a manual path. The shipped release is made by
+# `.github/workflows/deployment.yaml` when a newer package.json version lands
+# on master (`integration.yaml` checks the change before that). This script
+# builds and pushes by hand, for this machine's platform only, and skips the
+# verification, the smoke test, the git tag and the GitHub Release.
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 VERSION=$(node -p "require('${ROOT}/package.json').version")

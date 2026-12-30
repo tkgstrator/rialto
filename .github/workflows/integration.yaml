@@ -246,6 +246,8 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GH_TOKEN }}
       - run: bunx tsc -b
+      # __tests__ is outside tsconfig.json, and bun test does not typecheck.
+      - run: bunx tsc -p tsconfig.test.json --noEmit
 
   test:
     name: Test
@@ -267,11 +269,11 @@ jobs:
       - run: bun run build
 
   # The build itself is the last step of `test`. This reports, under a name that
-  # the branch protection of develop requires, whether every job below passed.
+  # the branch protection of develop requires, whether every job it needs passed.
   # always(), because a skipped required check counts as passed.
   build:
     name: Build
-    needs: [change-scope, pr-base-guard, commitlint, biome, typecheck, test, db-integration]
+    needs: [change-scope, pr-base-guard, commitlint, biome, typecheck, test, db-integration, e2e]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -286,6 +288,7 @@ jobs:
           TYPECHECK: ${{ needs.typecheck.result }}
           TEST: ${{ needs.test.result }}
           DB_INTEGRATION: ${{ needs.db-integration.result }}
+          E2E: ${{ needs.e2e.result }}
         run: |
           status=0
           # check <job> <result> <whether a skip is legitimate>
@@ -309,6 +312,7 @@ jobs:
           check typecheck "$TYPECHECK" "$code_skippable"
           check test "$TEST" "$code_skippable"
           check db-integration "$DB_INTEGRATION" "$code_skippable"
+          check e2e "$E2E" "$code_skippable"
           exit "$status"
 
   db-integration:

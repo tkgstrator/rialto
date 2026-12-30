@@ -102,6 +102,22 @@ const ErrorBodySchema = z.object({ error: z.object({ message: z.string().nonempt
 
 export const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error))
 
+/** A refusal from the server. The status lets a screen tell a stale write from any other failure. */
+export class ApiError extends Error {
+  readonly status: number
+
+  constructor(message: string, status: number) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+  }
+}
+
+/** The version the edit was based on; the server answers 409 when the row has moved on. */
+export interface ExpectedVersion {
+  expectedVersion?: number
+}
+
 const buildHeaders = (token: string | null): Record<string, string> => ({
   accept: 'application/json',
   'content-type': 'application/json',
@@ -125,7 +141,7 @@ const request = async <T extends z.ZodType>(schema: T, path: string, init: Reque
   if (!response.ok) {
     const message = errorMessageOf(body, response.status)
     if (response.status === 401) notifyAuth({ unauthorized: true, message })
-    throw new Error(message)
+    throw new ApiError(message, response.status)
   }
   const parsed = schema.safeParse(body)
   if (!parsed.success) throw new Error('The server sent a response this page does not understand.')
@@ -176,8 +192,10 @@ export const api = {
   tokens: {
     list: async (signal?: AbortSignal) => (await request(TokenListSchema, '/tokens', { signal })).tokens,
     create: (input: TokenCreateInput) => send(IssuedTokenSchema, 'POST', '/tokens', input),
-    update: (key: string, input: TokenPatchInput) => send(TokenResultSchema, 'PATCH', at('tokens', key), input),
-    rotate: (key: string) => send(IssuedTokenSchema, 'POST', `${at('tokens', key)}/rotate`),
+    update: (key: string, input: TokenPatchInput & ExpectedVersion) =>
+      send(TokenResultSchema, 'PATCH', at('tokens', key), input),
+    rotate: (key: string, input?: ExpectedVersion) =>
+      send(IssuedTokenSchema, 'POST', `${at('tokens', key)}/rotate`, input),
     remove: (key: string) => send(DeletedSchema, 'DELETE', at('tokens', key))
   },
   accounts: {
@@ -201,7 +219,8 @@ export const api = {
   models: {
     list: async (signal?: AbortSignal) => (await request(ModelListSchema, '/models', { signal })).models,
     create: (input: ModelCreateInput) => send(ModelResultSchema, 'POST', '/models', input),
-    update: (key: string, input: ModelPatchInput) => send(ModelResultSchema, 'PATCH', at('models', key), input),
+    update: (key: string, input: ModelPatchInput & ExpectedVersion) =>
+      send(ModelResultSchema, 'PATCH', at('models', key), input),
     remove: (key: string) => send(DeletedSchema, 'DELETE', at('models', key))
   },
   usage: {

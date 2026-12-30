@@ -1,3 +1,6 @@
+> [!WARNING]
+> Archived v3 documentation — this feature was removed in Rialto v4. See [README.md](../../README.md) for current v4 documentation.
+
 # 読み上げ（TTS）の中継
 
 アプリが返答を読み上げる `/v1/audio/*` を、Rialto 経由で TTS サーバー（Irodori-TTS など）へ中継する。

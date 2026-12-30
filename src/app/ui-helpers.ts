@@ -9,7 +9,14 @@ export const routeTitle = (pathname: string): string => {
   return 'Usage · Rialto'
 }
 
-export type AccountStatusKind = 'disabled' | 'invalid' | 'cooldown' | 'credentials_found' | 'needs_sign_in' | 'ready'
+export type AccountStatusKind =
+  | 'disabled'
+  | 'invalid'
+  | 'cooldown'
+  | 'credentials_found'
+  | 'needs_sign_in'
+  | 'not_tested'
+  | 'ready'
 
 export interface AccountStatusView {
   kind: AccountStatusKind
@@ -17,6 +24,8 @@ export interface AccountStatusView {
   detail: string | null
   needsAttention: boolean
 }
+
+const detailOf = (text: string | null): string | null => (text !== null && text.trim().length > 0 ? text : null)
 
 export const resolveAccountStatus = (
   account: Pick<Account, 'enabled' | 'kind' | 'authStatus' | 'authError' | 'cooldownUntil' | 'cooldownReason'>,
@@ -28,8 +37,9 @@ export const resolveAccountStatus = (
   if (account.authStatus === 'invalid') {
     return {
       kind: 'invalid',
-      label: 'Sign-in refused',
-      detail: account.authError !== null && account.authError.trim().length > 0 ? account.authError : null,
+      // An API key has no sign-in step: it is the key itself the upstream turned down.
+      label: account.kind === 'api_key' ? 'API key refused' : 'Sign-in refused',
+      detail: detailOf(account.authError),
       needsAttention: true
     }
   }
@@ -37,8 +47,7 @@ export const resolveAccountStatus = (
     return {
       kind: 'cooldown',
       label: 'Cooling down',
-      detail:
-        account.cooldownReason !== null && account.cooldownReason.trim().length > 0 ? account.cooldownReason : null,
+      detail: detailOf(account.cooldownReason),
       needsAttention: true
     }
   }
@@ -52,6 +61,10 @@ export const resolveAccountStatus = (
       }
     }
     return { kind: 'needs_sign_in', label: 'Needs sign-in', detail: null, needsAttention: true }
+  }
+  // Saving a key proves nothing about it, so it is not Ready until an upstream has accepted it.
+  if (account.kind === 'api_key' && account.authStatus === 'unknown') {
+    return { kind: 'not_tested', label: 'Not tested', detail: null, needsAttention: false }
   }
   return { kind: 'ready', label: 'Ready', detail: null, needsAttention: false }
 }

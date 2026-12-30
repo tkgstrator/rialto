@@ -12,7 +12,7 @@
 
 - **4 つのチャット形式**: Anthropic Messages、OpenAI Chat Completions、OpenAI Responses、Gemini `generateContent`。加えて OpenAI 形式の画像生成・画像編集。
 - **モデルルート**: クライアントが指定できるモデル名と、それを提供するベンダーの順序を自分で決めます。
-- **アカウントとフェイルオーバー**: ベンダーごとに複数アカウントを登録でき、優先度と残りクォータの順に使います。失敗したアカウントは休ませ、次のアカウントに回します。
+- **アカウントとフェイルオーバー**: ベンダーごとに複数アカウントを登録でき、優先度と残りクォータの順に使います。失敗したアカウントは休ませ、次のアカウントに回します。現在クォータを計測するのは `agy_cli` だけで、`claude_cli` と `codex_cli` のアカウントは優先度とクールダウンで順序が決まります。
 - **API キーと CLI サブスクリプション**: Anthropic、OpenAI、Gemini、OpenAI 互換のキー、または Claude Code、Codex CLI、agy のアカウント。
 - **アクセストークン**: クライアントごとのトークンに、使えるモデルの一覧、分あたりのリクエスト数・トークン数の上限、有効期限を設定でき、ローテーションもできます。
 - **使用量**: トークン数、推定コスト、アカウントごとのクォータ、直近のリクエスト。
@@ -86,6 +86,8 @@ grep RIALTO_ADMIN_TOKEN .env
 
 サインインはタブを閉じるまで有効です。
 
+ポートは `127.0.0.1` にだけ公開されるため、この手順は Docker を動かしているマシン上で行います。他のマシンから使う場合は [外部への公開](#外部への公開) を参照してください。
+
 ### 4. アカウント、モデル、トークンを追加する
 
 1. **Accounts → Accounts タブ → Add account**。名前を付け、Type に **API key**、次に Vendor を選び、キーを貼り付けて保存します。
@@ -145,7 +147,8 @@ CLI のサインイン情報は Docker ボリューム `rialto_data` に保存�
 | `GET /v1/models`、`GET /v1/models/{id}` | OpenAI 形式の一覧。`anthropic-version` を送ると Anthropic 形式 |
 | `POST /v1beta/models/{model}:generateContent`、`:streamGenerateContent`、`:countTokens` | Gemini |
 | `GET /v1beta/models`、`GET /v1beta/models/{id}` | Gemini |
-| `GET /health` | 認証なし |
+| `GET /health` | 認証なし。死活確認（liveness）：サーバーが動作していれば **200** |
+| `GET /ready` | 認証なし。データベースの準備確認（readiness）：**200**、データベースが応答できない間は **503** |
 
 `/v1` と `/v1beta` は、Tokens 画面で発行したトークンだけを受け付けます。`Authorization: Bearer`、`x-api-key`、`x-goog-api-key`、`?key=` のいずれかで送ります。エラーは呼び出し元 SDK の形式で返します。
 
@@ -167,7 +170,8 @@ Rialto は環境変数で設定します。アカウント、ルート、トー�
 | `RIALTO_ADMIN_TOKEN` | 未設定 | UI と `/api/*` の管理者サインイン |
 | `ACCESS_TEAM_DOMAIN`、`ACCESS_AUD` | 未設定 | `/api/*` で Cloudflare Access のサインインを受け付けます。両方必要です |
 | `RIALTO_TRUST_LOCAL` | 未設定 | `true` にすると同じマシンのブラウザは認証なしで入れます。公開した Docker ポート、プロキシ、トンネル経由では効きません |
-| `RIALTO_LOG_RETENTION_DAYS` | `90` | リクエストログの保持日数（1〜3650） |
+| `RIALTO_LOG_RETENTION_DAYS` | `90` | リクエスト履歴（PostgreSQL の `RequestLog` 行）の保持日数（1〜3650） |
+| `LOG_RETENTION_DAYS` | `14` | ディスク上の日次 JSONL ログファイル（`~/.rialto/logs`）の保持日数（1〜3650） |
 | `RIALTO_QUOTA_SNAPSHOT_RETENTION_DAYS` | `14` | クォータ履歴の保持日数（1〜3650） |
 | `RIALTO_HARNESS_CONCURRENCY` | `4` | CLI ベンダーごとの同時リクエスト数 |
 | `RIALTO_ALLOW_PASSTHROUGH` | `false` | `true` にすると、ルートのないモデルにも `vendor/model` で送れます |
@@ -178,11 +182,11 @@ Rialto は環境変数で設定します。アカウント、ルート、トー�
 
 `RIALTO_ADMIN_TOKEN`、Cloudflare Access、`RIALTO_TRUST_LOCAL` のいずれも設定しないと、管理 API には誰も入れません。
 
-コンテナに渡るのは `compose.yaml` の `environment:` に書かれた変数だけです。`RIALTO_HARNESS_CONCURRENCY` を設定するには、そこの該当行のコメントを外してください。
+コンテナに渡るのは `compose.yaml` の `environment:` に書かれた変数だけです。`RIALTO_HARNESS_CONCURRENCY` を設定するには、そこの該当行のコメントを外してください。`LOG_RETENTION_DAYS` を設定するには、行を追加してください。
 
 ### 外部への公開
 
-`compose.yaml` はポート `3456` を全インターフェースに平文の HTTP で公開します。信頼できないネットワークでは、割り当てを `127.0.0.1:3456:3456` に変え、`tailscale serve` や Cloudflare Tunnel などで前段に TLS を置いてください。Cloudflare Access の背後に置く場合、API クライアントは Access のサインインを完了できないため、`/v1/*` と `/v1beta/*` は Access をバイパスさせます。これらはアクセストークンで保護されます。
+`compose.yaml` はポート `3456` を `127.0.0.1` にだけ平文の HTTP で公開します。他のマシンから使うには、`tailscale serve` や Cloudflare Tunnel などで前段に TLS を置いてください。別のホストポートを使うには `.env` で `PORT` を設定します。全インターフェースに公開する場合は割り当てを `"${PORT:-3456}:3456"` に変えますが、信頼できるネットワークに限ってください。Cloudflare Access の背後に置く場合、API クライアントは Access のサインインを完了できないため、`/v1/*` と `/v1beta/*` は Access をバイパスさせます。これらはアクセストークンで保護されます。
 
 ### 運用
 
@@ -212,7 +216,7 @@ v4 は v3 と **並べて** デプロイします。
 
 1. v3 をバックアップします。v3 のディレクトリで `docker compose exec postgres pg_dump -U postgres rialto > rialto-v3.sql`。
 2. クイックスタートに従って **別のディレクトリ** に v4 を入れます。Compose が別のデータベースボリュームを作ります。v3 の `compose.yaml` をその場で置き換えないでください。
-3. v3 がポート 3456 で動いたままなら、v4 は別のホストポート（`"3457:3456"`）に割り当て、上の手順でもそのポートを使います。
+3. v3 がポート 3456 で動いたままなら、v4 の `.env` に `PORT=3457` を追加し、上の手順でもそのポートを使います。
 4. アカウント、モデルルート、トークンを v4 で作り直します。何も取り込まれず、v3 のトークンは v4 では使えません。
 5. クライアントを切り替えてから v3 を停止します。問題がないと確認できるまで、v3 のボリュームは残してください。
 
@@ -251,11 +255,23 @@ bun run test:e2e                 # dist/ から専用サーバーを :16199 で�
 
 ```shell
 bunx tsc --noEmit
+bunx tsc -p tsconfig.test.json   # __tests__ も型チェックする
 bunx biome check --write src __tests__
 bunx knip
 ```
 
-`v*.*.*` タグを push すると、`ghcr.io/tkgstrator/rialto` が `linux/amd64` と `linux/arm64` 向けに公開されます。
+### リリース
+
+`package.json` のバージョンを最新の `vX.Y.Z` タグより新しくして `master` にマージします。`.github/workflows/deployment.yaml` が次の順に実行します。
+
+1. コミットを検証します（Biome、型チェック、テスト）。
+2. ビルドした `linux/amd64` イメージを PostgreSQL につないでスモークテストします。
+3. `ghcr.io/tkgstrator/rialto` を `linux/amd64` と `linux/arm64` 向けに公開します（`X.Y.Z`、`X.Y`、`X`、`latest`、コミット SHA）。
+4. `vX.Y.Z` タグ（後から移動しません）と GitHub Release を作成します。
+
+タグをトリガーにした処理はないため、手動でタグを push しても何も公開されません。`develop` へのマージでは、同じ検査の後に `:develop` イメージを公開します。
+
+変更点は [CHANGELOG.md](CHANGELOG.md)、脆弱性の報告方法は [SECURITY.md](SECURITY.md) を参照してください。
 
 ## ライセンス
 

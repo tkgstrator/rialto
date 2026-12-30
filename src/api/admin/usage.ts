@@ -1,6 +1,10 @@
 /**
  * /usage: what was spent, and by whom.
  *
+ * A request that failed over has a row for each attempt that was billed. Only
+ * its terminal row counts as a request, an error or failovers; tokens and cost
+ * were spent by every one of them.
+ *
  * The database sums RequestLog into 15-minute slots per model, so the number
  * of rows read does not grow with traffic. The slots are then folded into the
  * buckets of the chart here, in the viewer's time zone: every UTC offset in
@@ -76,15 +80,16 @@ export const prismaUsageStore: UsageStore = {
     const rows = await getPrismaClient().$queryRaw`
       SELECT date_bin('15 minutes', "createdAt", TIMESTAMP '2000-01-01') AS "slotStart",
              "requestedModel" AS "model",
-             count(*)::int AS "requests",
-             (count(*) FILTER (WHERE ("status" >= 400 OR "errorCode" IS NOT NULL) AND "status" <> 499))::int AS "errors",
-             sum("failoverCount")::int AS "failovers",
+             (count(*) FILTER (WHERE "isTerminal"))::int AS "requests",
+             (count(*) FILTER (WHERE "isTerminal" AND ("status" >= 400 OR "errorCode" IS NOT NULL) AND "status" <> 499))::int AS "errors",
+             coalesce(sum("failoverCount") FILTER (WHERE "isTerminal"), 0)::int AS "failovers",
              sum("inputTokens")::float8 AS "inputTokens",
              sum("outputTokens")::float8 AS "outputTokens",
              sum("cacheReadTokens")::float8 AS "cacheReadTokens",
              sum("cacheWriteTokens")::float8 AS "cacheWriteTokens",
              sum("costUsd")::float8 AS "costUsd",
-             (count(*) FILTER (WHERE "costUsd" IS NULL AND "status" < 400 AND "errorCode" IS NULL))::int AS "unpriced"
+             (count(*) FILTER (WHERE "isTerminal" AND "costUsd" IS NULL AND "status" < 400
+                                       AND "errorCode" IS NULL))::int AS "unpriced"
       FROM "RequestLog"
       WHERE "createdAt" >= ${since}
       GROUP BY 1, 2`
@@ -141,11 +146,15 @@ const add = (totals: Totals, slot: UsageSlot): Totals => ({
   unpricedRequests: totals.unpricedRequests + slot.unpriced
 })
 
-// Unknown is not free: with requests but no price among them, say null.
-const finish = ({ pricedCostUsd, priced, ...totals }: Totals) => ({
-  ...totals,
-  costUsd: !priced && totals.requests > 0 ? null : pricedCostUsd
-})
+// A slot can hold the billed attempts of a request that ended in the next.
+const hasSpending = ({ requests, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens }: Totals): boolean =>
+  requests + inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens > 0
+
+// Unknown is not free: with something spent but no price for it, say null.
+const finish = (totals: Totals) => {
+  const { pricedCostUsd, priced, ...shown } = totals
+  return { ...shown, costUsd: !priced && hasSpending(totals) ? null : pricedCostUsd }
+}
 
 const groupBy = (slots: UsageSlot[], keyOf: (slot: UsageSlot) => string): Map<string, Totals> => {
   const groups = new Map<string, Totals>()
@@ -198,6 +207,7 @@ const toLogView = (log: RequestLog) => ({
   modality: log.modality,
   status: log.status,
   failoverCount: log.failoverCount,
+  isTerminal: log.isTerminal,
   inputTokens: log.inputTokens,
   outputTokens: log.outputTokens,
   cacheReadTokens: log.cacheReadTokens,

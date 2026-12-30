@@ -12,20 +12,14 @@ import { encryptSecret } from '@/core/crypto'
 import { GatewayError } from '@/core/ir'
 import { isApiKeyVendor, isCliVendor } from '@/core/vendors'
 import { getPrismaClient } from '@/db/client'
-import {
-  assertCredentialFile,
-  assertNotClosing,
-  deleteUnderLock,
-  endLoginSession,
-  type HarnessVendor,
-  withAccountLock
-} from '@/gateway/harnesses'
+import { assertNotClosing, deleteUnderLock, type HarnessVendor, withAccountLock } from '@/gateway/harnesses'
 import type { Account } from '@/generated/prisma/client'
 import dayjs from '@/lib/dayjs'
+import { saveCliCredentials } from './account-credentials'
+import { probeApiKeyAccount } from './account-probe'
 import {
   AccountCreateSchema,
   AccountPatchSchema,
-  CREDENTIAL_FILE_NAMES,
   CredentialsInputSchema,
   isHeadlessLoginVendor,
   LoginCodeSchema
@@ -115,14 +109,6 @@ export const toAccountView = (account: AccountRecord, nowMs: number) => {
   }
 }
 
-const assertValidJson = (content: string): void => {
-  try {
-    JSON.parse(content)
-  } catch (cause) {
-    throw new GatewayError('invalid_request', 'Credential file content must be valid JSON.', { cause })
-  }
-}
-
 // ------------------------------------------------------------ validation
 
 type AccountPatch = z.output<typeof AccountPatchSchema>
@@ -148,38 +134,6 @@ const assertPatchFits = (account: AccountRecord, patch: AccountPatch): void => {
       'baseUrl: changing the host or scheme requires providing a new secret in the same request'
     )
   }
-}
-
-const saveCliCredentials = async (
-  harnesses: AdminHarnessService,
-  account: AccountRecord,
-  input: z.output<typeof CredentialsInputSchema>
-): Promise<void> => {
-  if (input.token !== undefined) {
-    if (account.vendor !== 'claude_cli') {
-      throw new GatewayError('invalid_request', 'Setup tokens are only supported for Claude CLI accounts.')
-    }
-    await harnesses.saveClaudeToken(account.id, input.token)
-    return
-  }
-  if (input.content === undefined) return
-  if (account.vendor !== 'claude_cli' && account.vendor !== 'codex_cli') {
-    throw new GatewayError(
-      'invalid_request',
-      'Credential file upload is only supported for Claude CLI and Codex CLI accounts.'
-    )
-  }
-  const expectedFile = CREDENTIAL_FILE_NAMES[account.vendor]
-  const filename = input.filename === undefined ? expectedFile : input.filename
-  if (filename !== expectedFile) {
-    throw new GatewayError('invalid_request', `filename: expected ${expectedFile} for ${account.vendor}`)
-  }
-  assertValidJson(input.content)
-  // Before the sign-in is ended: an upload that is refused must not cost it.
-  assertCredentialFile(account.vendor, filename, input.content)
-  // A sign-in under way would replace the file again when it completes.
-  await endLoginSession(account.id)
-  await harnesses.saveCredentialFile(account.vendor, account.id, filename, input.content)
 }
 
 const assertCliAccount = (account: AccountRecord, action: string): void => {
@@ -286,8 +240,10 @@ export const createAccountRoutes = ({
   app.post('/:id/probe', async (c) => {
     const id = c.req.param('id')
     const existing = found(await store.find(id), 'account')
-    assertCliAccount(existing, 'be probed')
-    const probe = await harnesses.probeAccountQuota(existing)
+    const probe =
+      existing.kind === 'api_key'
+        ? await probeApiKeyAccount(existing, { store, now })
+        : await harnesses.probeAccountQuota(existing)
     return c.json({ account: view(found(await store.find(id), 'account')), probe })
   })
 

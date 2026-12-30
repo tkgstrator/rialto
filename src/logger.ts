@@ -49,7 +49,11 @@ const REDACT_PATHS = [
   'data.headers["set-cookie"]'
 ]
 
-const logFile = createLogFile({ dir: LOG_DIR, maxBytes: env.LOG_MAX_MB * 1024 * 1024 })
+const logFile = createLogFile({
+  dir: LOG_DIR,
+  maxBytes: env.LOG_MAX_MB * 1024 * 1024,
+  retentionDays: env.LOG_RETENTION_DAYS
+})
 // Whatever ends the process, the lines that led up to it are kept.
 process.once('exit', logFile.flushSync)
 

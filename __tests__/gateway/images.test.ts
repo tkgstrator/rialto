@@ -7,7 +7,12 @@ afterEach(() => {
   for (const upstream of running.splice(0)) upstream.stop()
 })
 
-const setup = (vendor: Vendor, model: string, handler: Parameters<typeof startUpstream>[0]) => {
+const setup = (
+  vendor: Vendor,
+  model: string,
+  handler: Parameters<typeof startUpstream>[0],
+  timing: { graceMs?: number; keepAliveMs?: number } = {}
+) => {
   const upstream = startUpstream(handler)
   running.push(upstream)
   const baseUrl = vendor === 'gemini' ? `${upstream.url}/v1beta` : `${upstream.url}/v1`
@@ -16,7 +21,8 @@ const setup = (vendor: Vendor, model: string, handler: Parameters<typeof startUp
     routes: [
       route('image', [{ vendor, upstreamModel: model }], { modality: 'image' }),
       route('chat', [{ vendor, upstreamModel: 'm' }])
-    ]
+    ],
+    ...timing
   })
   return { ...gateway, upstream }
 }
@@ -94,6 +100,91 @@ describe('OpenAI', () => {
     expect((await post('/v1/images/generations', PROMPT)).status).toBe(200)
     expect(upstream.calls).toHaveLength(2)
     expect(logs[0]).toMatchObject({ accountId: 'two', failoverCount: 1 })
+  })
+})
+
+describe('a stream whose image takes long', () => {
+  const KEEP_ALIVE = ': keepalive\n\n'
+  const setupSlow = (answer: () => Response | Promise<Response>) => {
+    const state = { release: (): void => undefined }
+    const released = new Promise<void>((resolve) => {
+      state.release = resolve
+    })
+    const gateway = setup(
+      'openai',
+      'gpt-image-2',
+      async () => {
+        await released
+        return answer()
+      },
+      { graceMs: 10, keepAliveMs: 10 }
+    )
+    return { ...gateway, state }
+  }
+  const readText = async (reader: ReadableStreamDefaultReader<Uint8Array>): Promise<string> => {
+    const { done, value } = await reader.read()
+    return done ? '' : `${new TextDecoder().decode(value)}${await readText(reader)}`
+  }
+
+  test('is kept alive until the image is there', async () => {
+    const { post, state, logs } = setupSlow(openaiImage)
+    const response = await post('/v1/images/generations', { ...PROMPT, stream: true })
+    expect(response.status).toBe(200)
+    expect(response.headers.get('content-type')).toBe('text/event-stream')
+    const reader = response.body?.getReader()
+    if (reader === undefined) throw new Error('the response has no body')
+    const decoder = new TextDecoder()
+    for (const _ of [1, 2, 3]) expect(decoder.decode((await reader.read()).value)).toBe(KEEP_ALIVE)
+    expect(logs).toHaveLength(0)
+    state.release()
+    const frames = (await readText(reader)).split('\n\n').filter((frame) => frame.startsWith('event:'))
+    expect(frames).toHaveLength(1)
+    expect(frames[0]).toStartWith('event: image_generation.completed\ndata: {')
+    expect(frames[0]).toContain('"b64_json":"QUJD"')
+    expect(logs[0]).toMatchObject({ status: 200 })
+  })
+
+  test('a failure is an event by then, in the shape the SDK throws on', async () => {
+    const { post, state } = setupSlow(() => Response.json({ error: { message: 'Bad size' } }, { status: 400 }))
+    const response = await post('/v1/images/generations', { ...PROMPT, stream: true })
+    state.release()
+    const frames = (await readSse(response)).filter(({ event }) => event !== null)
+    expect(frames).toEqual([
+      {
+        event: 'error',
+        data: {
+          type: 'error',
+          error: {
+            message: expect.stringContaining('Bad size'),
+            type: 'invalid_request_error',
+            param: null,
+            code: 'invalid_request'
+          }
+        }
+      }
+    ])
+  })
+
+  test('a quick failure still has its status, and a client that does not stream waits', async () => {
+    const quick = setup('openai', 'gpt-image-2', () => Response.json({ error: { message: 'No' } }, { status: 400 }))
+    expect((await quick.post('/v1/images/generations', { ...PROMPT, stream: true })).status).toBe(400)
+
+    const { post, state } = setupSlow(openaiImage)
+    const pending = post('/v1/images/generations', PROMPT)
+    await Bun.sleep(30)
+    state.release()
+    expect((await (await pending).json()).data).toHaveLength(1)
+  })
+
+  test('a client that leaves ends the request', async () => {
+    const { post, state, logs, rows } = setupSlow(openaiImage)
+    const response = await post('/v1/images/generations', { ...PROMPT, stream: true })
+    await response.body?.cancel()
+    await Bun.sleep(20)
+    expect(logs).toHaveLength(1)
+    expect(logs[0]).toMatchObject({ status: 499 })
+    expect(rows.get('one')?.cooldownUntil).toBeNull()
+    state.release()
   })
 })
 

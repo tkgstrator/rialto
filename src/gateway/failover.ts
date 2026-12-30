@@ -9,7 +9,16 @@ import { type CanonicalUsage, GatewayError, NotDispatchedError, QueueSaturatedEr
 import type { Account, Vendor } from '@/generated/prisma/client'
 import { logger } from '@/logger'
 import type { GatewayDeps } from './router'
-import { ABANDONED, type Attempt, type Call, failureOf, type Recorder, type Target, ZERO_USAGE } from './router-helpers'
+import {
+  ABANDONED,
+  type Attempt,
+  type Call,
+  failureOf,
+  type Outcome,
+  type Recorder,
+  type Target,
+  ZERO_USAGE
+} from './router-helpers'
 import { BilledError, type FailureVerdict, judgeFailure, toUpstreamError } from './sdk'
 
 /**
@@ -43,8 +52,8 @@ export interface Answer<T> {
 interface Failure {
   error: GatewayError
   attempt: Attempt
-  /** Already in the request log, with what it cost. */
-  isRecorded: boolean
+  /** How to log it, when the upstream charged for it. */
+  billed: Outcome | null
   /** False when the request never got as far as the upstream. */
   isDispatched: boolean
 }
@@ -57,17 +66,23 @@ interface Search<T> {
   run: (target: Target, account: Account) => Promise<T>
 }
 
-/**
- * Notes a failed attempt. One that cost something gets a log entry of its
- * own, for the account it was spent on; the others are only worth an entry
- * when they are the last.
- */
-const noteFailure = <T>({ call, record, failures }: Search<T>, thrown: unknown, attempt: Attempt): void => {
+/** Not logged yet: whether it was the last attempt is only known later. */
+const noteFailure = <T>({ call, failures }: Search<T>, thrown: unknown, attempt: Attempt): void => {
   const error = toUpstreamError(thrown)
   const usage = billedUsageOf(error)
-  if (usage !== undefined) record(attempt, { ...(call.signal.aborted ? ABANDONED : failureOf(error)), usage })
+  const outcome = call.signal.aborted ? ABANDONED : failureOf(error)
   const isDispatched = !(thrown instanceof NotDispatchedError || thrown instanceof QueueSaturatedError)
-  failures.push({ error, attempt, isRecorded: usage !== undefined, isDispatched })
+  failures.push({ error, attempt, billed: usage === undefined ? null : { ...outcome, usage }, isDispatched })
+}
+
+/**
+ * Logs the failure that another attempt is about to follow, if it cost
+ * something: a log entry of its own, for the account it was spent on. The
+ * others are only worth an entry when they are the last.
+ */
+const recordSuperseded = <T>({ record, failures }: Search<T>): void => {
+  const last = failures.at(-1)
+  if (last !== undefined && last.billed !== null) record(last.attempt, last.billed, false)
 }
 
 type TargetStep<T> =
@@ -96,6 +111,7 @@ const tryTarget = async <T>(search: Search<T>, target: Target): Promise<TargetSt
     const account = usable.find(({ id }) => !exclude.has(id))
     if (account === undefined) return { kind: 'next_target', isSaturated: false }
     exclude.add(account.id)
+    recordSuperseded(search)
     const attempt: Attempt = { target, account, failoverCount: failures.length, startedAtMs: now() }
     try {
       if (call.signal.aborted) throw new NotDispatchedError()
@@ -119,11 +135,13 @@ const concludeFailure = <T>({ deps, call, record, failures }: Search<T>, targets
     }
     return error
   }
-  if (!last.isRecorded) {
-    // An upstream that had the request when the client left bills for it.
-    const spent = last.isDispatched ? call.estimateInput() : ZERO_USAGE
-    record(last.attempt, call.signal.aborted ? { ...ABANDONED, usage: spent } : failureOf(last.error))
+  if (last.billed !== null) {
+    record(last.attempt, last.billed)
+    return last.error
   }
+  // An upstream that had the request when the client left bills for it.
+  const spent = last.isDispatched ? call.estimateInput() : ZERO_USAGE
+  record(last.attempt, call.signal.aborted ? { ...ABANDONED, usage: spent } : failureOf(last.error))
   return last.error
 }
 

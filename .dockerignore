@@ -51,5 +51,4 @@ compose.yaml
 # Docs / misc text not needed at runtime
 README*.md
 CLAUDE.md
-LICENSE
 __tests__

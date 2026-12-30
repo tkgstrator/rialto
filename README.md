@@ -12,7 +12,7 @@
 
 - **Four chat formats**: Anthropic Messages, OpenAI Chat Completions, OpenAI Responses and Gemini `generateContent`, plus OpenAI-style image generation and editing.
 - **Model routes**: you choose which model names clients may ask for, and which vendors serve each one, in order.
-- **Accounts and failover**: several accounts per vendor, tried by priority and remaining quota. A failing account is rested and the next one is asked.
+- **Accounts and failover**: several accounts per vendor, tried by priority and remaining quota. A failing account is rested and the next one is asked. Quota is currently measured only for `agy_cli`; `claude_cli` and `codex_cli` accounts are ordered by priority and cooldown.
 - **API keys and CLI subscriptions**: Anthropic, OpenAI, Gemini and OpenAI-compatible keys, or Claude Code, Codex CLI and agy accounts.
 - **Access tokens**: per-client tokens with a model allow list, requests-per-minute and tokens-per-minute limits, an expiry date and rotation.
 - **Usage**: tokens, estimated cost, per-account quota and recent requests.
@@ -86,6 +86,8 @@ grep RIALTO_ADMIN_TOKEN .env
 
 The sign-in lasts until you close the tab.
 
+The port is published on `127.0.0.1` only, so this works from the machine running Docker. To reach it from elsewhere, see [Exposing Rialto](#exposing-rialto).
+
 ### 4. Add an account, a model and a token
 
 1. **Accounts → Accounts tab → Add account.** Give it a name, choose Type **API key** and a Vendor, paste the key, and save.
@@ -145,7 +147,8 @@ CLI sign-ins are kept in the Docker volume `rialto_data`. They are live credenti
 | `GET /v1/models`, `GET /v1/models/{id}` | OpenAI list, or Anthropic's when `anthropic-version` is sent |
 | `POST /v1beta/models/{model}:generateContent`, `:streamGenerateContent`, `:countTokens` | Gemini |
 | `GET /v1beta/models`, `GET /v1beta/models/{id}` | Gemini |
-| `GET /health` | No authentication |
+| `GET /health` | No authentication. Liveness: **200** while the server is running |
+| `GET /ready` | No authentication. Database readiness: **200**, or **503** while the database cannot answer |
 
 `/v1` and `/v1beta` accept only tokens issued on the Tokens screen, sent as `Authorization: Bearer`, `x-api-key`, `x-goog-api-key` or `?key=`. Errors come back in the calling SDK's own envelope.
 
@@ -167,7 +170,8 @@ Rialto is configured by environment variables; accounts, routes and tokens live 
 | `RIALTO_ADMIN_TOKEN` | unset | Admin sign-in for the UI and `/api/*` |
 | `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD` | unset | Accept Cloudflare Access sign-in on `/api/*`. Both are needed |
 | `RIALTO_TRUST_LOCAL` | unset | `true` lets a browser on the same machine in without a credential. It has no effect through a published Docker port, proxy or tunnel |
-| `RIALTO_LOG_RETENTION_DAYS` | `90` | Request log retention, 1 to 3650 |
+| `RIALTO_LOG_RETENTION_DAYS` | `90` | How long request history (`RequestLog` rows in PostgreSQL) is kept, 1 to 3650 days |
+| `LOG_RETENTION_DAYS` | `14` | How long the daily JSON-lines log files on disk (`~/.rialto/logs`) are kept, 1 to 3650 days |
 | `RIALTO_QUOTA_SNAPSHOT_RETENTION_DAYS` | `14` | Quota history retention, 1 to 3650 |
 | `RIALTO_HARNESS_CONCURRENCY` | `4` | Concurrent requests per CLI vendor |
 | `RIALTO_ALLOW_PASSTHROUGH` | `false` | `true` lets `vendor/model` reach a model that no route covers |
@@ -178,11 +182,11 @@ Rialto is configured by environment variables; accounts, routes and tokens live 
 
 With none of `RIALTO_ADMIN_TOKEN`, Cloudflare Access or `RIALTO_TRUST_LOCAL`, nobody can reach the admin API.
 
-Only variables listed under `environment:` in `compose.yaml` reach the container. To set `RIALTO_HARNESS_CONCURRENCY`, uncomment its line there.
+Only variables listed under `environment:` in `compose.yaml` reach the container. To set `RIALTO_HARNESS_CONCURRENCY`, uncomment its line there; to set `LOG_RETENTION_DAYS`, add a line for it.
 
 ### Exposing Rialto
 
-`compose.yaml` publishes port `3456` on every interface, over plain HTTP. On an untrusted network, change the mapping to `127.0.0.1:3456:3456` and put TLS in front, for example with `tailscale serve` or Cloudflare Tunnel. Behind Cloudflare Access, `/v1/*` and `/v1beta/*` must bypass Access, because API clients cannot complete its sign-in; access tokens protect them.
+`compose.yaml` publishes port `3456` on `127.0.0.1` only, over plain HTTP. To reach it from other machines, put TLS in front, for example with `tailscale serve` or Cloudflare Tunnel. Set `PORT` in `.env` to use another host port. To publish on every interface instead, change the mapping to `"${PORT:-3456}:3456"`, on a trusted network only. Behind Cloudflare Access, `/v1/*` and `/v1beta/*` must bypass Access, because API clients cannot complete its sign-in; access tokens protect them.
 
 ### Operations
 
@@ -212,7 +216,7 @@ Deploy v4 **side by side**:
 
 1. Back up v3: in the v3 directory, `docker compose exec postgres pg_dump -U postgres rialto > rialto-v3.sql`.
 2. Install v4 with the Quick Start in a **different directory**, so Compose creates a separate database volume. Do not replace the v3 `compose.yaml` in place.
-3. If v3 is still running on port 3456, map v4 to another host port (`"3457:3456"`) and use that port in the steps above.
+3. If v3 is still running on port 3456, add `PORT=3457` to the v4 `.env` and use that port in the steps above.
 4. Re-create accounts, model routes and tokens in v4. Nothing is imported, and v3 tokens stop working there.
 5. Move clients over, then stop v3. Keep its volume until you are sure.
 
@@ -251,11 +255,23 @@ Without `TEST_DATABASE_URL`, `bun test` skips the database tests and the E2E sui
 
 ```shell
 bunx tsc --noEmit
+bunx tsc -p tsconfig.test.json   # also typechecks __tests__
 bunx biome check --write src __tests__
 bunx knip
 ```
 
-Pushing a `v*.*.*` tag publishes `ghcr.io/tkgstrator/rialto` for `linux/amd64` and `linux/arm64`.
+### Releasing
+
+Merge to `master` with a `package.json` version newer than the latest `vX.Y.Z` tag. `.github/workflows/deployment.yaml` then:
+
+1. verifies the commit (Biome, typecheck, tests),
+2. smoke-tests the built `linux/amd64` image against PostgreSQL,
+3. publishes `ghcr.io/tkgstrator/rialto` for `linux/amd64` and `linux/arm64` (`X.Y.Z`, `X.Y`, `X`, `latest` and the commit SHA),
+4. creates the `vX.Y.Z` tag, which is never moved, and its GitHub Release.
+
+There is no tag trigger: pushing a tag by hand publishes nothing. A merge to `develop` publishes the `:develop` image after the same checks.
+
+See [CHANGELOG.md](CHANGELOG.md) for changes and [SECURITY.md](SECURITY.md) to report a vulnerability.
 
 ## License
 

@@ -1,4 +1,4 @@
-import { Ban, CircleCheck, Clock, FileCheck, Info, KeyRound, TriangleAlert } from 'lucide-react'
+import { Ban, CircleCheck, CircleDashed, Clock, FileCheck, Info, KeyRound, TriangleAlert } from 'lucide-react'
 import { type ReactNode, useSyncExternalStore } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Popover, PopoverContent, PopoverHeader, PopoverTitle, PopoverTrigger } from '@/components/ui/popover'
@@ -93,7 +93,7 @@ export function AccountStatus({ account, probeState }: { account: Account; probe
         icon={<TriangleAlert />}
         label={resolved.label}
         triggerLabel={`${resolved.label} — View error details for ${account.name}`}
-        heading='Sign-in error'
+        heading={account.kind === 'api_key' ? 'API key error' : 'Sign-in error'}
         detail={resolved.detail}
       />
     )
@@ -110,6 +110,14 @@ export function AccountStatus({ account, probeState }: { account: Account; probe
     return (
       <Badge variant='secondary'>
         <KeyRound />
+        {resolved.label}
+      </Badge>
+    )
+  }
+  if (resolved.kind === 'not_tested') {
+    return (
+      <Badge variant='secondary'>
+        <CircleDashed />
         {resolved.label}
       </Badge>
     )

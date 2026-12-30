@@ -7,6 +7,7 @@ import type { CanonicalChatResponse, CanonicalStreamEvent } from '@/core/ir'
 import { GatewayError } from '@/core/ir'
 import { type CliHarnessInput, executeCliHarness, getHarnessVersions } from '@/gateway/harnesses'
 import { accountDirFor, buildHarnessEnv } from '@/gateway/harnesses/runner'
+import { resetHarnessVersionCache } from '@/gateway/harnesses/versions'
 import { judgeFailure } from '@/gateway/sdk/errors'
 import { sk } from '../synthetic-secrets'
 import { AGY_SESSION_ID, AGY_SUCCESS, CLAUDE_SUCCESS, CODEX_SUCCESS, claudeRetry } from './fixtures'
@@ -374,5 +375,6 @@ describe('concurrency', () => {
 test('getHarnessVersions reads what is installed and reports the rest as null', async () => {
   clis().install('claude', 'echo "2.1.358 (Claude Code)"')
   clis().install('codex', 'echo "codex-cli 0.180.0"')
+  resetHarnessVersionCache()
   expect(await getHarnessVersions()).toEqual({ claude_cli: '2.1.358', codex_cli: '0.180.0', agy_cli: null })
 })

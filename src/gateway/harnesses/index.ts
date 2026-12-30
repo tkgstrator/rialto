@@ -4,28 +4,25 @@
  */
 import { randomUUID } from 'node:crypto'
 import { rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
 import path from 'node:path'
 import type { SharedV4Warning } from '@ai-sdk/provider'
 import type { CanonicalChatRequest, CanonicalChatResponse, CanonicalStreamEvent } from '@/core/ir'
 import { GatewayError, NotDispatchedError } from '@/core/ir'
 import { pendingWrites } from '@/core/pending-writes'
-import { CLI_VENDORS } from '@/core/vendors'
 import dayjs from '@/lib/dayjs'
 import { logger } from '@/logger'
 import { agyAdapter } from './agy'
 import { claudeAdapter } from './claude'
 import { codexAdapter } from './codex'
+import { outputRefusal } from './contract'
 import { harnessError } from './events'
 import { serializePrompt } from './prompt'
 import {
   acquireSlot,
-  buildHarnessEnv,
   createWorkspace,
   type HarnessProcess,
   prepareAccount,
   queueTimeoutMs,
-  runHarnessCommand,
   startHarnessProcess,
   type Workspace
 } from './runner'
@@ -56,6 +53,7 @@ export {
 export { probeAccountQuota, type QuotaCollector, startQuotaCollector } from './quota'
 export { stopHarnessProcesses } from './runner'
 export type { HarnessAccount, HarnessVendor } from './types'
+export { getHarnessVersions } from './versions'
 
 const ADAPTERS: Record<HarnessVendor, HarnessAdapter> = {
   claude_cli: claudeAdapter,
@@ -65,7 +63,6 @@ const ADAPTERS: Record<HarnessVendor, HarnessAdapter> = {
 
 // Above the longest answers seen from high-effort reasoning.
 const DEFAULT_TIMEOUT_MS = 15 * 60_000
-const VERSION_TIMEOUT_MS = 10_000
 
 export interface CliHarnessInput {
   account: HarnessAccount
@@ -262,18 +259,15 @@ const UNSUPPORTED_SETTINGS = [
   'topK',
   'presencePenalty',
   'frequencyPenalty',
-  'stopSequences',
   'seed'
 ] as const
 
 /** The CLIs have no flags for these; the answer is given without them. */
-const warningsOf = (request: CanonicalChatRequest): SharedV4Warning[] => [
-  ...UNSUPPORTED_SETTINGS.filter((name) => request[name] !== undefined).map((feature) => ({
-    type: 'unsupported' as const,
+const warningsOf = (request: CanonicalChatRequest): SharedV4Warning[] =>
+  UNSUPPORTED_SETTINGS.filter((name) => request[name] !== undefined).map((feature) => ({
+    type: 'unsupported',
     feature
-  })),
-  ...(request.responseFormat?.type === 'json' ? [{ type: 'unsupported' as const, feature: 'responseFormat' }] : [])
-]
+  }))
 
 interface Collected {
   blocks: Map<string, { type: 'text' | 'reasoning'; deltas: string[] }>
@@ -328,22 +322,9 @@ const collectResponse = async (
  * output. A streamed answer that fails later ends in an `error` event.
  */
 export const executeCliHarness = async (input: CliHarnessInput): Promise<CliHarnessResult> => {
+  // The router keeps such requests away; this is for whoever does not ask it.
+  const refusal = outputRefusal(input.request)
+  if (refusal !== null) throw new GatewayError('invalid_request', refusal)
   const events = await settleStart(await startRun(input))
   return input.request.stream ? events : collectResponse(events, input)
-}
-
-/** The installed versions; null for a CLI that is missing or does not run. */
-export const getHarnessVersions = async (): Promise<Record<HarnessVendor, string | null>> => {
-  const versionOf = async (vendor: HarnessVendor): Promise<string | null> => {
-    const { exitCode, stdout } = await runHarnessCommand({
-      vendor,
-      args: ['--version'],
-      env: buildHarnessEnv(vendor, path.join(tmpdir(), 'rialto-version-check')),
-      signal: AbortSignal.timeout(VERSION_TIMEOUT_MS)
-    })
-    const version = /\d+\.\d+\.\d+[\w.-]*/.exec(stdout)
-    return exitCode === 0 && version !== null ? version[0] : null
-  }
-  const [claude, codex, agy] = await Promise.all(CLI_VENDORS.map(versionOf))
-  return { claude_cli: claude, codex_cli: codex, agy_cli: agy }
 }

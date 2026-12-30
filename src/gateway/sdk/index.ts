@@ -16,4 +16,5 @@ export {
   PartialImageError,
   type PartialImageResult
 } from './images'
+export { toolRefusal } from './prepare'
 export { isFailedFinish, isStream, type OpenStream, openStream, readStream } from './stream'

@@ -69,10 +69,15 @@ export const setup = (slots: UsageSlot[] = []) => {
         id: tokens.nextId(),
         lastUsedAt: null,
         requestCount: 0,
+        version: 0,
         createdAt: at('2026-12-01T00:00:00Z'),
         rotatedAt: null
       }),
-    update: async (id, data) => tokens.put({ ...tokens.get(id), ...data })
+    update: async (id, data, expectedVersion) => {
+      const current = tokens.get(id)
+      if (expectedVersion !== undefined && current.version !== expectedVersion) return null
+      return tokens.put({ ...current, ...data, version: current.version + 1 })
+    }
   }
 
   const accountClock = { value: NOW }
@@ -139,10 +144,17 @@ export const setup = (slots: UsageSlot[] = []) => {
       return foundRoute === undefined ? null : foundRoute
     },
     remove: models.remove,
-    create: async ({ targets, ...data }) => models.put({ ...data, id: models.nextId(), targets: toTargets(targets) }),
-    update: async (id, { targets, ...data }) => {
+    create: async ({ targets, ...data }) =>
+      models.put({ ...data, id: models.nextId(), version: 0, targets: toTargets(targets) }),
+    update: async (id, { targets, ...data }, expectedVersion) => {
       const current = models.get(id)
-      return models.put({ ...current, ...data, targets: targets === undefined ? current.targets : toTargets(targets) })
+      if (expectedVersion !== undefined && current.version !== expectedVersion) return null
+      return models.put({
+        ...current,
+        ...data,
+        version: current.version + 1,
+        targets: targets === undefined ? current.targets : toTargets(targets)
+      })
     }
   }
 
@@ -167,6 +179,7 @@ export const setup = (slots: UsageSlot[] = []) => {
           modality: 'chat',
           status: 200,
           failoverCount: 1,
+          isTerminal: true,
           inputTokens: 10,
           outputTokens: 20,
           cacheReadTokens: 0,

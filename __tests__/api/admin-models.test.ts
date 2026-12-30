@@ -95,6 +95,21 @@ describe('models', () => {
     expect(renamed.model.modelName).toBe('gemini-2.5-flash')
   })
 
+  test('an edit based on an outdated version is a 409 and keeps the targets', async () => {
+    const { call, models } = setup()
+    const { model } = await read(ModelResultSchema, await call('POST', '/models', route))
+    const first = await call('PATCH', `/models/${model.id}`, { inputPer1M: 3, expectedVersion: 0 })
+    expect((await first.json()).model).toMatchObject({ inputPer1M: 3, version: 1 })
+    const targets = [{ vendor: 'gemini', upstreamModel: 'other' }]
+    const stale = await call('PATCH', `/models/${model.id}`, { targets, expectedVersion: 0 })
+    expect(stale.status).toBe(409)
+    expect(await stale.text()).toContain('modified concurrently')
+    expect(models.get(model.id)).toMatchObject({ inputPer1M: 3, version: 1 })
+    expect(models.get(model.id).targets.map(({ upstreamModel }) => upstreamModel)).not.toContain('other')
+    // Not a setting of a new route.
+    expect((await call('POST', '/models', { ...route, modelName: 'n', expectedVersion: 0 })).status).toBe(400)
+  })
+
   test('batches pin lookups via findMany and validates uniqueness via findByName without list scan', async () => {
     const { call, findAccountCalls, findManyAccountCalls, listModelCalls } = setup()
     const { account: a1 } = await read(AccountResultSchema, await call('POST', '/accounts', claudeKey))
