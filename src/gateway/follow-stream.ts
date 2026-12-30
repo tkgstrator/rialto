@@ -62,8 +62,12 @@ export const followStream = (
     try {
       for await (const event of readStream(stream)) {
         if (event.type === 'finish') {
-          settle({ status: 200, errorCode: null, ...completeUsage(event.usage, meter.estimate) })
+          const measured = completeUsage(event.usage, meter.estimate)
+          settle({ status: 200, errorCode: null, ...measured })
           pool.clearAccountCooldown(account.id, { attemptStartedAtMs: attempt.startedAtMs })
+          // The client is told the counts it is charged for, estimated or not.
+          yield { ...event, usage: measured.usage }
+          continue
         }
         if (event.type === 'error' && !signal.aborted) {
           const reported = billedUsageOf(event.error)

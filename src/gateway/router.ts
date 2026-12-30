@@ -11,11 +11,9 @@ import type { ClientToken } from '@/core/auth'
 import {
   type CanonicalChatRequest,
   type CanonicalChatResponse,
-  type CanonicalImage,
   type CanonicalImageRequest,
   type CanonicalImageResponse,
   type CanonicalStreamEvent,
-  type CanonicalUsage,
   GatewayError
 } from '@/core/ir'
 import { type RateLimiter, rateLimiter } from '@/core/rate-limit'
@@ -47,7 +45,8 @@ import {
   isFailedFinish,
   isStream,
   openStream,
-  PartialImageError
+  PartialImageError,
+  type PartialImageResult
 } from './sdk'
 import { estimateImageInput, estimateInput, measureImages, measureResponse } from './usage-meter'
 
@@ -99,6 +98,12 @@ export interface GatewayRouter {
   listModels: () => Promise<ModelRoute[]>
   findRoute: (modelName: string) => Promise<ModelRoute | null>
 }
+
+const addImages = (a: PartialImageResult, b: PartialImageResult): PartialImageResult => ({
+  images: [...a.images, ...b.images],
+  usage: addUsage(a.usage, b.usage),
+  isUsageComplete: a.isUsageComplete && b.isUsageComplete
+})
 
 export const createGatewayRouter = (overrides: Partial<GatewayDeps> = {}): GatewayRouter => {
   const deps: GatewayDeps = {
@@ -152,8 +157,10 @@ export const createGatewayRouter = (overrides: Partial<GatewayDeps> = {}): Gatew
         return { model: upstreamModel, type: 'stream', events }
       }
       pool.clearAccountCooldown(value.account.id, { attemptStartedAtMs: attempt.startedAtMs })
-      record(attempt, { status: 200, errorCode: null, ...measureResponse(request, value.response) })
-      return { model: upstreamModel, type: 'response', response: value.response }
+      const measured = measureResponse(request, value.response)
+      record(attempt, { status: 200, errorCode: null, ...measured })
+      // The client is told the counts it is charged for, estimated or not.
+      return { model: upstreamModel, type: 'response', response: { ...value.response, usage: measured.usage } }
     },
 
     image: async (request, { token, signal }) => {
@@ -172,9 +179,9 @@ export const createGatewayRouter = (overrides: Partial<GatewayDeps> = {}): Gatew
       const record = createRecorder(deps, call, plan.route)
       // Preserve completed images across partial batch failovers so already
       // billed work is not discarded or duplicated on the next account.
-      const collected: { images: CanonicalImage[]; usage: CanonicalUsage } = { images: [], usage: ZERO_USAGE }
+      const collected: { sum: PartialImageResult } = { sum: { images: [], usage: ZERO_USAGE, isUsageComplete: true } }
       const { value, attempt } = await answerWithFailover(deps, call, targets, record, async (target, account) => {
-        const remaining = request.n - collected.images.length
+        const remaining = request.n - collected.sum.images.length
         const batchRequest = remaining === request.n ? request : { ...request, n: remaining }
         try {
           const response = await deps.imageExecutor({
@@ -187,16 +194,11 @@ export const createGatewayRouter = (overrides: Partial<GatewayDeps> = {}): Gatew
             account,
             // The client gets the sum; the log gets what this account spent.
             spent: measureImages(request, response),
-            response: {
-              ...response,
-              images: [...collected.images, ...response.images],
-              usage: addUsage(collected.usage, response.usage)
-            }
+            response: { ...response, ...addImages(collected.sum, response) }
           }
         } catch (error) {
           if (error instanceof PartialImageError) {
-            collected.images.push(...error.images)
-            collected.usage = addUsage(collected.usage, error.usage)
+            collected.sum = addImages(collected.sum, error)
             const { usage, isEstimated } = measureImages(request, error)
             // Images were made, so there is a bill even if nobody showed it.
             if (error.images.length > 0) throw new BilledError(error, usage, isEstimated)

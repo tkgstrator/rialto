@@ -125,6 +125,10 @@ After adding a CLI account, open its sign-in from the Accounts table:
 CLI sign-ins are kept in the Docker volume `rialto_data`. They are live credentials: keep copies of that volume out of Git and out of shared backups.
 
 > **CLI accounts serve text chat only.** A request with tools, attachments or tool history is refused with **400** unless the model also has an API key target. Coding agents such as Claude Code and Codex CLI send tools, so give them an API key target.
+>
+> The same applies to requests a CLI cannot be held to: structured output (`response_format` JSON), stop sequences (`stop` / `stop_sequences`) and output limits (`max_tokens` / `max_completion_tokens` / `max_output_tokens`).
+>
+> **`/v1/messages` never reaches a CLI account.** Anthropic's protocol requires `max_tokens` on every request, so a model with only CLI targets answers `/v1/messages` with **400**. A model with both kinds of target sends `/v1/messages`, and any other request with an output limit, to its API key target, which is **metered billing**, not your subscription.
 
 > **Terms of service:** serving other applications from a personal subscription may violate the vendor's usage policies. Check them before you do; you use this at your own risk.
 

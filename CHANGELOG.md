@@ -10,6 +10,8 @@ A rewrite of the gateway. **A v3 database cannot be upgraded**: see [Upgrading f
 
 - Anthropic Messages, OpenAI Chat Completions, OpenAI Responses, Gemini `generateContent` and OpenAI-style image endpoints.
 - Upstreams served through the vendor SDKs (API keys) or the vendor CLIs (Claude Code, Codex CLI, agy).
+- CLI targets serve plain text chat only. They refuse tools, attachments, structured output (`response_format` JSON), `stop` / `stop_sequences` and output limits (`max_tokens` / `max_completion_tokens` / `max_output_tokens`). Anthropic's `/v1/messages` requires `max_tokens`, so CLI-only routes answer it with 400, and mixed routes send it, like any request with an output limit, to an API key target (metered billing).
+- Token counts an upstream does not report are estimated, and clients see the same estimate that is logged and counted against the token limit. Image responses leave out `usage` instead.
 - Model routes, and several accounts per vendor with priority and failover.
 - Access tokens with a model allow list, request and token rate limits, expiry and rotation.
 - `GET /ready`, a database readiness check beside the `GET /health` liveness check.

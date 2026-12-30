@@ -114,8 +114,8 @@ export class ApiError extends Error {
 }
 
 /**
- * The version the edit was based on; the server answers 409 when the row has moved on.
- * The server lets other clients omit it, but no screen here may overwrite blindly.
+ * The version the edit was based on. The server requires it on every account, model and token
+ * update or rotation: 400 when it is left out, 409 when the row has moved on.
  */
 export interface ExpectedVersion {
   expectedVersion: number

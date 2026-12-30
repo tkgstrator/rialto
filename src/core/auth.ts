@@ -235,10 +235,11 @@ interface AdminAuthDeps {
 }
 
 /**
- * RIALTO_ADMIN_TOKEN is the one credential here that can be guessed, so only
- * requests that present a wrong one count, and only those are held up: the
- * right token and a sign-in through Cloudflare Access go on working while
- * somebody else is guessing from behind the same address.
+ * RIALTO_ADMIN_TOKEN is the one credential here that can be guessed. Only
+ * wrong tokens count, but an address that has sent ADMIN_FAILURES_PER_MINUTE
+ * of them gets 429 for every token, the right one included, until the window
+ * clears; otherwise guessing could simply go on. Cloudflare Access sign-ins
+ * and other addresses keep working.
  */
 export const createAdminAuth = (deps: Partial<AdminAuthDeps> = {}): MiddlewareHandler<AdminAuthEnv> => {
   const { failures, maxFailures }: AdminAuthDeps = {

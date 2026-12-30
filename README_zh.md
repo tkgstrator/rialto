@@ -125,6 +125,10 @@ Anthropic、OpenAI、Gemini 账户若自定义 Base URL，必须是公网 `https
 CLI 的登录信息保存在 Docker 卷 `rialto_data` 中。它们是可直接使用的凭据，请勿把该卷的副本提交到 Git 或放进共享的备份。
 
 > **CLI 账户只能处理纯文本对话。** 带工具、附件或工具调用历史的请求会返回 **400**，除非该模型还配置了 API Key 目标。Claude Code、Codex CLI 等编程代理会发送工具，请为它们配置 API Key 目标。
+>
+> 包含 CLI 无法保证遵守的设置的请求也是如此：结构化输出（`response_format` 的 JSON）、停止序列（`stop` / `stop_sequences`）和输出上限（`max_tokens` / `max_completion_tokens` / `max_output_tokens`）。
+>
+> **`/v1/messages` 不会发给 CLI 账户。** Anthropic 协议要求每个请求都带 `max_tokens`，因此只有 CLI 目标的模型会对 `/v1/messages` 返回 **400**。同时配置了两种目标的模型，会把 `/v1/messages` 以及其他带输出上限的请求发给 API Key 目标，此时**按用量计费**，不使用你的订阅。
 
 > **服务条款提示：** 用个人订阅为其他应用提供服务，可能违反厂商的使用政策。使用前请自行确认，风险自负。
 
