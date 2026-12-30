@@ -1,10 +1,12 @@
+import { QueryClientProvider } from '@tanstack/react-query'
 import { Loader2, RefreshCw } from 'lucide-react'
-import { lazy, Suspense, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import { createBrowserRouter, isRouteErrorResponse, Navigate, RouterProvider, useRouteError } from 'react-router-dom'
 import { Button } from '@/components/ui/button'
 import { Toaster } from '@/components/ui/sonner'
 import { AuthGate } from './auth'
 import { AppLayout } from './layout'
+import { clearOnAuthChange, createQueryClient } from './query-client'
 
 const UsagePage = lazy(() => import('@/pages/UsagePage').then((module) => ({ default: module.UsagePage })))
 const TokensPage = lazy(() => import('@/pages/TokensPage').then((module) => ({ default: module.TokensPage })))
@@ -110,12 +112,16 @@ const createAppRouter = () =>
 
 export function App() {
   const [router] = useState(createAppRouter)
+  const [queryClient] = useState(createQueryClient)
+
+  useEffect(() => clearOnAuthChange(queryClient), [queryClient])
+
   return (
-    <>
+    <QueryClientProvider client={queryClient}>
       <AuthGate>
         <RouterProvider router={router} />
       </AuthGate>
       <Toaster richColors position='bottom-right' />
-    </>
+    </QueryClientProvider>
   )
 }

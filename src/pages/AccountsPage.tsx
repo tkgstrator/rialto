@@ -79,9 +79,9 @@ function ModelsPanel({ models, accounts, onAdd, onEdit, onConfirm }: ModelsPanel
 }
 
 export function AccountsPage() {
-  const accounts = useResource(api.accounts.list)
-  const harnesses = useResource(api.accounts.harnesses)
-  const models = useResource(api.models.list)
+  const accounts = useResource(api.accounts.list, 'accounts')
+  const harnesses = useResource(api.accounts.harnesses, 'accounts/harnesses')
+  const models = useResource(api.models.list, 'models')
   const [params, setParams] = useSearchParams()
   const tab = params.get('tab') === 'models' ? 'models' : 'accounts'
   const [accountEditing, setAccountEditing] = useState<AccountEditing>()

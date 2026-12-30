@@ -5,6 +5,7 @@ import { generateAccessToken } from '@/core/crypto'
 import { type CanonicalChatResponse, type CanonicalStreamEvent, type CanonicalUsage, GatewayError } from '@/core/ir'
 import { createRateLimiter } from '@/core/rate-limit'
 import type { ChatExecutor } from '@/gateway/sdk'
+import { countText } from '@/gateway/transformers'
 import { createServer } from '@/server'
 import { account, createGateway, readSse, route, TOKEN } from './helpers'
 import { CHAT, FINISH, failed, setupScripted, text, USAGE } from './scripted'
@@ -56,9 +57,7 @@ describe('a stream that is cut off', () => {
       ]
     })
     await (await post('/v1/chat/completions', { ...CHAT, stream: true })).text()
-    const characters = LONG.length + input.length
-    expect(logs[0].outputTokens).toBeGreaterThan(characters / 4)
-    expect(logs[0].outputTokens).toBeLessThan(characters / 3)
+    expect(logs[0].outputTokens).toBe(countText(LONG) + countText(input))
   })
 
   test('what the upstream reports is preferred to an estimate', async () => {

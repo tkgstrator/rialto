@@ -1,5 +1,5 @@
 import { ChevronLeft, ChevronRight, RotateCcw } from 'lucide-react'
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { type Account, api, type RequestLogRow, type Token, useResource } from '@/app/api-client'
 import { DataTable, EmptyState, formatCost, formatNumber, formatTime, Pending, useReloadErrorToast } from '@/app/layout'
 import { buildLogsQueryString, paginateLogs } from '@/app/ui-helpers'
@@ -231,17 +231,17 @@ export function RecentRequests({
     [since, modelFilter, accountFilter, tokenFilter, pageSize, page]
   )
 
-  const queryKey = buildLogsQueryString(queryParams)
+  const load = useCallback((signal: AbortSignal) => api.usage.logs(queryParams, signal), [queryParams])
+  const logs = useResource(load, `usage/logs?${buildLogsQueryString(queryParams)}`)
+  const reloadLogs = logs.reload
+  const loadedGeneration = useRef(refreshGeneration)
 
-  const load = useCallback(
-    (signal: AbortSignal) => {
-      void refreshGeneration
-      return api.usage.logs(queryParams, signal)
-    },
-    [queryParams, refreshGeneration]
-  )
+  useEffect(() => {
+    if (loadedGeneration.current === refreshGeneration) return
+    loadedGeneration.current = refreshGeneration
+    void reloadLogs()
+  }, [refreshGeneration, reloadLogs])
 
-  const logs = useResource(load, queryKey)
   useReloadErrorToast(logs.data !== undefined, logs.error, logs.errorSeq, logs.reload)
 
   const accountNames = useMemo(() => new Map(accounts.map((account) => [account.id, account.name])), [accounts])

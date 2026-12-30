@@ -84,6 +84,10 @@ describe('verifyAccessJwt', () => {
     expect(await verifyAccessJwt(sign(claims), CONFIG)).toBeNull()
   })
 
+  test('rejects an assertion that never expires', async () => {
+    expect(await verifyAccessJwt(sign({ ...validClaims(), exp: undefined }), CONFIG)).toBeNull()
+  })
+
   test('rejects a payload whose signature does not cover it', async () => {
     // Swap the payload after signing — the classic tampering attempt.
     const token = sign(validClaims())

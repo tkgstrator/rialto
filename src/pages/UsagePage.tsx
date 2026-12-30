@@ -186,8 +186,8 @@ export function UsagePage() {
   const [range, setRange] = useState<UsageRange>('24h')
   const [generation, setGeneration] = useState(0)
   const load = useCallback((signal: AbortSignal) => api.usage.overview(range, dayjs().utcOffset(), signal), [range])
-  const overview = useResource(load, range)
-  const tokens = useResource(api.tokens.list)
+  const overview = useResource(load, `usage/overview?range=${range}`)
+  const tokens = useResource(api.tokens.list, 'tokens')
   const { data, error } = overview
 
   const tokensStatus = resolveTokensStatus(tokens)

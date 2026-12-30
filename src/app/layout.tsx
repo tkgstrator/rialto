@@ -199,6 +199,8 @@ export const useReloadErrorToast = (
         toast.dismiss(activeToastId.current)
         activeToastId.current = undefined
       }
+      // errorSeq counts per query, so another query's first failure may repeat the last number shown.
+      lastShown.current = 0
       return
     }
     if (errorSeq === lastShown.current) return

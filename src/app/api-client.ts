@@ -5,7 +5,8 @@
  * shape it was not written for. Request bodies are typed by the server's own
  * schemas; those imports are types only and nothing of the server is bundled.
  */
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { type QueryClient, queryOptions, type UseQueryResult, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useCallback } from 'react'
 import { z } from 'zod'
 import type { AccountCreateInput, AccountPatchInput, CredentialsInput } from '@/api/admin/account-schemas'
 import type { ModelCreateInput, ModelPatchInput } from '@/api/admin/models'
@@ -29,17 +30,9 @@ import {
   TokenResultSchema,
   type UsageRange
 } from './api-schemas'
-import {
-  createInitialResourceState,
-  createResourceController,
-  type ResourceController,
-  type ResourceState,
-  selectResourceView
-} from './resource-controller'
 import { buildLogsQueryString, type LogsQueryParams } from './ui-helpers'
 
 export * from './api-schemas'
-export { createResourceController, selectResourceView } from './resource-controller'
 
 // ------------------------------------------------------------ admin auth
 
@@ -237,35 +230,38 @@ export const api = {
 
 // ------------------------------------------------------------------ hook
 
+/** What a screen reads of a query. */
+type ResourceResult<T> = Pick<UseQueryResult<T>, 'data' | 'error' | 'errorUpdateCount' | 'isFetching' | 'isPending'>
+
+export const resourceQuery = <T>(load: (signal: AbortSignal) => Promise<T>, queryKey: string) =>
+  queryOptions({ queryKey: [queryKey], queryFn: ({ signal }) => load(signal) })
+
+/** An error is hidden while its retry runs, so a screen shows either the failure or the progress. */
+export const selectResourceView = <T>(result: ResourceResult<T>) => ({
+  data: result.data,
+  error: result.isFetching || result.error === null ? undefined : messageOf(result.error),
+  errorSeq: result.errorUpdateCount,
+  loading: result.isFetching || result.isPending
+})
+
 /**
- * Loads what `load` returns, again whenever `load` or `queryKey` changes or
- * `reload` is called. Data and errors stay bound to the query that produced
- * them, and stale `reload` closures from earlier queries are ignored.
+ * Fetches the query again if a screen still shows it, so a Retry left over from an earlier query
+ * does nothing. A first load in flight is cancelled rather than joined: it may predate the write
+ * this reload follows.
  */
-export const useResource = <T>(load: (signal: AbortSignal) => Promise<T>, queryKey?: string) => {
-  const queryToken: unknown = queryKey === undefined ? load : queryKey
-  const [state, setState] = useState<ResourceState<T>>(createInitialResourceState)
-  const controllerRef = useRef<ResourceController<T> | null>(null)
-  const activeQueryRef = useRef(1)
+export const reloadResource = async (queryClient: QueryClient, queryKey: string): Promise<void> => {
+  const filters = { queryKey: [queryKey], exact: true, type: 'active' } as const
+  await queryClient.cancelQueries(filters)
+  await queryClient.refetchQueries(filters)
+}
 
-  if (controllerRef.current === null) {
-    controllerRef.current = createResourceController(queryToken, load, setState, messageOf)
-  }
-  const controller = controllerRef.current
-
-  useEffect(() => {
-    const queryId = controller.activate(queryToken, load)
-    activeQueryRef.current = queryId
-    void controller.run(queryId)
-    return () => controller.abort()
-  }, [controller, load, queryToken])
-
-  const reload = useCallback(() => {
-    const expectedQueryId = state.queryId
-    if (expectedQueryId !== activeQueryRef.current) return Promise.resolve()
-    return controller.run(expectedQueryId)
-  }, [controller, state.queryId])
-
-  const view = selectResourceView(state, queryToken)
-  return { ...view, reload }
+/**
+ * Loads what `load` returns, again whenever `queryKey` changes or `reload` is called. The key
+ * names the data across the whole app: everything `load` depends on has to be part of it.
+ */
+export const useResource = <T>(load: (signal: AbortSignal) => Promise<T>, queryKey: string) => {
+  const queryClient = useQueryClient()
+  const result = useQuery(resourceQuery(load, queryKey))
+  const reload = useCallback(() => reloadResource(queryClient, queryKey), [queryClient, queryKey])
+  return { ...selectResourceView(result), reload }
 }

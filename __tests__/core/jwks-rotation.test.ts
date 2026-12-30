@@ -1,5 +1,5 @@
 /** Cloudflare replaces its signing keys without notice. */
-import { afterAll, beforeEach, describe, expect, spyOn, test } from 'bun:test'
+import { afterAll, afterEach, beforeEach, describe, expect, setSystemTime, spyOn, test } from 'bun:test'
 import { createSign, generateKeyPairSync } from 'node:crypto'
 import { verifyAccessJwt } from '@/core/cloudflare-access'
 
@@ -32,9 +32,15 @@ const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(
 beforeEach(() => {
   Object.assign(published, { keys: [before], isDown: false, fetches: 0 })
 })
+afterEach(() => {
+  setSystemTime()
+})
 afterAll(() => {
   fetchSpy.mockRestore()
 })
+
+/** Past the 30 seconds in which keys just fetched are not fetched again. */
+const passCooldown = () => setSystemTime(Date.now() + 31_000)
 
 /** Its own team each time: the cache is the module's. */
 const setup = (name: string) => {
@@ -49,6 +55,7 @@ describe('a key id that is not in the cache', () => {
     expect(await verify(before)).not.toBeNull()
     expect(published.fetches).toBe(1)
     published.keys = [before, after]
+    passCooldown()
     const identities = await Promise.all(Array.from({ length: 10 }, () => verify(after)))
     expect(identities.every((identity) => identity?.email === 'a@b.c')).toBe(true)
     expect(published.fetches).toBe(2)
@@ -59,6 +66,9 @@ describe('a key id that is not in the cache', () => {
   test('cannot be used to make every request fetch', async () => {
     const { verify } = setup('flooded')
     await verify(before)
+    for (const kid of ['w1', 'w2']) expect(await verify(after, kid)).toBeNull()
+    expect(published.fetches).toBe(1)
+    passCooldown()
     for (const kid of ['x1', 'x2', 'x3', 'x4']) expect(await verify(after, kid)).toBeNull()
     expect(published.fetches).toBe(2)
   })
@@ -67,6 +77,7 @@ describe('a key id that is not in the cache', () => {
     const { verify } = setup('unreachable-later')
     await verify(before)
     published.isDown = true
+    passCooldown()
     expect(await verify(after)).toBeNull()
     expect(await verify(before)).not.toBeNull()
     expect(published.fetches).toBe(2)
@@ -76,6 +87,7 @@ describe('a key id that is not in the cache', () => {
     const { verify } = setup('forged')
     await verify(before)
     published.keys = [before, after]
+    passCooldown()
     expect(await verify(before, 'after')).toBeNull()
   })
 })

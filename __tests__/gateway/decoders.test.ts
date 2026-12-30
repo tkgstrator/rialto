@@ -314,9 +314,17 @@ describe('requests', () => {
   })
 })
 
-test('the token estimate grows with the text, and counts Japanese by the character', () => {
+test('the token estimate is the count of a real tokenizer, plus a little for each message', () => {
   const estimate = (content: string) =>
     estimateTokens(decodeOpenAIChatRequest({ model: 'm', messages: [{ role: 'user', content }] }))
-  expect(estimate('a'.repeat(3500))).toBeGreaterThan(900)
-  expect(estimate('あ'.repeat(1000))).toBeGreaterThanOrEqual(1000)
+  const empty = estimate('')
+  expect(estimate('hello world') - empty).toBe(2)
+  expect(estimate(' hello'.repeat(1000)) - empty).toBe(1000)
+  expect(estimate('あ'.repeat(1000)) - empty).toBe(1000)
+})
+
+test('a text that quotes a special token is counted like any other', () => {
+  const estimate = (content: string) =>
+    estimateTokens(decodeOpenAIChatRequest({ model: 'm', messages: [{ role: 'user', content }] }))
+  expect(estimate('What does <|endoftext|> do?')).toBeGreaterThan(estimate('What does it do?'))
 })

@@ -21,8 +21,8 @@ import { TokensTable } from './tokens/TokensTable'
 const EMPTY_PENDING: ReadonlySet<string> = new Set()
 
 export function TokensPage() {
-  const tokens = useResource(api.tokens.list)
-  const models = useResource(api.models.list)
+  const tokens = useResource(api.tokens.list, 'tokens')
+  const models = useResource(api.models.list, 'models')
   const [editing, setEditing] = useState<TokenEditing>()
   const [issued, setIssued] = useState<IssuedToken>()
   const [confirming, setConfirming] = useState<Confirmation>()

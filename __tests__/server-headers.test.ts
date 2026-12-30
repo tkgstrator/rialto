@@ -9,13 +9,15 @@ import { createServer, mountSpaFallback } from '@/server'
 import { withEnv } from './core/env-vars'
 
 const CSP =
-  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
 
 const expectSecured = ({ headers }: Response): void => {
   expect(headers.get('content-security-policy')).toBe(CSP)
   expect(headers.get('x-content-type-options')).toBe('nosniff')
   expect(headers.get('referrer-policy')).toBe('no-referrer')
   expect(headers.get('x-frame-options')).toBe('DENY')
+  // It would outlive the response, for everything else on the host.
+  expect(headers.get('strict-transport-security')).toBeNull()
 }
 
 test('security headers are on API answers, refusals, static files and the SPA', async () => {

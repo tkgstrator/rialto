@@ -1,6 +1,4 @@
 import { describe, expect, test } from 'bun:test'
-import { createResourceController, messageOf, selectResourceView } from '@/app/api-client'
-import type { ResourceState } from '@/app/resource-controller'
 import { buildLogsQueryString, paginateLogs } from '@/app/ui-helpers'
 import { resolveTokensStatus } from '@/pages/UsagePage'
 import { formatDuration, resolveTokenLabel, statusBadgeLabel, statusBadgeVariant } from '@/pages/usage/RequestLogsTable'
@@ -90,90 +88,5 @@ describe('RequestLogsTable query, pagination & formatting helpers', () => {
 
     // Initial state without data defaults to loading.
     expect(resolveTokensStatus({ data: undefined, error: undefined, loading: false })).toBe('loading')
-  })
-})
-
-describe('useResource query-associated state & stale Retry invalidation', () => {
-  test('does not present query A data as query B when A -> B fails', async () => {
-    const states: Array<ResourceState<string[]>> = []
-    const loadA = async () => ['row-a1', 'row-a2']
-    const loadB = async () => {
-      throw new Error('Query B failed')
-    }
-
-    const controller = createResourceController('query-A', loadA, (next) => states.push(next), messageOf)
-    const idA = controller.activate('query-A', loadA)
-    await controller.run(idA)
-    expect(selectResourceView(controller.getState(), 'query-A')).toEqual({
-      data: ['row-a1', 'row-a2'],
-      error: undefined,
-      errorSeq: 0,
-      loading: false,
-      queryId: idA
-    })
-
-    // Switching to query B immediately hides A's data even before run(idB) resolves.
-    expect(selectResourceView(controller.getState(), 'query-B')).toEqual({
-      data: undefined,
-      error: undefined,
-      errorSeq: 0,
-      loading: true,
-      queryId: idA
-    })
-
-    const idB = controller.activate('query-B', loadB)
-    await controller.run(idB)
-    expect(selectResourceView(controller.getState(), 'query-B')).toEqual({
-      data: undefined,
-      error: 'Query B failed',
-      errorSeq: 1,
-      loading: false,
-      queryId: idB
-    })
-    expect(states.length).toBeGreaterThan(0)
-  })
-
-  test('ignores a stale Retry closure captured during query A after switching A -> B -> C', async () => {
-    const calls: string[] = []
-    const loadA = async () => {
-      calls.push('A')
-      return ['row-a']
-    }
-    const loadB = async () => {
-      calls.push('B')
-      throw new Error('B boom')
-    }
-    const loadC = async () => {
-      calls.push('C')
-      return ['row-c']
-    }
-
-    const controller = createResourceController('query-A', loadA, () => undefined, messageOf)
-    const idA = controller.activate('query-A', loadA)
-    await controller.run(idA)
-    const staleRetryA = controller.reloadFor(idA)
-
-    const idB = controller.activate('query-B', loadB)
-    await controller.run(idB)
-
-    const idC = controller.activate('query-C', loadC)
-    await controller.run(idC)
-    expect(selectResourceView(controller.getState(), 'query-C').data).toEqual(['row-c'])
-
-    // Invoking the stale Retry captured during A must be ignored and never touch C.
-    await staleRetryA()
-    expect(calls).toEqual(['A', 'B', 'C'])
-    expect(selectResourceView(controller.getState(), 'query-C')).toEqual({
-      data: ['row-c'],
-      error: undefined,
-      errorSeq: 0,
-      loading: false,
-      queryId: idC
-    })
-
-    // A fresh Retry captured for the active query C still executes normally.
-    const activeRetryC = controller.reloadFor(idC)
-    await activeRetryC()
-    expect(calls).toEqual(['A', 'B', 'C', 'C'])
   })
 })
