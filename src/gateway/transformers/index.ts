@@ -14,4 +14,4 @@ export {
 } from './openai-images'
 export { decodeOpenAIResponsesRequest, openaiResponsesEncoder } from './openai-responses'
 export type { ChatEncoder, EncodeContext, SseFrame } from './shared'
-export { estimateTokens } from './tokens'
+export { countText, estimateTokens, TOKENS_PER_FILE } from './tokens'

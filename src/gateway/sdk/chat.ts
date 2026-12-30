@@ -25,6 +25,7 @@ import { logger } from '@/logger'
 import { apiKeyOf, baseUrlOf, isSdkVendor, type SdkVendor } from './account'
 import { toUpstreamError } from './errors'
 import { prepareRequest, withoutEncryptedReasoning } from './prepare'
+import { asFetch, type Fetch, fetchFor } from './upstream-fetch'
 
 export interface ChatExecutorArgs {
   account: Account
@@ -51,36 +52,30 @@ export type LanguageModelFactory = (
 const SILENCE_TIMEOUT_MS = 10 * 60_000
 const BLOCKING_TIMEOUT_MS = 20 * 60_000
 
-type Fetch = (input: string | URL | Request, init?: RequestInit) => Promise<Response>
-
-/** Bun gives up on an idle socket after 5 minutes; the limits above decide. */
-const patientFetch: Fetch = (input, init) => fetch(input, { ...init, timeout: false })
-
 /**
  * The SDK takes max_tokens to exclude the thinking budget and adds it on
  * top. A client that speaks Anthropic's format has already included it.
  */
 const keepMaxTokens =
-  (maxTokens: number | undefined): Fetch =>
+  (send: Fetch, maxTokens: number | undefined): Fetch =>
   (input, init) => {
-    if (maxTokens === undefined || typeof init?.body !== 'string') return patientFetch(input, init)
+    if (maxTokens === undefined || typeof init?.body !== 'string') return send(input, init)
     const body: unknown = JSON.parse(init.body)
     if (typeof body !== 'object' || body === null || !('max_tokens' in body) || typeof body.max_tokens !== 'number') {
-      return patientFetch(input, init)
+      return send(input, init)
     }
     const max_tokens = Math.min(body.max_tokens, maxTokens)
-    return patientFetch(input, { ...init, body: JSON.stringify({ ...body, max_tokens }) })
+    return send(input, { ...init, body: JSON.stringify({ ...body, max_tokens }) })
   }
-
-// Bun's `fetch` type also has a `preconnect` property nobody calls.
-const asFetch = (send: Fetch): typeof fetch => Object.assign(send, { preconnect: fetch.preconnect })
 
 const FACTORIES: Record<SdkVendor, LanguageModelFactory> = {
   anthropic: ({ account, upstreamModel, request }) =>
     createAnthropic({
       apiKey: apiKeyOf(account),
       baseURL: baseUrlOf(account, 'https://api.anthropic.com/v1'),
-      fetch: asFetch(keepMaxTokens(request.surface === 'anthropic-messages' ? request.maxOutputTokens : undefined))
+      fetch: asFetch(
+        keepMaxTokens(fetchFor(account), request.surface === 'anthropic-messages' ? request.maxOutputTokens : undefined)
+      )
     })(upstreamModel),
   // The Responses API: with tools, newer models do not reason on Chat
   // Completions at all.
@@ -88,13 +83,13 @@ const FACTORIES: Record<SdkVendor, LanguageModelFactory> = {
     createOpenAI({
       apiKey: apiKeyOf(account),
       baseURL: baseUrlOf(account, 'https://api.openai.com/v1'),
-      fetch: asFetch(patientFetch)
+      fetch: asFetch(fetchFor(account))
     }).responses(upstreamModel),
   gemini: ({ account, upstreamModel }) =>
     createGoogle({
       apiKey: apiKeyOf(account),
       baseURL: baseUrlOf(account, 'https://generativelanguage.googleapis.com/v1beta'),
-      fetch: asFetch(patientFetch)
+      fetch: asFetch(fetchFor(account))
     })(upstreamModel),
   openai_compat: ({ account, upstreamModel }) =>
     createOpenAICompatible({
@@ -104,7 +99,7 @@ const FACTORIES: Record<SdkVendor, LanguageModelFactory> = {
       baseURL: baseUrlOf(account),
       includeUsage: true,
       supportsStructuredOutputs: true,
-      fetch: asFetch(patientFetch)
+      fetch: asFetch(fetchFor(account))
     })(upstreamModel)
 }
 
@@ -193,11 +188,14 @@ const createWatchdog = (timeoutMs: number) => {
 
 const stream = async (model: LanguageModelV4, args: ChatExecutorArgs): Promise<AsyncIterable<CanonicalStreamEvent>> => {
   const watchdog = createWatchdog(SILENCE_TIMEOUT_MS)
+  // The generator below stops it too, but only if somebody still reads it.
+  args.signal.addEventListener('abort', watchdog.stop, { once: true })
   // Ends the upstream request when the reader stops early.
   const reader = new AbortController()
   const abortSignal = AbortSignal.any([args.signal, watchdog.signal, reader.signal])
   const opened = await Promise.resolve(model.doStream(toCallOptions(args.request, { abortSignal }))).catch(
     (error: unknown) => {
+      args.signal.removeEventListener('abort', watchdog.stop)
       watchdog.stop()
       throw error
     }
@@ -218,6 +216,7 @@ const stream = async (model: LanguageModelV4, args: ChatExecutorArgs): Promise<A
     } catch (error) {
       throw toUpstreamError(error)
     } finally {
+      args.signal.removeEventListener('abort', watchdog.stop)
       watchdog.stop()
       reader.abort()
     }

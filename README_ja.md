@@ -6,496 +6,257 @@
 
 <hr>
 
-> LLM トラフィックのルーティングゲートウェイ。4 つのワイヤ形式を受け口で受け取り、設定したベンダーへ振り分けます — クライアント側の設定を変えることなく。
+> LLM トラフィックのためのセルフホスト型ゲートウェイです。Anthropic、OpenAI、Gemini のワイヤ形式を受け付け、設定した上流アカウント（API キー、またはサブスクリプションにサインインしたベンダー純正の CLI）へ各リクエストを送ります。
 
 ## ✨ 機能
 
-- **4 つの受け口（inbound surface）** — Anthropic Messages（`/v1/messages`）、OpenAI Chat Completions、OpenAI Responses、Gemini `generateContent`。受け口に必要な知識は記述子 1 つに集約されているので、4 面すべてが同じ認証・エラー封筒・ストリーミング・リクエスト履歴を得ます。
-- **シナリオ別ルーティング** — 各リクエストをシナリオ（Default、thinking を求めるなら Think、自動で調整されるしきい値を超える入力なら Long context）とレーン（エージェント本体か、サブエージェントか）に分け、プロファイルがシナリオとレーンごとに持つ順序付きのルートのリストで振り分けます。各ルートはプロバイダーとそのプロバイダー上のティアを名指しし、それがどのモデルかはプロバイダーの*ティア*（名前がそのティアを示すモデルのうち、オンになっている最新のもの）が決めるので、新モデルをオンにすればすべてのルートが一度に移り、オンにするまでは何も動きません。リクエストを受けられる最初のルートが処理し — クォータを使い残しそうなルートは先頭へ、尽きそうなルートは後ろへ回ります — 残りがフォールバックリストになります。
-- **パススルー** — あるいは呼び出し側に選ばせる：passthrough モードの受け口（または 1 本のアクセストークン）では、呼び出し側の `body.model` がそのまま上流へ送られます。
-- **アカウントローテーション付きフェイルオーバー** — 429 を受けたらまずピアのサブスクリプションアカウントへ回し、それでも駄目ならそのリストの残りのルートを進みます。リストの順序は書かれたとおりに守られ、サブスクリプションのルートから api_key のルートへ落ちることも含まれます。
-- **マルチプロバイダー対応** — API キー型プロバイダー（Anthropic、OpenAI、DeepSeek、Gemini、Groq、OpenRouter など）やサブスクリプション型プロバイダー（Claude Code OAuth、OpenAI Codex）に接続。サブスクリプション型は 1 プロバイダーに複数アカウントを持てます。
-- **サブスクリプション監視** — 各アカウントのレート制限ウィンドウを、Subscriptions 一覧から任意のタイミングで更新でき、ルーターが読む枯渇状態もここに反映されます。更新はすぐにルーティングへ届き、Codex アカウントがバンクしたレート制限リセットはプロバイダーのページから使えます。
-- **使用量・コスト** — Overview に今日・今週・今月の支出、Activity → Usage に日別 / 週別のプロバイダー別コストとアカウント別のサブスクリプション使用量。Overview と各サブスクリプションプロバイダーのページには、アカウントごとに、そのトラフィックを API 価格で払った場合の額（今週と直近 30 日）も表示します。
-- **リクエスト履歴** — 過去のセッションをリクエスト単位の統計・アーカイブ済み会話とともに閲覧。
-- **発行型アクセストークン** — 個別に失効・ローテートでき、リクエスト単位で帰属が取れ、複数の受け口と 1 つのルーティングプロファイルにスコープできます。
-- **Web 管理 UI** — ブラウザで完結する設定管理（英語・日本語・中国語）。手動 JSON 編集不要。
-- **トランスフォーマーパイプライン** — チェーンはプロバイダーの API スタイルと認証モードから導出されるので、UI が見せているものと実際に走るものが食い違いません。
-- **Docker ファーストデプロイ** — PostgreSQL と Redis を含む `docker compose up -d` 一発起動。
+- **4 つのチャット形式**: Anthropic Messages、OpenAI Chat Completions、OpenAI Responses、Gemini `generateContent`。加えて OpenAI 形式の画像生成・画像編集。
+- **モデルルート**: クライアントが指定できるモデル名と、それを提供するベンダーの順序を自分で決めます。
+- **アカウントとフェイルオーバー**: ベンダーごとに複数アカウントを登録でき、優先度と残りクォータの順に使います。失敗したアカウントは休ませ、次のアカウントに回します。
+- **API キーと CLI サブスクリプション**: Anthropic、OpenAI、Gemini、OpenAI 互換のキー、または Claude Code、Codex CLI、agy のアカウント。
+- **アクセストークン**: クライアントごとのトークンに、使えるモデルの一覧、分あたりのリクエスト数・トークン数の上限、有効期限を設定でき、ローテーションもできます。
+- **使用量**: トークン数、推定コスト、アカウントごとのクォータ、直近のリクエスト。
+- **Docker Compose でのデプロイ**: Rialto と PostgreSQL。認証情報は暗号化して保存します。
 
 ## 🖥️ Web UI
 
-Web UI（デフォルトでポート **3456** で提供）でゲートウェイのあらゆる設定を管理できます。画面は 6 つで構成されています：
+ポート **3456** で提供し、利用には管理者サインインが必要です。画面は 3 つで、表示は英語です。
 
-| 画面 | ルート | 目的 |
-|------|--------|------|
-| **Overview** | `/overview` | 支出、サブスクリプションのクォータウィンドウ、受け口ごとのリクエスト数 / エラー数を一望 |
-| **Routing** | `/routing` | 受け口ごとのルーティングモードとプロファイル。シナリオ（Default / Think / Long context）とレーン（Agent / Subagent）ごとに、順に試すプロバイダー · ティアのルートと、いま効いている Long context のしきい値。パススルー受け口で名指しできる振り先 |
-| **Providers** | `/providers` | 2 つの一覧 — `/providers/subscriptions` と `/providers/api-keys` — に加え、追加用の `/providers/connect` と、ティア・モデル・価格・コンテキストウィンドウ・接続テスト・導出された Request shape（読み取り専用）を見る `/providers/<name>` |
-| **Access tokens** | `/access-tokens` | クライアントが `/v1/*` で使うトークンの発行・スコープ設定・ローテート・失効 |
-| **Activity** | `/activity` | セッション、リクエスト単位のログ（`/activity/requests`）、サブスクリプション使用量（`/activity/usage`）、サーバーログ（`/activity/logs`）|
-| **Settings** | `/settings` | Server、Access（管理アクセス：Cloudflare Access と、それが壊れたときの入り直し方）、Logging、Advanced（設定ドキュメント、ヘルス）|
+| 画面 | ルート | できること |
+|---|---|---|
+| **Usage** | `/` | トラフィック、モデル別コスト、アカウントのクォータ、直近のリクエストの確認 |
+| **Tokens** | `/tokens` | クライアント用トークンの作成、編集、ローテーション、削除 |
+| **Accounts**（ページ見出しは "Accounts & models"） | `/accounts` | 上流アカウントの追加、CLI アカウントのサインイン、モデルルートの定義 |
 
-初回起動は `/setup` に着地します。
+## 🚀 クイックスタート
 
-> 現行 UI のスクリーンショットはまだありません。以前 `docs/images/` にあった画像は廃止済みの旧 UI を写していたため、誤った製品像を残すよりはと判断して削除しました。
+[Docker](https://docs.docker.com/get-docker/)（Docker Compose v2 を含む）、`curl`、`openssl` が必要です。
 
-## 🚀 Docker クイックスタート（推奨）
-
-[Docker](https://docs.docker.com/get-docker/) と [Docker Compose](https://docs.docker.com/compose/install/) をインストール後：
-
-**ステップ 1 — 作業ディレクトリを作成し、`compose.yaml` をダウンロード：**
+### 1. `compose.yaml` を取得してシークレットを作る
 
 ```shell
-mkdir -p ~/rialto
-cd ~/rialto
+mkdir -p ~/rialto-v4
+cd ~/rialto-v4
 curl -fsSL https://raw.githubusercontent.com/tkgstrator/rialto/master/compose.yaml -o compose.yaml
+
+umask 077
+cat > .env <<EOF
+RIALTO_MASTER_KEY=$(openssl rand -base64 32)
+RIALTO_ADMIN_TOKEN=$(openssl rand -hex 32)
+POSTGRES_PASSWORD=$(openssl rand -hex 24)
+RIALTO_APP_DB_PASSWORD=$(openssl rand -hex 32)
+EOF
 ```
 
-この compose ファイルは `ghcr.io/tkgstrator/rialto:latest` を PostgreSQL・Redis と一緒に起動し、ポート `3456` を公開し、`./rialto-config` をコンテナの `~/.rialto` としてバインドマウントします — ホスト側で `config.json` が置かれるのはこのディレクトリです。CLI の認証情報ファイル用に `~/.claude` と `~/.codex` もマウントしますが、API キー型プロバイダーしか使わないならその 2 行は削って構いません。
+このブロックは一度だけ実行してください。`.env` は上書きされ、`RIALTO_MASTER_KEY` が変わると保存済みの認証情報は読めなくなります。
 
-設定ファイルは初回起動時に自動生成されるので、起動前に書くものはありません。エンベロープのスカラー値は `rialto` サービスの環境変数（`PORT`、`LOG_LEVEL` など）としても渡せます。環境変数が設定されていればファイルより優先されます。
+| 変数 | 用途 |
+|---|---|
+| `RIALTO_MASTER_KEY` | 保存するアカウント認証情報の暗号化鍵。安全な場所に控えを残してください |
+| `RIALTO_ADMIN_TOKEN` | Web UI のサインインで入力する値 |
+| `POSTGRES_PASSWORD` | データベース所有者のパスワード。起動時のマイグレーションにのみ使います |
+| `RIALTO_APP_DB_PASSWORD` | サーバーが接続する `rialto_app` ロールのパスワード。`POSTGRES_PASSWORD` とは別の値にします |
 
-> **管理キーはありません。** Rialto が動いているマシン上のブラウザは管理ゲートを免除され、リモートからの管理アクセスは Cloudflare Access を通ります。Access が壊れたときは、ホストへ SSH してポートを転送します — [外部公開](#-外部公開) を参照。
->
-> **`/v1/*` を通すのはアクセストークンだけです。** クライアントは **Access tokens** 画面で発行する*アクセストークン*で接続します。個別に失効でき、リクエスト単位で帰属が取れ、受け口とルーティングプロファイルにスコープできます。トークンを 1 本も発行していないインストールはプロキシを通せません。
+データベースのパスワードは接続 URL に埋め込まれるため、URL でそのまま使える文字にしてください（上の hex 値は問題ありません）。シェルで export 済みの変数は `.env` より優先されるので、`DATABASE_URL` が設定されている場合は unset してください。
 
-**ステップ 2 — サービスを起動：**
+### 2. 起動する
 
 ```shell
 docker compose up -d
+curl --retry 30 --retry-delay 2 --retry-all-errors -fsS http://localhost:3456/health
 ```
 
-エントリポイントがサーバー起動前に未適用の Prisma マイグレーションとシードを適用します。その後サーバーが `http://127.0.0.1:3456` で待ち受けます。ブラウザで開き、**Providers** ページと **Routing** ページで設定を完了します。続けて **Access tokens** でトークンを発行してください — クライアントが認証に使うのはこちらです。
+2 行目はサーバーの起動を待ち、`{"status":"ok","version":"…"}` を表示します。表示されない場合は `docker compose logs rialto` を確認してください。
 
-**ステップ 3 — Claude Code からゲートウェイに接続：**
+> **`ghcr.io/tkgstrator/rialto:4` を pull できない場合**（v4 のリリース公開前など）は、イメージを自分でビルドしてから `docker compose up -d` を再実行します。ビルドは GitHub Packages の `@qtmleap` パッケージを読むため、`read:packages` 権限のあるトークンが必要です。
+>
+> ```shell
+> git clone https://github.com/tkgstrator/rialto.git rialto-src   # v4 のブランチかタグを checkout する
+> export GH_TOKEN=$(gh auth token)
+> docker build --secret id=gh_token,env=GH_TOKEN -t ghcr.io/tkgstrator/rialto:4 rialto-src
+> ```
+
+### 3. サインインする
+
+<http://localhost:3456> を開き、次のコマンドで表示される値を入力します。
 
 ```shell
-ANTHROPIC_BASE_URL=http://127.0.0.1:3456 ANTHROPIC_AUTH_TOKEN=rialto_your-access-token claude
+grep RIALTO_ADMIN_TOKEN .env
 ```
 
-シェル設定ファイルに永続的に追記する場合：
+サインインはタブを閉じるまで有効です。
+
+### 4. アカウント、モデル、トークンを追加する
+
+1. **Accounts → Accounts タブ → Add account**。名前を付け、Type に **API key**、次に Vendor を選び、キーを貼り付けて保存します。
+2. **Accounts → Models タブ → Add model route**。**Model name clients send** に `my-model` と入力します。**Target 1** で同じ Vendor を選び、**Upstream model** にはそのキーで使えるモデル ID を入力して保存します。
+3. **Tokens → Create token**。名前を付けて作成します。トークンは一度しか表示されないので、ここでコピーしてください。
+
+### 5. 最初のリクエストを送る
 
 ```shell
-export ANTHROPIC_BASE_URL=http://127.0.0.1:3456
-export ANTHROPIC_AUTH_TOKEN=rialto_your-access-token
+export RIALTO_TOKEN='rialto_paste-your-token-here'
+
+curl http://localhost:3456/v1/chat/completions \
+  -H "Authorization: Bearer $RIALTO_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"my-model","messages":[{"role":"user","content":"reply pong"}]}'
 ```
 
-**ステップ 4 — 使う受け口のルーティングを有効化：**
+## 🔌 アカウント
 
-すべての受け口は `passthrough` モードで出荷され、呼び出し側の `body.model` がそのまま使われます。振り先が揃ったら、**Routing** ページで `/v1/messages`（あるいは実際に叩く受け口）を `routed` に切り替えてください。後述の [受け口](#-受け口inbound-surface) を参照。
+| 種類 | ベンダー | 提供方法 |
+|---|---|---|
+| **API key** | Anthropic、OpenAI、Gemini、OpenAI-compatible | ベンダーの SDK を使います。OpenAI 互換アカウントにはベース URL が必要です |
+| **CLI harness** | Claude CLI、Codex CLI、agy CLI | イメージに同梱されたベンダーの CLI を Rialto が実行します |
 
-**ログを確認：**
+Anthropic、OpenAI、Gemini のアカウントに独自のベース URL を指定する場合は、公開された `https://` アドレスに限ります。ローカル、プライベートネットワーク、`http://` のサーバーは OpenAI 互換アカウントとして登録してください。保存したキーは差し替えられますが、読み出すことはできません。
 
-```shell
-docker compose logs -f
-```
+CLI アカウントを追加したら、Accounts の表からサインインを開きます。
 
-**`config.json` を手で書き換えた後の再起動：**
-
-```shell
-docker compose restart
-```
-
-UI 経由で変更したエンベロープ値は即時反映されます（保存の一部としてプロセス環境変数へ反映されるため）。`rialto` CLI は存在しません。
-
-## 🔌 プロバイダーの接続
-
-### API キー型プロバイダー
-
-**Providers** ページで **Add provider** を選び、ベンダー（Anthropic、OpenAI、DeepSeek、Gemini など）を選択して API キーを貼り付け、有効にするモデルを選びます。キーは `config.json` ではなくデータベースに保存されます。ルーティング先になれるのはここで有効化したモデルだけで、残りは一覧に残るので後から有効化できます。
-
-### サブスクリプション型プロバイダー（Claude Code・Codex）
-
-Rialto はサブスクリプション型プロバイダーを API キーなしでルーティングに利用できます。**Providers → Add provider** から追加してください。2 社の OAuth クライアントは戻り先が異なるため、認証ステップの選択肢はベンダーごとに違います。
-
-**Claude**
-
-- **Sign in with Anthropic** — Anthropic の OAuth ページをブラウザで開きます。戻り先は `http://localhost:3456/callback` です。
-- **リダイレクト URL を貼り付け** — ブラウザがそのコールバックに届かないとき（トンネル越しの Rialto や、ヘッドレス環境）は、Anthropic がリダイレクトした先の URL をコピーして入力欄に貼り付けます。コード交換はサーバー側で行われます。
-- **Import from Claude** — 既にサインイン済みのマシンから `~/.claude/.credentials.json` をアップロードします。
-
-**Codex**
-
-- **Device code**（既定）— Rialto がワンタイムコードとリンク `https://auth.openai.com/codex/device` を表示します。任意のブラウザでリンクを開き、ChatGPT にサインインしてコードを入力すると、画面は自動で次へ進みます。コードの有効期限は 15 分です。Rialto に戻ってくる通信が要らないので、トンネル越しやコンテナ内でも使えます。`codex login --device-auth` と同じフローです（`POST /api/oauth/device/start` → `POST /api/oauth/device/poll`）。
-- **Import from Codex** — 既にサインイン済みのマシンから `~/.codex/auth.json` をアップロードします。
-
-Codex のブラウザーサインインは提供していません。OpenAI の OAuth クライアントは「ブラウザが動いているマシン」の `http://localhost:1455/auth/callback` にしか戻らず、リモートやコンテナで動く Rialto には届かないためです。その裏にあるループバックリスナー（ポート `1455`、`compose.yaml` は引き続き公開しています）は UI からは使われなくなりました。
-
-Rialto は暗号化したトークンを保存し、更新も行います。1 つのプロバイダーに複数アカウントを持てて、どのアカウントがリクエストを処理するかはリクエストごとに決まります（[フェイルオーバーとアカウントローテーション](#フェイルオーバーとアカウントローテーション) を参照）。Subscriptions 一覧の **Refresh** ボタン（`POST /api/subscriptions/refresh`）は、有効なサブスクリプションプロバイダー上の全アカウントを再同期し、5 分キャッシュを越えて使用量を取り直します。ルーティングは次のスケジューラ tick を待たずに新しい値を読みます：Refresh はクォータのスナップショットを作り直し、ベンダー側でリセット済みのアカウントに以前の 429 が残した枯渇マークを外します。
-
-Codex のアカウントは*バンク済み*のレート制限リセットを持てます。プロバイダーのページのアカウント行にその残数が出て、**Use reset** で 1 つ使えます（`POST /api/subscriptions/accounts/{id}/reset-usage`）。使う前の確認には、次に失効するものの期限が出ます。ボタンが押せるのはベンダーがリセットを受け付けるとき、つまりいずれかのウィンドウを使い切っているときだけです。その後アカウントの使用量は Refresh と同じ経路で取り直されるので、リセットが反映されしだいルーティングがそのアカウントを使います。リセットを自動で使うことはありません。
-
-> **利用規約に関する注意：** Claude Code のサブスクリプションを Claude Code 以外のアプリケーションからのリクエストに使用することは、[Anthropic の利用ポリシー](https://www.anthropic.com/legal/aup) に違反する可能性があります。この機能の使用は自己責任で判断してください。
-
-## 🚪 受け口（inbound surface）
-
-Rialto は Claude Code 専用プロキシではありません。受け口で 4 つのワイヤ形式を受け取り、それぞれ `src/llms/inbound/surfaces.ts` の記述子 1 つで記述されています：
-
-| 受け口 | パス | 想定クライアント | 認証情報 | エラー封筒 |
-|---|---|---|---|---|
-| `anthropic-messages` | `POST /v1/messages` | Claude Code | `x-api-key` または `Authorization: Bearer` | `{type:'error', error:{type,message}}` |
-| `openai-chat` | `POST /v1/chat/completions` | OpenAI SDK、Cline、OpenWebUI | `Authorization: Bearer` | `{error:{message,type,code,param}}` |
-| `openai-responses` | `POST /v1/responses` | Codex CLI | `Authorization: Bearer` | `{error:{message,type,code,param}}` |
-| `gemini-generate` | `POST /v1beta/models/<model>:<action>` | Gemini CLI | `x-goog-api-key`、`?key=`、または `Authorization: Bearer` | `{error:{code,message,status}}` |
-
-`GET /v1/models` と `POST /v1/messages/count_tokens` は完了リクエストの面ではなくカタログ読み出しなので、4 面には含まれません。ただし呼び手の SDK に合わせた認証規約とエラー封筒で返し、一部の受け口にスコープされたトークンからも呼べます。
-
-どの受け口に来たリクエストでも、認証情報は**発行済みアクセストークン**でなければなりません。それ以外は受理されません。
-
-### ルーティングモード
-
-各受け口は保存済みのモードを 1 つ持ちます：
-
-| モード | 挙動 |
+| ベンダー | サインイン方法 |
 |---|---|
-| `passthrough` | モデルは呼び出し側が選ぶ。ルーティングはスキップ。 |
-| `routed` | シナリオ別ルーティングを走らせる：シナリオとレーン → すべてのゲートを通り、ペースで並べた最初のルート → フェイルオーバー。 |
+| Claude CLI | `claude setup-token` で得たトークン、または `.credentials.json` の内容 |
+| Codex CLI | デバイスサインイン（リンクを開いてコードを入力）、または `auth.json` の内容 |
+| agy CLI | リンクを開き、認可コードかコールバック URL を貼り付ける |
 
-**すべての受け口は `passthrough` で始まります。** 未設定のインストールでルーティングを走らせても意味がない（ルートが無ければすべてのリクエストが呼び出し側のモデルへ素通りする）ので、ルーティングは振り先が揃ってから受け口ごとに有効化するものとしてあります。各受け口はルーティングプロファイル（デフォルトは `live`）からルートを引きます。Routing ページのプロファイル選択で、たとえば CI クライアントが叩く受け口だけ cost-first のプロファイルに向ける、といった運用ができます。2 つ目のプロファイルは書き込むことで作られます：`PUT /api/routing/profiles/<key>`。各モードが `body.model` をどう扱うかは [シナリオ別ルーティングとパススルー](#シナリオ別ルーティングとパススルー) を参照。
+CLI のサインイン情報は Docker ボリューム `rialto_data` に保存されます。そのまま使える認証情報なので、このボリュームのコピーは Git や共有するバックアップに含めないでください。
+
+> **CLI アカウントが扱えるのはテキストのチャットだけです。** ツール、添付ファイル、ツール履歴を含むリクエストは、そのモデルに API キーのターゲットがない限り **400** で拒否します。Claude Code や Codex CLI などのコーディングエージェントはツールを送るので、API キーのターゲットを用意してください。
+
+> **利用規約について:** 個人のサブスクリプションで他のアプリケーションにサービスを提供することは、ベンダーの利用ポリシーに違反する可能性があります。事前に確認し、自己責任で利用してください。
+
+## 🧭 モデルルート、フェイルオーバー、制限
+
+- **モデルルート** は、クライアントが送る名前を 1 つ以上のターゲット（ベンダー、アカウントまたは「任意のアカウント」、上流モデル、優先度）に対応付けます。優先度は値が小さいほど先に試します。
+- クライアントは `openai/<モデル ID>` のような `vendor/model` 形式も送れます。ベンダーキーは `anthropic`、`openai`、`gemini`、`openai_compat`、`claude_cli`、`codex_cli`、`agy_cli` です。そのモデルのルートがあれば、そのうち指定ベンダーのターゲットだけを使います。ルートがなければ **404** で拒否します。`RIALTO_ALLOW_PASSTHROUGH=true` を設定した場合だけ、モデル ID をそのままそのベンダーへ送ります。どのルートにも一致せず、`..`、`?`、`#` を含むか `-` で始まるモデル名は **400** で拒否します。無効にしたルートは、どちらの形式でも使えません。
+- 別のアカウントなら応答できる種類の上流エラーでは、待たずに次へ進みます。失敗したアカウントをクールダウン（認証情報が拒否された場合は無効扱い）にし、次のアカウント、次のターゲットの順に試します。
+- **アクセストークン** ごとに、使えるモデル（それ以外は **403**）、分あたりのリクエスト数とトークン数（超過は `retry-after` 付きの **429**）、有効期限を設定できます。分あたりのカウンターはメモリ上にあり、再起動でリセットされます。
+- Usage 画面のコストは、モデルルートに入力した価格から計算した推定値です。価格がなければ空欄のままです。
+
+## 🚪 API エンドポイント
+
+| メソッドとパス | 形式 |
+|---|---|
+| `POST /v1/messages`、`POST /v1/messages/count_tokens` | Anthropic |
+| `POST /v1/chat/completions` | OpenAI Chat Completions |
+| `POST /v1/responses` | OpenAI Responses |
+| `POST /v1/images/generations`、`POST /v1/images/edits` | OpenAI Images（OpenAI、OpenAI 互換、Gemini の API キーアカウント） |
+| `GET /v1/models`、`GET /v1/models/{id}` | OpenAI 形式の一覧。`anthropic-version` を送ると Anthropic 形式 |
+| `POST /v1beta/models/{model}:generateContent`、`:streamGenerateContent`、`:countTokens` | Gemini |
+| `GET /v1beta/models`、`GET /v1beta/models/{id}` | Gemini |
+| `GET /health` | 認証なし |
+
+`/v1` と `/v1beta` は、Tokens 画面で発行したトークンだけを受け付けます。`Authorization: Bearer`、`x-api-key`、`x-goog-api-key`、`?key=` のいずれかで送ります。エラーは呼び出し元 SDK の形式で返します。
+
+**Claude Code**（API キーのターゲットと、要求されるモデルに対応するルート、ルートのあるモデルの `vendor/model` 名、または `RIALTO_ALLOW_PASSTHROUGH=true` が必要です）:
+
+```shell
+ANTHROPIC_BASE_URL=http://localhost:3456 ANTHROPIC_AUTH_TOKEN="$RIALTO_TOKEN" claude
+```
+
+**OpenAI SDK**: ベース URL を `http://localhost:3456/v1` にし、API キーとしてアクセストークンを指定します。
 
 ## ⚙️ 設定
 
-### ディスクエンベロープ（`~/.rialto/config.json`）
+Rialto は環境変数で設定します。アカウント、ルート、トークンは PostgreSQL に保存します。設定ファイルはありません。
 
-起動時のスカラー値とディスク常駐オブジェクトを格納します。環境変数補間（`$VAR` / `${VAR}`）と JSON5 コメントをサポート。**バックアップはありません**：保存のたびにファイルはその場で上書きされ、唯一の安全網は、パースできないファイルを削除せず脇へ改名する（`config.json.invalid-<timestamp>`）ことだけです。スキーマが知らないキーも破棄されず保持されます。
-
-| キー | 説明 |
-|------|------|
-| `HOST` | リスニングアドレス（デフォルト：`127.0.0.1`）|
-| `PORT` | リスニングポート（デフォルト：`3456`）|
-| `ACCESS_TEAM_DOMAIN` | Cloudflare Access のチームドメイン。`ACCESS_AUD` と併せて `/api/*` の assertion を検証します |
-| `ACCESS_AUD` | Access アプリケーションの AUD タグ。**両方揃わないと有効になりません** |
-| `LOG` | `true` でログファイルを書き出す（デフォルト `false`）|
-| `LOG_LEVEL` | `fatal` / `error` / `warn` / `info` / `debug` / `trace`（デフォルト `info`）|
-| `LOG_MAX_MB` | ログファイルをローテーションするサイズ（MB、デフォルト `10`）|
-| `PROXY_URL` | アップストリーム API リクエスト用 HTTP プロキシ |
-| `API_TIMEOUT_MS` | Bun のリクエスト単位アイドルタイムアウト（ms）。秒に変換して 1〜255 秒にクランプされます（デフォルト 255 秒）。アップストリーム呼び出しのタイムアウトではありません |
-| `CLAUDE_PATH` | 宣言・編集はできますが、このビルドでは何も読みません — CLI が存在しないため |
-| `NON_INTERACTIVE_MODE` | 宣言・編集はできますが、このビルドでは何も読みません |
-| `CAPTURE_REQUESTS` | リクエストごとに `RequestLog` 行を記録（デフォルト `true`）|
-| `CAPTURE_MESSAGES` | 会話のトランスクリプトをアーカイブ（デフォルト `true`）|
-| `REDACT_TOOL_ARGUMENTS` | ツール呼び出しの引数をアーカイブから除去（デフォルト `false` — 有効化すると後から復元できない情報が失われるため）|
-| `ROUTING_SCHEDULER_INTERVAL_MS` | スケジューラの tick 間隔、60 000〜3 600 000（デフォルト `300000`）|
-
-上記のスカラーキーはプロセスの環境変数 — たとえば Docker の `environment:` — としても渡せ、環境変数が設定されていればファイルより優先されます。
-
-旧ビルドが、もう存在しない機構のために書いたキーは無視されます。`Router`、`CUSTOM_ROUTER_PATH`、`LiveRoutingName`、`CROSS_PROVIDER_FALLBACK`、そして廃止された管理キー `APIKEY` は読み込みのたびに取り除かれ、`POST /api/config` は警告を出してこれらを捨て、次の保存でファイルからも消えます。環境変数の `APIKEY` も読まれません。`ROUTER_MODE` は未知のキーとして残るだけで、何も読みません。
-
-### プロバイダー・モデル・ルート（データベース）
-
-プロバイダー・モデル・ティア・プロファイルごとのルート・受け口ごとのルーティングモードは PostgreSQL に置かれ、Web UI（`POST /api/config`、`PUT /api/providers/{name}/tier-aliases/{tier}`、`PUT /api/routing/profiles/{key}`、`POST /api/inbound-surfaces`）から管理します。`config.json` の**中にある** `Providers` キーは、保存のたびにデータベースから書き戻される一方向のミラーです。手で書き換えても効果はなく、次の書き込みで上書きされます。ルーティングに関するものはもうディスクへミラーされません。
-
-### シナリオ別ルーティングとパススルー
-
-Rialto が `body.model` に対してすることは、この 2 つだけです。
-
-**シナリオ別ルーティング**（`routed`）。リクエストはプロファイル — アクセストークンがプロファイルを指定していればそれ、無ければ受け口のプロファイル、それも無ければ `live` — を通ってルーティングされ、*シナリオ*と*レーン*に分類されます：
-
-- 入力が [Long context のしきい値](#long-context-のしきい値)を超えれば **Long context**、そうでなく thinking を求めていれば **Think**（Anthropic の `thinking` は `disabled` 以外、OpenAI の `reasoning_effort` / `reasoning` は `none` 以外、Gemini の `thinkingConfig`）、どちらでもなければ **Default**。
-- [サブエージェントタグ](#サブエージェントタグ)があれば **Subagent** レーン、無ければ **Agent** レーン。
-
-呼び出し側が送ったモデル名は、何も選びません。プロファイルはシナリオとレーンごとに順序付きのルートのリストを持ち、各ルートはプロバイダーとそのプロバイダー上のティアを名指しします（`claude-code · sonnet`）。それが今どのモデルかは、そのプロバイダーの[ティア](#ティア)が決めます。Think か Long context のリストに、そのレーンで使えるルート — 有効で、モデルに解決でき、有効なモデルに届くもの — が 1 本も無ければ、同じレーンの Default のリストが引き受けます。
-
-ルートは順に試され、次のゲートをすべて通ったルートだけが処理できます：
-
-1. ルート、そのモデル、そのプロバイダーがいずれも有効である。
-2. ルートが名指ししたティアが、そのプロバイダー上のモデルに解決できる。
-3. リクエストが Web 検索ツールを伴うなら、モデルがそれを実行できる — Anthropic・OpenAI Responses・Gemini のリクエスト形式は運べるが、Chat Completions は運べない。
-4. モデルのコンテキストウィンドウにプロンプトが収まる（ウィンドウ不明は許可）。
-5. クォータが尽きていない：以前の 429 によるそのモデル / プロバイダーの枯渇マークが無く、ルーティングスケジューラのスナップショットが使い切り、あるいはプロファイルの `quotaSkipPct` 以上の使用を報告していない（読み取り値を持つのはサブスクリプションの振り先だけ）。
-6. 直近 5 分のエラー率が `errorRateSkipPct` 未満である（サンプルが `minHealthSamples` 件以上あるときだけ判定）。
-
-通ったルートは、次に**ペース** — このペースで使い続けたら各ルートのサブスクリプションのクォータがリセット時点で何 % になるか — で並べ替えられます。予算の 60 % 未満で終わりそうなルートは先頭へ（払っているクォータを使い残さないため）、100 % を超えそうなルートは末尾へ（上限に達する前に、その下に書いたルートが先に使われるように）移り、それ以外と、読み取り値の無い api_key のルートは書いた順のままです。全ルートが超過なら書いた順が保たれます — 見込みだけでリクエストを断ることはありません。先頭のルートが `body.model` になり、残りはその順にフォールバックリストとして付いていきます。1 本も通らなかったときは、その理由で応答が決まります：
-
-| 状況 | 応答 |
-|---|---|
-| そのレーンの Default のリストにルートが無い、またはすべてのルートかその振り先が無効 | 呼び出し側の `body.model` が送られたとおりに出ていく。`exhaustedBehavior` が何であれ**決して 429 にならない** — 未設定のリストは「意見無し」 |
-| 少なくとも 1 本がクォータかエラー率で止められた | `exhaustedBehavior` に従う。`429`（デフォルト）は上流に触れずに `rate_limit_error` と `Retry-After` ヘッダ — 止められたルートのうち最初に復帰するものまでの秒数（その 429 マークの期限、無ければスナップショット上のリセット。どちらも不明なら 30）— を返す。`passthrough` は代わりに呼び出し側の `body.model` を、フォールバック無しで送る。クォータで止められた Think や Long context のリストが Default のルートを借りることはない |
-| クォータで止められたルートは無いが、どのルートも*この*リクエストを受けられない — ティアが解決できない、Web 検索不可、プロンプトが大きすぎる | 受け口のエラー封筒で **400**（`invalid_request_error`、Gemini 面では `INVALID_ARGUMENT`）。待っても変わらないので、429 に見せかけない |
-
-プロファイルが読み込めないときも、ルーティングが他の理由で失敗したときも、呼び出し側のモデルが送られたとおりに出ていきます。Rialto は振り先を捏造しません。`body.model` を書き換えるのはルートのモデルに置き換えるときだけです。
-
-プロファイルは制約も 4 つ持ち、`PUT /api/routing/profiles/{key}` で設定します（Routing ページには出ません）：`exhaustedBehavior`（`429` / `passthrough`）、`quotaSkipPct`（デフォルト 100）、`errorRateSkipPct`（比率、デフォルト 0.5）、`minHealthSamples`（デフォルト 5）。
-
-**パススルー**（`passthrough`、または予約プロファイル `passthrough` に固定されたアクセストークン）。呼び出し側の `body.model` が送られたとおりに上流へ出ます：`gpt-5.5` のような bare なモデル名か、従来の `provider,model` 形式。同じ bare 名を複数の有効なプロバイダーが提供している場合は、Providers → Priorities で決めた順序の先頭に送り、残りはフォールバックになります。順序が未設定なら、任意のプロバイダーに送ることはせずリクエストを拒否します。このモードでは受け口が特定の `provider,model` を拒否できます（Routing → Reachable targets）。
-
-どちらのモードでも、Providers ページで無効化したプロバイダーやモデルには決して送られません — ルートからも、パススルーのリクエストからも、フェイルオーバー先としても、無効化されたサブスクリプションプロバイダーのアカウント経由でも。手で名指ししても転送されず、拒否されます。
-
-リクエストを処理したシナリオ — または `passthrough` — はリクエストログに記録され、Activity で **Scenario** として表示されます。詳しいリファレンスは [docs/architecture/routing.md](docs/architecture/routing.md) です。
-
-### Long context のしきい値
-
-リクエストを Long context とみなす入力の大きさは、自分で決めるものではありません。出発点は、Default · Agent の先頭の使えるルートが届くモデルのコンテキストウィンドウの 70 %（残りは応答の余地）で、それが不明なら 128 000 です。つまりそのルートのティアに追従します。そのうえでルーティングスケジューラが、Long context · Agent の先頭ルートのペースを見て、1 日 1 回まで 20 % ずつ動かします — そのルートがクォータを使い残しそうなら下げて、より多くのリクエストを回し、尽きそうなら上げます。30 000 より下にも、出発点より上にもなりません（それより大きなリクエストは、残される Default のモデルに収まらないため）。ルートが受け止めきれなかった引き下げ — その日のうちに尽きた — は元に戻されます。いま効いている値は Routing ページの Long context の行に出ます。プロファイルの制約で `autoTuneLongContext: false` にすれば調整は止まりますが、値を手で決める方法はありません。
-
-### ティア
-
-ルートが名指しするのはプロバイダーとティアで、モデルではありません。`claude-code · sonnet` がどのモデルかは、プロバイダーのページにある **Tiers** 欄に `fable`・`opus`・`sonnet`・`haiku` の枠ごとに表示されます。
-
-**ティアは、名前がそのティアを示すモデルのうち、オンになっている最新のものに向きます。** Claude のプロバイダーでは、すべてのモデルに名前が示すティアが付きます（`claude-sonnet-5-5` は Sonnet）。ティアはそのうちオンになっている最新のモデルにルーティングされます。Rialto はモデルの一覧を持たず、勝手にモデルをオンにすることもありません。カタログの Refresh は新しいリリースをオフのまま追加し、欄は「1 newer」と数え、モデル一覧にも印が付きます。新モデルの価格・利用資格・挙動は自分で確かめるもので、オンにしてページを保存したときに、そのプロバイダーの Sonnet を指すルートがすべてそこへ移ります。そのため、接続したばかりのサブスクリプションはすべてのモデルがオフの状態で始まります。プランで使えるものをオンにしてください。
-
-**名前がティアを示さないモデルしかないティアは手動で設定します。** Codex・OpenAI・Gemini のモデル名は Claude の系列を示さないので、これらのプロバイダーでは各枠が編集時のピッカーになり、プロバイダーが持つモデルがすべて並びます。保存すると、ティアがそのモデルを指し、モデルも有効になります。
-
-ティアがどのモデルにも解決できないルートは残ります（保存は警告を出すだけ）が、リクエスト時には飛ばされます。Routing ページでは、そうしたティアは選べません。その結果 Think か Long context のリストに使えるルートが無くなれば Default が引き受け、Default がそうなってクォータで止められたルートも無ければ、上のとおり 400 で拒否されます。
-
-### フェイルオーバーとアカウントローテーション
-
-リストのルートがそのままフォールバックリストです。1 本のルートの中では、まずサブスクリプションプロバイダーのアカウントを回します：
-
-- **429 でのアカウントローテーション** — サブスクリプションプロバイダーが 429 を返すと、そのサブアカウントを枯渇としてマークし（90 % 以上埋まっている束縛ウィンドウのリセットまで。不明なら 5 分）、ピアアカウントで同じ振り先を最大 10 回まで再試行します。ピアが尽きたときにだけそのモデルをマークし、次のルートへ進みます。OpenAI の `insufficient_quota` はプロバイダー全体を一度にマークします。そのアカウントで後に成功すれば、マークは外れます。
-- **リストの順序は書かれたとおり**（ペースによる前後の移動を除く） — `auth_mode` ゲートはありません。サブスクリプションのルートは、その後ろに書かれた api_key のルートをそのまま保ち、同一プロバイダーの別ティアも辿られます（枯渇は `(provider, model)` 単位でマークされるため）。サブスクリプションから従量課金へこぼしたくなければ、その後ろに api_key のルートを書かないでください。
-- **マルチアカウントバランシング** — 同一プロバイダーで複数のアカウントが有効なとき、アカウント選択はまず記録済みの束縛ウィンドウが 99 % に達しているアカウントを除外し、粘着中のセッション→アカウント対応が生き残りを指していればそれを再利用し、そうでなければ必要バーンレート — `残り % ÷ リセットまでの残り時間（時間）` を最もきつい束縛週次ウィンドウで取った値 — が最大のアカウント、つまりクォータを使い残すリスクが最も高いアカウントを選びます。同点なら最も長く選ばれていないアカウントです。
-
-判断は構造化ログに残ります。リストに使えるルートが無かったときは、飛ばしたルートごとの理由 — `disabled` / `alias_unset` / `no_web_search` / `context_too_small` / `exhausted` / `error_rate` — を、429 か 400 を返すときは `warn` で、呼び出し側のモデルを送るときは `info` で出します。ペースで順が変わったときと、Long context のしきい値が動いたときも `info` で出します。
-
-> **週次ドレインガードは存在しません。** 以前のビルドは、サブスクリプションプロバイダーの週次ウィンドウが線形ドレイン目標を超えると先回りで切り替えていました。それは無くなりました。サブスクリプションの振り先が止められるのは、スケジューラのスナップショットが使い切り — あるいはデフォルト 100 の `quotaSkipPct` 以上の使用 — を報告したときだけです。ペースはまだ開いているルートの順を変えるだけで、それ以外は上流の上限まで走り、実際に返ってきた 429 でローテーションします。
-
-### トランスフォーマー
-
-トランスフォーマーはリクエストを各プロバイダのワイヤ形式に変換します。Rialto に同梱されるのは 6 つで、その集合はビルド時に固定されます（プラグインローダーはありません）。
-
-| トランスフォーマー | 束縛先 | 役割 |
-|-------------|----------|-----|
-| `anthropic` | `/v1/messages` | Anthropic ネイティブのワイヤ形式 |
-| `openai` | `/v1/chat/completions` | OpenAI Chat Completions |
-| `openai-responses` | `/v1/responses` | OpenAI Responses API — Codex 系モデル |
-| `gemini` | `/v1beta/models/:modelAndAction` | Google Gemini |
-| `claude-code-oauth` | サブスクリプション認証 | Claude Code の OAuth bearer を注入（自動リフレッシュ付き） |
-| `codex-oauth` | サブスクリプション認証 | ChatGPT / Codex の OAuth bearer を注入 |
-
-**チェーンは設定するものではなく、導出されるものです。** 上記はいずれもエンドポイント束縛か認証束縛であり、選ぶ余地がありません。Rialto はプロバイダの API スタイルと認証モードからチェーンを決定します。
-
-| API スタイル | api_key | subscription |
+| 変数 | 既定値 | 用途 |
 |---|---|---|
-| `anthropic` | *（変換段は不要）* | `claude-code-oauth` |
-| `openai_chat` | `openai` | *未対応* |
-| `openai_responses` | `openai-responses` | `openai-responses` → `codex-oauth` |
-| `gemini` | `gemini` | *未対応* |
+| `RIALTO_MASTER_KEY` | 必須 | 32 バイト（base64 または hex） |
+| `RIALTO_ADMIN_TOKEN` | 未設定 | UI と `/api/*` の管理者サインイン |
+| `ACCESS_TEAM_DOMAIN`、`ACCESS_AUD` | 未設定 | `/api/*` で Cloudflare Access のサインインを受け付けます。両方必要です |
+| `RIALTO_TRUST_LOCAL` | 未設定 | `true` にすると同じマシンのブラウザは認証なしで入れます。公開した Docker ポート、プロキシ、トンネル経由では効きません |
+| `RIALTO_LOG_RETENTION_DAYS` | `90` | リクエストログの保持日数（1〜3650） |
+| `RIALTO_QUOTA_SNAPSHOT_RETENTION_DAYS` | `14` | クォータ履歴の保持日数（1〜3650） |
+| `RIALTO_HARNESS_CONCURRENCY` | `4` | CLI ベンダーごとの同時リクエスト数 |
+| `RIALTO_ALLOW_PASSTHROUGH` | `false` | `true` にすると、ルートのないモデルにも `vendor/model` で送れます |
+| `RIALTO_ALLOW_PRIVATE_UPSTREAMS` | `false` | `true` にすると、アカウントのベース URL にプライベート、ループバック、LAN のホスト（Ollama や Tailscale 上のホストなど）を指定できます。クラウドのメタデータとリンクローカルのアドレスは引き続きブロックします |
+| `RIALTO_SHUTDOWN_DRAIN_MS` | `4000` | 停止時に処理中のリクエストを待つ時間（ミリ秒、0〜600000）。増やす場合はコンテナの停止猶予時間も延ばしてください |
+| `DATABASE_URL` | 同梱の Postgres | 外部の PostgreSQL を使う場合に指定します |
+| `MIGRATION_DATABASE_URL` | 指定があれば `DATABASE_URL` | `DATABASE_URL` を権限の小さいロールにする場合の、マイグレーション用の所有者ロール。同じデータベースで、パスワードは別にします |
 
-Anthropic プロバイダに変換段が無いのは、リクエストが既にそのワイヤ形式だからです。未対応の組み合わせでは、認証情報なしで呼び出すのではなく、プロバイダ自体が登録されません。
+`RIALTO_ADMIN_TOKEN`、Cloudflare Access、`RIALTO_TRUST_LOCAL` のいずれも設定しないと、管理 API には誰も入れません。
 
-モデル自身の API スタイルがプロバイダのそれと食い違う場合（通常の OpenAI プロバイダ上にある Codex 系モデルなど）、そのモデルのリクエストにだけ変換段が追加されます。
+コンテナに渡るのは `compose.yaml` の `environment:` に書かれた変数だけです。`RIALTO_HARNESS_CONCURRENCY` を設定するには、そこの該当行のコメントを外してください。
 
-プロバイダごとに設定するトランスフォーマー項目はありません。導出されたチェーンは Providers ページの **Request shape** に読み取り専用で表示され、リクエストの挙動がおかしいときに最初に見るべき情報です。
+### 外部への公開
 
-### サブエージェントタグ
+`compose.yaml` はポート `3456` を全インターフェースに平文の HTTP で公開します。信頼できないネットワークでは、割り当てを `127.0.0.1:3456:3456` に変え、`tailscale serve` や Cloudflare Tunnel などで前段に TLS を置いてください。Cloudflare Access の背後に置く場合、API クライアントは Access のサインインを完了できないため、`/v1/*` と `/v1beta/*` は Access をバイパスさせます。これらはアクセストークンで保護されます。
 
-2 つ目の system ブロックの先頭にあるサブエージェントタグは、そのリクエストを **Subagent** レーンへ振り分けます：
-
-```
-<RIALTO-SUBAGENT-MODEL>subagent</RIALTO-SUBAGENT-MODEL>
-Please help me analyze this code...
-```
-
-意味を持つのは有無だけで、中身は無視されます。タグ付きのリクエストはそのシナリオの Subagent のリストで振り分けられ — サブエージェントに使わせるモデルは、プロンプトファイルごとではなくここに書きます — そのリストに使えるルートが無ければ Subagent の Default のリストへ落ち、Agent レーンへは行きません。Subagent の Default も空なら、呼び出し側のモデルのまま出ていきます。タグはリクエストログにも記録されるので、Activity でサブエージェントのトラフィックを見分けられます。タグは上流へ送る前に、パススルーを含むどちらのモードでも除去されるので、この目印がベンダーに届くことはありません。タグを読むのは Anthropic 形の `system` からなので、OpenAI 面と Gemini 面のリクエストは常に Agent レーンで振り分けられます。
-
-`<CCR-SUBAGENT-MODEL>` はリネーム前の綴りで、既に書かれているプロンプトの中に生きているため、引き続き認識され除去されます。中身に古い `provider,model` の組を書いたままのタグも害はありません — その組が読まれないだけです。
-
-## 🔀 OpenAI 互換・Gemini 互換の受け口
-
-OpenAI SDK の呼び手（Codex CLI、Cline、OpenWebUI、Python / JS の `openai`、`curl`）も、Gemini SDK の呼び手も、あなたの**サブスクリプション枠**（Claude Max、ChatGPT Plus/Pro）を素のベンダーエンドポイントのように消費できます。呼び手から見えるのは通常のリクエスト / レスポンスですが、Rialto の裏では OAuth 認証済みのアカウントへ流れるので、コストは従量課金の API 請求ではなく月額サブスクリプションの内側に留まります。
-
-### エンドポイント（OpenAI ワイヤ形式）
-
-| メソッド | パス | 備考 |
-|---|---|---|
-| `GET`  | `/v1/models`             | 有効でルーティング可能なモデルを `{object:'list', data:[…]}` で返します。各 `id` は bare なモデル名で、そのまま次の呼び出しに使い回せます。`owned_by` は Rialto がそのモデルを送るプロバイダーの名前です。複数のプロバイダーが提供するモデル名は、Providers → Priorities で順序を決めるまで一覧に出ません。 |
-| `POST` | `/v1/chat/completions`   | 標準の Chat Completions — ストリーム / 非ストリーム両対応。body の `model` には `/v1/models` の `id` を渡します。古いクライアント向けに `provider,model` も引き続き受け付けます。 |
-| `POST` | `/v1/responses`          | OpenAI Responses API — ストリーム / 非ストリーム両対応。モデル指定は上と同じ。 |
-
-この 3 パスの認証は **`Authorization: Bearer <発行済みアクセストークン>` のみ**です（`x-api-key` は Anthropic の規約なのでここでは拒否され、401 の body は OpenAI の `{error:{message,type,code}}` 形式に従います）。Anthropic 面（`/v1/messages`）は追加で `x-api-key` も読みますが、値はやはり発行済みアクセストークンでなければなりません。
-
-### 例 — OpenAI Python SDK から Codex サブスクリプションを使う
-
-```python
-from openai import OpenAI
-
-client = OpenAI(
-    base_url="http://localhost:3456/v1",
-    api_key="rialto_your-access-token",   # Access tokens 画面で発行
-)
-
-# 1. ルーティング可能なモデルを列挙
-for m in client.models.list().data:
-    print(m.id)
-# → gpt-5.5
-# → claude-sonnet-5
-# ...
-
-# 2. Chat Completions（Codex Plus/Pro サブスクリプション経由でルーティング）
-res = client.chat.completions.create(
-    model="gpt-5.5",
-    messages=[{"role": "user", "content": "reply pong"}],
-)
-print(res.choices[0].message.content)  # → pong
-```
-
-### 例 — OpenAI JS SDK
-
-```ts
-import OpenAI from 'openai'
-
-const client = new OpenAI({
-  baseURL: 'http://localhost:3456/v1',
-  apiKey: process.env.RIALTO_ACCESS_TOKEN, // Access tokens 画面で発行
-})
-
-const stream = await client.chat.completions.create({
-  model: 'gpt-5.5',
-  messages: [{ role: 'user', content: 'reply pong' }],
-  stream: true,
-})
-for await (const chunk of stream) process.stdout.write(chunk.choices[0]?.delta?.content ?? '')
-```
-
-`base_url` / `baseURL` を上書きできるクライアントなら同じように動きます。
-
-**これらの受け口で何が効くか。** フェイルオーバー、アカウントローテーション、bare なモデル名による指定は常に効きます。シナリオ別ルーティングは、その受け口を `passthrough` から `routed` に切り替えて初めて効きます — そしてそのとき、クライアントが送るモデル名（`gpt-5.5`、`gemini-2.5-pro`）は何も選びません。推論を求めるリクエスト（`reasoning_effort`・`reasoning`・`thinkingConfig`）は Think のリスト、長いリクエストは Long context のリスト、それ以外は Default のリストで、いずれも Agent レーンで振り分けられます。プロファイルを受け口どうしで共有すればリストも共有されるので、振り分けを変えたい受け口には専用のプロファイルを向けてください。
-
-## 🧩 Codex MCP サーバー
-
-`/codex` は、Codex のサブスクリプションを Streamable HTTP の MCP サーバーとして公開します。ローカルに `codex mcp-server` を設定しなくても、Claude Code（CLI・Desktop）から Codex にセカンドオピニオンを求められます。
-
-| ツール | 内容 |
-| --- | --- |
-| `ask` | Codex に質問する（コードレビュー、設計の批評、デバッグ）。返ってきた `thread_id` を渡すと会話を続けられます。 |
-| `generate_image` | Codex の画像モデルで画像を作ります。画像そのものと 15 分有効のダウンロードリンクを返します。 |
-| `status` | Codex アカウントごとの 5 時間枠・週枠の使用率と、ツールが使えるモデルの一覧。 |
+### 運用
 
 ```shell
-claude mcp add --transport http --scope user codex https://rialto.example.com/codex \
-  --header "Authorization: Bearer <アクセストークン>"
+docker compose logs -f rialto                  # ログ
+docker compose pull && docker compose up -d    # v4 内の更新
+docker compose down                            # 停止（データは残る）
 ```
 
-トークンには **`/codex` スコープを明示的に**付けてください。スコープなし（すべてのエンドポイント）のトークンでは入れません。`status` が Codex アカウントの状況を返すためです。呼び先は Codex のサブスクリプションに固定で、ほかのプロバイダーへは振り替えません。Codex が見られるのはプロンプトに入れた内容だけです。設定、エッジ側の構成、詳細は [docs/guides/codex-mcp.md](docs/guides/codex-mcp.md) を参照してください。
+コンテナは非 root ユーザー（UID `10001`）で動きます。新しい `rialto_data` ボリュームは Docker がこのユーザーの所有で作るため、準備は不要です。
 
-## 📊 ログ
+すでに `./rialto-data` のバインドマウントにサインイン情報がある場合、新しいボリュームには引き継がれません。このディレクトリを使い続けるには、`compose.yaml` を `./rialto-data:/data` に戻し、`sudo chown -R 10001:10001 ./rialto-data` を実行してください。
 
-ロガーは 1 つ（pino）で、HTTP リクエスト・ルーティング判断・上流呼び出し・サーバーイベントのすべてを書きます：
-
-- **コンソール** — 常時、整形して出力。
-- **ファイル** — `~/.rialto/logs/YYYY-MM-DD.log`。`LOG` が `true` のときだけ書かれます（デフォルトは `false`）。`LOG_MAX_MB`（デフォルト 10）を超えたファイルは `YYYY-MM-DD-N.log` に続きます。レベルは `LOG_LEVEL` で制御し、シークレット（`authorization`、`x-api-key`、トークン、cookie）は書き込み前にマスクされます。
-
-ファイルは UI の **Activity → Logs** から閲覧できます。別建てのアプリケーションログはありません。
-
-Claude Code の auto mode を調べるには `LOG=true` と `LOG_LEVEL=info` を設定し、ファイルか Activity → Logs で `classifier_diagnostic` を検索してください。`/v1/messages` について、受信時の `safeguards` の有無、上流へ変換した後も残るか、従来型の許可判定プロンプトの**推定**シグネチャ、ルーティング先と上流 HTTP ステータスを記録します。`safeguard_results` は小さい JSON 応答で長さが明示された場合にメタデータのみ確認し、ストリームは検査しません。プロンプト本文、ツール引数、判定文、認証情報はこの診断イベントに記録しません。`suspectedClassifier` は確定した識別子ではありません。Rialto に届く前の Claude Code 内部の拒否は観測できず、上流のステータスは Claude Code の最終判定ではありません。同一の上流試行のイベントは `reqId` で照合できます（フェイルオーバー時は別 ID）。既存の上流エラーログには生のエラー本文が含まれる場合があるため、ログファイルは機密情報として扱ってください。
-
-## 🌐 外部公開
-
-トンネル越しに Rialto を公開する場合、`/api/*` と `/v1/*` は別扱いが必要です — 前者は Cloudflare Access の背後に、後者はエッジで Bypass して発行済みトークンだけを門にします。設定手順と、CLI クライアントがログイン画面で詰む失敗モードは [docs/guides/public-deployment.md](docs/guides/public-deployment.md) にまとめてあります。
-
-**締め出されたとき**（Access の障害や設定ミス、`config.json` の退避、Postgres の停止）に頼る管理キーはありません — そして要りません。ホストへ SSH してポートを転送し、`http://localhost:3456` を開きます：
+`.env`、データベース（`pg_dump`）、`rialto_data` ボリュームはまとめてバックアップしてください。ボリュームは次のコマンドでファイルにコピーできます。
 
 ```shell
-ssh -L 3456:localhost:3456 <host>
+docker compose exec -T rialto tar -C /data -cf - . > rialto-data.tar
 ```
 
-ホスト上から来たリクエストは管理ゲートを免除され、その判定は Access もデータベースも読みません。Docker ではポートをホストに公開したうえで（ループバックで十分）同じ手順です。この入口を塞ぐ設定は `RIALTO_TRUST_LOCAL=false` だけです。
+`docker compose down -v` は、データベースと CLI のサインイン情報の両方のボリュームを削除します。
 
-## ⬆️ リネーム前ビルドからの移行
+## ⬆️ v3 からのアップグレード
 
-ホームディレクトリ、環境変数、データベース名、Docker イメージ、thinking signature のプレフィクスはいずれも Rialto へのリネームで変わり、旧ビルドのスロット / ルール / プリセットによるルーティングはチェーンとパススルーに統合されました。その後、シナリオ別のモデルのチェーンは、シナリオ別の「プロバイダー · ティア」のルートのリストになりました。v2.89.0 は寄り道をしていて — 要求モデルのティアで振り分け、`default` / `agent` のチェーンしか変換しなかった — このビルドはシナリオに戻します：初回起動時に、`db seed`（コンテナのエントリポイントが実行します）が各プロファイルの `default` / `think` / `longContext` のチェーンを両レーンとも、ティアエイリアスとルートへ、プロファイルごとに 1 回だけ変換します。v2.89.0 の Routing ページで編集したルートは引き継がれず、Web 検索と画像のリストは件数だけ記録され、変換されません。[docs/guides/migration-v3.md](docs/guides/migration-v3.md) を参照してください。
+**v4 は v3 のデータベースをアップグレードできません。** スキーマは全面的に変わりました。`entrypoint.sh` は起動時に読み取り専用のチェックを行い、v3 のスキーマを見つけると、マイグレーションが手を付ける前に終了します。`restart: unless-stopped` のためコンテナは再起動を繰り返し、理由は `docker compose logs rialto` に出ます。
+
+v4 は v3 と **並べて** デプロイします。
+
+1. v3 をバックアップします。v3 のディレクトリで `docker compose exec postgres pg_dump -U postgres rialto > rialto-v3.sql`。
+2. クイックスタートに従って **別のディレクトリ** に v4 を入れます。Compose が別のデータベースボリュームを作ります。v3 の `compose.yaml` をその場で置き換えないでください。
+3. v3 がポート 3456 で動いたままなら、v4 は別のホストポート（`"3457:3456"`）に割り当て、上の手順でもそのポートを使います。
+4. アカウント、モデルルート、トークンを v4 で作り直します。何も取り込まれず、v3 のトークンは v4 では使えません。
+5. クライアントを切り替えてから v3 を停止します。問題がないと確認できるまで、v3 のボリュームは残してください。
+
+このほか v4 では、Redis、`config.json`、Plan（トークンごとのモデル制限とレート制限を使います）、`/codex` MCP サーバー、音声合成の中継、`provider,model` 形式（`vendor/model` かモデルルートを使います）、ポート 1455 のブラウザ OAuth サインインがなくなりました。
 
 ## 🛠️ 開発
 
-### 前提条件
-
-- Bun ≥ 1.1.0
-- PostgreSQL
-- Redis
-
-デブコンテナ（`.devcontainer/compose.yaml`）が `postgres` と `redis` を自動的に提供し、新規ボリュームでは独立したテスト用データベース `rialto_test` も作成します。
-
-### セットアップ
+必要なもの: Bun、PostgreSQL 17、`bun install` 用の `read:packages` 権限を持つ `GH_TOKEN`（`export GH_TOKEN=$(gh auth token)`）。devcontainer（`.devcontainer/`）は PostgreSQL を提供し、新しいボリュームには `rialto_test` データベースも作ります。
 
 ```shell
+git submodule update --init      # Biome の GritQL プラグイン
 bun install
+cp .env.example .env             # データベース URL、RIALTO_MASTER_KEY、RIALTO_ADMIN_TOKEN を設定する
+bun run db:migrate:deploy
+bun run dev                      # :16175 の Vite が UI と API を提供
 ```
+
+開発用 UI にはその `RIALTO_ADMIN_TOKEN` でサインインします。`RIALTO_TRUST_LOCAL=true` にすると、同じマシンからはサインインを省略できます。
+
+### ビルドとテスト
+
+テスト用データベースは別に用意し、名前に `test` を含める必要があります。以下は devcontainer の PostgreSQL を前提にしているので、環境に合わせてホストを変えてください。
 
 ```shell
-# .env
-DATABASE_URL=postgres://postgres:password@postgres:5432/rialto
-TEST_DATABASE_URL=postgres://postgres:password@postgres:5432/rialto_test
-REDIS_URL=redis://redis:6379
+export TEST_DATABASE_URL=postgres://postgres:password@postgres:5432/rialto_test
+
+bun run db:migrate:test          # 初回と、マイグレーションを追加するたび
+bun test                         # 全テスト（CI は RIALTO_SKIP_LIVE_TESTS=1 を付ける）
+
+bun run browser:install          # 初回のみ: Playwright の Chromium
+bun run build                    # E2E テストの前に必須
+bun run test:e2e                 # dist/ から専用サーバーを :16199 で起動して実行
 ```
+
+`TEST_DATABASE_URL` がないと、`bun test` はデータベーステストをスキップし、E2E スイートは起動を拒否します。
 
 ```shell
-bun run db:migrate
-bun run dev         # Vite（ポート 16175）。SPA に加えて @hono/vite-dev-server 経由で
-                    # /api/*・/v1/*・/health・/callback の Hono アプリも提供します
+bunx tsc --noEmit
+bunx biome check --write src __tests__
+bunx knip
 ```
 
-### ビルド
-
-```shell
-bun run build       # Vite プロダクションビルド（単一ファイル出力 → dist/）
-```
-
-### テスト
-
-```shell
-bun test                  # フルスイート
-bun run test              # __tests__/lib __tests__/db __tests__/preset のみ
-bun run test:providers    # プロバイダー契約テスト（フィクスチャ再生）
-bun run test:e2e          # 起動済みの dev サーバーに対するブラウザテスト。
-                          # :16175 が応答しないか chromium が無ければ自らスキップ
-bun run browser:install   # test:e2e 用の playwright chromium
-```
-
-`bun test` と `bun run test` は**別のコマンド**です。CI（`.github/workflows/ci.yml`）は Commit Lint / Biome Check / Type Check / Test / Build の 5 ジョブを回します。
-
-### チェック
-
-```shell
-bunx tsc --noEmit         # CI は `bunx tsc -b --noEmit` を実行します
-bunx biome check --write .
-bunx knip                 # デッドコード棚卸し
-```
-
-### データベースツール
-
-| スクリプト | 目的 |
-|-----------|------|
-| `bun run db:generate` | Prisma クライアント再生成（`postinstall` でも走ります）|
-| `bun run db:migrate` | マイグレーション作成・適用（開発）|
-| `bun run db:migrate:deploy` | 既存マイグレーション適用（本番 / CI）|
-| `bun run db:migrate:test` | 独立したテスト用データベース `rialto_test` へ適用 |
-| `bun run db:reset` | スキーマ削除・再作成（破壊的）|
-| `bun run db:seed` | 冪等なシード — `live` ルーティングプロファイル（足すまではルート無し）。あわせて、各プロファイルの旧来のモデルのチェーンを、プロファイルごとに 1 回だけシナリオ別のルートへ変換します |
-| `bun run db:seed:demo` | 全画面用の開発専用デモデータ。`-- --clean` で削除。[docs/guides/demo-data.md](docs/guides/demo-data.md) を参照 |
-| `bun run db:studio` | Prisma Studio を開く |
-
-DDL を直接編集せず、必ず Prisma マイグレーションを使用してください。**マイグレーション後は `db:migrate:test` も必ず流すこと** — さもないとテスト用データベースに対して CI が落ちます。
-
-### 価格スクレイピング
-
-| スクリプト | 目的 |
-|-----------|------|
-| `bun run scrape:openai-prices` | OpenAI モデル価格をスクレイピング |
-| `bun run scrape:anthropic-prices` | Anthropic モデル価格をスクレイピング |
-| `bun run scrape:google-prices` | Google / Gemini 価格をスクレイピング |
-| `bun run scrape:prices` | 上記すべてをスクレイピング |
-| `bun run seed:prices-db` | スクレイピングした価格をデータベースへ投入 |
-
-### リリース
-
-`v*.*.*` タグを打つと `ghcr.io/tkgstrator/rialto` が `linux/amd64` と `linux/arm64` 向けにビルド・公開されます（`.github/workflows/docker-publish.yml`）。下のスクリプトは同じイメージを手で作る経路です：
-
-| スクリプト | 目的 |
-|-----------|------|
-| `bun run release` | `bun run build` の後、Docker イメージをビルドして GHCR へ push |
-| `bun run release:docker` | Docker イメージのビルドと push のみ |
-
-### アーキテクチャドキュメント
-
-- [`docs/architecture/inbound-surfaces.md`](docs/architecture/inbound-surfaces.md) — 受け口レジストリと、そこから導出されるもの
-- [`docs/architecture/inbound-parity.md`](docs/architecture/inbound-parity.md) — どの機能がどの受け口で効くか
-- [`docs/architecture/routing.md`](docs/architecture/routing.md) — シナリオとプロバイダー · ティアによるルーティング：データモデル、ゲート、ペース、結果、Long context のしきい値、クォータスナップショット、モデルリリースの扱い
-- [`docs/architecture/pipeline-overview.md`](docs/architecture/pipeline-overview.md) — 起動 → リクエスト → upstream → 応答整形の通し動線
-- [`docs/architecture/request-flow.md`](docs/architecture/request-flow.md) — ルーティング判断と 429 ローテーションの拡大図
-- [`docs/architecture/testing-map.md`](docs/architecture/testing-map.md) — テストがどこにあり、何を担保しているか
-- [`docs/guides/pwa.md`](docs/guides/pwa.md) — インストール型アプリ / PWA としての挙動
+`v*.*.*` タグを push すると、`ghcr.io/tkgstrator/rialto` が `linux/amd64` と `linux/arm64` 向けに公開されます。
 
 ## ライセンス
 
-MIT — `LICENSE` を参照。
+MIT。`LICENSE` を参照してください。

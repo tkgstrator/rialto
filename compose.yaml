@@ -31,6 +31,14 @@ services:
       # Optional retention windows (days, integer 1..3650).
       RIALTO_LOG_RETENTION_DAYS: ${RIALTO_LOG_RETENTION_DAYS:-90}
       RIALTO_QUOTA_SNAPSHOT_RETENTION_DAYS: ${RIALTO_QUOTA_SNAPSHOT_RETENTION_DAYS:-14}
+      # Optional. true lets `vendor/model` reach a model that no route covers.
+      RIALTO_ALLOW_PASSTHROUGH: ${RIALTO_ALLOW_PASSTHROUGH:-false}
+      # Optional. true lets a base URL point to a private, loopback or LAN
+      # host; cloud metadata and link-local addresses stay blocked.
+      RIALTO_ALLOW_PRIVATE_UPSTREAMS: ${RIALTO_ALLOW_PRIVATE_UPSTREAMS:-false}
+      # Optional. Milliseconds shutdown waits for requests under way. Raise
+      # it together with stop_grace_period.
+      RIALTO_SHUTDOWN_DRAIN_MS: ${RIALTO_SHUTDOWN_DRAIN_MS:-4000}
       # How many requests each of claude, codex and agy serves at once; the
       # rest wait. Every one of them is a process of a few hundred MB.
       # RIALTO_HARNESS_CONCURRENCY: 4
@@ -40,9 +48,11 @@ services:
       - "3456:3456"
     volumes:
       # The CLI accounts' sign-ins, one private directory per account. These
-      # are live credentials: keep the directory out of backups you share and
-      # out of Git.
-      - ./rialto-data:/data
+      # are live credentials: keep them out of backups you share.
+      # A named volume, because a new one takes its owner (UID 10001) from the
+      # image. On Linux a bind mount would belong to root, and the server
+      # could not write to it.
+      - rialto_data:/data
     restart: unless-stopped
 
   postgres:
@@ -63,3 +73,4 @@ services:
 
 volumes:
   postgres_data:
+  rialto_data:

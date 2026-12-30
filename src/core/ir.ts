@@ -277,3 +277,25 @@ export class GatewayError extends Error {
     this.retryAfterSeconds = options.retryAfterSeconds
   }
 }
+
+/**
+ * Every slot of a CLI vendor is taken. A class of its own because the vendor's
+ * other accounts share the queue, so waiting once more with each is useless.
+ */
+export class QueueSaturatedError extends GatewayError {
+  constructor() {
+    super('service_unavailable', 'CLI harness concurrency queue saturated')
+  }
+}
+
+/**
+ * The client left while its request was still waiting here. The upstream
+ * never had it, so it cost nothing. Named like any other cancellation, which
+ * is how the account is kept from being blamed.
+ */
+export class NotDispatchedError extends Error {
+  constructor() {
+    super('The client closed the request')
+    this.name = 'AbortError'
+  }
+}

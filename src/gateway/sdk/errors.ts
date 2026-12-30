@@ -5,22 +5,14 @@
 import { AISDKError, APICallError } from '@ai-sdk/provider'
 import { z } from 'zod'
 import { type AccountErrorInfo, classifyAccountError } from '@/core/account-errors'
-import { GatewayError, type GatewayErrorCode } from '@/core/ir'
+import { GatewayError, type GatewayErrorCode, QueueSaturatedError } from '@/core/ir'
+import { redactSecrets } from '@/core/redact'
 
 const MAX_MESSAGE_CHARS = 500
 
 /** An upstream's words, without the addresses and keys that are not the client's. */
 export const redactMessage = (message: string): string =>
-  message
-    .replace(/https?:\/\/[^\s"']+/gi, '[url]')
-    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, '[key]')
-    .replace(/\b(?:sk|rk|pk|gsk|rlt|key)[-_][A-Za-z0-9_*+/=-]+(?:\.[A-Za-z0-9_*+/=-]+)*/gi, '[key]')
-    .replace(/\bAIza[A-Za-z0-9_-]+/g, '[key]')
-    .replace(
-      /\b(x-api-key|x-goog-api-key|api[_-]?key|access[_-]?token|authorization)\s*[:=]\s*["']?[A-Za-z0-9._~+/=-]+["']?/gi,
-      '$1=[key]'
-    )
-    .slice(0, MAX_MESSAGE_CHARS)
+  redactSecrets(message.replace(/https?:\/\/[^\s"']+/gi, '[url]')).slice(0, MAX_MESSAGE_CHARS)
 
 // Errors inside a stream are plain objects, not Error instances.
 const ThrownSchema = z.looseObject({ message: z.string().min(0) })
@@ -158,6 +150,7 @@ const ACTION_BY_CODE: Partial<Record<GatewayErrorCode, 'cooldown' | 'invalid' | 
 
 /** CLI harnesses have no HTTP status to read; what they found is the code. */
 const judgeByCode = (error: GatewayError, reason: string): FailureVerdict => {
+  if (error instanceof QueueSaturatedError) return { action: 'skip_target' }
   const action = ACTION_BY_CODE[error.code]
   if (action === undefined) return { action: 'stop' }
   if (action === 'skip' || action === 'skip_target') return { action }

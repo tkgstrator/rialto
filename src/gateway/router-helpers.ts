@@ -2,6 +2,7 @@
  * Route planning, target filtering, and request-log recording for the router.
  */
 import type { ClientToken } from '@/core/auth'
+import { readEnv } from '@/core/env'
 import {
   type CanonicalChatRequest,
   type CanonicalUsage,
@@ -9,6 +10,7 @@ import {
   type InboundSurfaceId,
   totalTokens
 } from '@/core/ir'
+import { pendingWrites } from '@/core/pending-writes'
 import type { RateLimiter } from '@/core/rate-limit'
 import {
   type Account,
@@ -38,9 +40,6 @@ export interface Plan {
   targets: Target[]
 }
 
-/** Gemini SDKs write "models/<name>" where the others write the bare name. */
-export const bareModelName = (model: string): string => model.replace(/^models\//, '')
-
 const VENDORS: readonly Vendor[] = Object.values(Vendor)
 
 const enabledTargets = (route: RouteWithTargets): Target[] =>
@@ -49,20 +48,53 @@ const enabledTargets = (route: RouteWithTargets): Target[] =>
 const noSuchModel = (model: string): GatewayError =>
   new GatewayError('model_not_found', `The model ${model} does not exist or is not enabled.`)
 
+// The name ends up in a URL path or on a CLI's command line. So it starts
+// like a name rather than an option, and holds nothing that could end the
+// path segment or climb out of it.
+const MODEL_IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9._:@+-]*(?:\/[A-Za-z0-9][A-Za-z0-9._:@+-]*)*$/
+const MAX_MODEL_CHARS = 200
+
+const isModelIdentifier = (name: string): boolean =>
+  name.length <= MAX_MODEL_CHARS && MODEL_IDENTIFIER.test(name) && !name.includes('..')
+
+// biome-ignore lint/suspicious/noControlCharactersInRegex: refusing control characters is the point
+const CONTROL = /[\u0000-\u001f\u007f-\u009f]/
+
+const invalidModel = (): GatewayError =>
+  new GatewayError('invalid_request', 'model: this is not a valid model identifier.')
+
+/** Gemini SDKs write "models/<name>" where the others write the bare name. */
+export const canonicalModelName = (model: string): string => {
+  const canonical = model.replace(/^models\//, '')
+  // Postgres refuses some of these with an error of its own.
+  if (CONTROL.test(canonical)) throw invalidModel()
+  return canonical
+}
+
+/**
+ * Whether `vendor/model` may name a model no route covers. Off by default:
+ * the routes are the operator's list of what clients can spend money on.
+ */
+const allowsPassthrough = (): boolean => readEnv('RIALTO_ALLOW_PASSTHROUGH') === 'true'
+
 export const planFor = async (store: GatewayStore, model: string): Promise<Plan> => {
-  const canonical = bareModelName(model)
+  const canonical = canonicalModelName(model)
   // The full name first: names of routes may contain a slash themselves.
   const exact = await store.findRoute(canonical)
   if (exact !== null) {
     if (!exact.enabled) throw noSuchModel(model)
     return { route: exact, targets: enabledTargets(exact) }
   }
+  // After the lookup, because operators may name their routes freely.
+  if (!isModelIdentifier(canonical)) throw invalidModel()
   const vendor = VENDORS.find((name) => canonical.startsWith(`${name}/`))
   if (vendor === undefined) throw noSuchModel(model)
   const bare = canonical.slice(vendor.length + 1)
-  if (bare.length === 0) throw noSuchModel(model)
   const route = await store.findRoute(bare)
-  if (route === null) return { route, targets: [{ vendor, accountId: null, upstreamModel: bare }] }
+  if (route === null) {
+    if (!allowsPassthrough()) throw noSuchModel(model)
+    return { route, targets: [{ vendor, accountId: null, upstreamModel: bare }] }
+  }
   // A disabled route stays disabled under its longer name.
   if (!route.enabled) throw noSuchModel(model)
   return { route, targets: enabledTargets(route).filter((target) => target.vendor === vendor) }
@@ -153,6 +185,8 @@ export interface Call {
   surface: InboundSurfaceId
   modality: Modality
   startedAtMs: number
+  /** What the request costs even if nobody waits for the answer. */
+  estimateInput: () => CanonicalUsage
 }
 
 /** Who answered, or was the last to refuse. */
@@ -216,9 +250,12 @@ export const createRecorder = ({ store, limiter, now }: RecorderDeps, call: Call
       errorCode
     }
     // Not awaited: an answer must not wait for, or fail on, its log line.
-    store.saveLog(entry).catch((err: unknown) => {
-      logger.error({ err, requestedModel: call.model }, 'could not save a request log entry')
-    })
+    // Tracked, so that a shutdown does wait for it.
+    pendingWrites.track(
+      store.saveLog(entry).catch((err: unknown) => {
+        logger.error({ err, requestedModel: call.model }, 'could not save a request log entry')
+      })
+    )
   }
 }
 

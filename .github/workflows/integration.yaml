@@ -1,0 +1,407 @@
+name: Integration
+
+# A feature branch is checked through its pull request only, develop and master
+# through the push that a merge makes, so no commit is checked twice.
+on:
+  pull_request:
+    # edited covers a changed base branch: retargeting a PR to master has to run
+    # pr-base-guard.
+    types: [opened, edited, synchronize, reopened, ready_for_review]
+  push:
+    branches: [master, develop]
+  workflow_dispatch:
+
+# Keyed by branch name, so a push to develop and an open develop → master PR
+# share one group instead of checking the same commit side by side.
+concurrency:
+  group: integration-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+# Every `bun install` reads @qtmleap packages from GitHub Packages, which
+# needs a token even to read (bunfig.toml). Only those steps get GH_TOKEN: it
+# would replace the workflow token in `gh`, and tests have no use for it.
+# Dependabot's PRs get it from the Dependabot secret of the same name.
+
+# The branch protection of develop requires the checks Biome Check, Build,
+# Commit Lint, Test and Type Check by these names. A job skipped by its `if`
+# satisfies it; a renamed or missing one blocks every pull request.
+jobs:
+  change-scope:
+    name: Change Scope
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      # Reads this workflow's own run history, see the push case below.
+      actions: read
+    outputs:
+      code_changed: ${{ steps.scope.outputs.code_changed }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      # false only when every changed file was added or modified and is on the
+      # list, which holds documentation that neither the product nor a test
+      # reads. Everything uncertain counts as code.
+      - name: Classify changed files
+        id: scope
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCED: ${{ github.event.forced }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          DOC_PATHS: |
+            AGENTS.md
+            CLAUDE.md
+            LICENSE
+            README.md
+            README_ja.md
+            README_zh.md
+            docs/architecture/adaptive-reasoning-effort.md
+            docs/architecture/anthropic-native-classifier.md
+            docs/architecture/claude-code-model-catalog.md
+            docs/architecture/inbound-surfaces.md
+            docs/architecture/model-capabilities.md
+            docs/architecture/pipeline-overview.md
+            docs/architecture/request-flow.md
+            docs/architecture/response-model-identity.md
+            docs/architecture/routing.md
+            docs/architecture/testing-map.md
+            docs/development/ci-change-scope.md
+            docs/guides/agent-call-detection.md
+            docs/guides/codex-mcp.md
+            docs/guides/demo-data.md
+            docs/guides/migration-v3.md
+            docs/guides/model-provider-priority.md
+            docs/guides/permission-routing.md
+            docs/guides/persona-authoring.md
+            docs/guides/plans.md
+            docs/guides/public-deployment.md
+            docs/guides/pwa.md
+            docs/guides/tts-relay.md
+            docs/plan/develop-master-divergence.md
+            docs/plan/effort-translation.md
+            docs/plan/quota-and-tier-routing.md
+            docs/plan/quota-aware-preference-router.md
+            docs/plan/quota-aware-router-post-phase-4.md
+            docs/plan/refactor/README.md
+            docs/plan/refactor/master-plan.md
+            docs/plan/refactor/phase-1-foundation.md
+            docs/plan/refactor/phase-2-backend-architecture.md
+            docs/plan/refactor/phase-3-frontend-structure.md
+            docs/plan/refactor/phase-4-workspaces-and-quality.md
+            docs/plan/refactor/phase-5-multi-account-same-plan.md
+            docs/plan/refactor/phase-6-quota-aware-routing.md
+            docs/plan/rialto/gemini-code-assist-spike.md
+            docs/plan/rialto/master-plan.md
+            docs/plan/router-force-override.md
+            docs/plan/rules-only-router.md
+            docs/plan/scenario-tier-routing.md
+            docs/plan/subscription-utilization-tuning-implementation.md
+            docs/plan/subscription-utilization-tuning.md
+            docs/standards/local-secret-files.md
+            docs/standards/naming-conventions.md
+        run: |
+          decide() {
+            echo "code_changed=$1" >> "$GITHUB_OUTPUT"
+            echo "code_changed=$1 ($2)" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          }
+
+          case "$GITHUB_EVENT_NAME" in
+            pull_request)
+              range="$PR_BASE...$PR_HEAD"
+              ;;
+            push)
+              [ "$FORCED" = false ] || decide true "forced push"
+              # Not github.event.before: a newer push replaces a run that has
+              # not finished, so a documentation push would hide the code
+              # push before it. The last run that succeeded covers both.
+              runs="repos/$GITHUB_REPOSITORY/actions/workflows/integration.yaml/runs"
+              base=$(gh api "$runs?branch=$GITHUB_REF_NAME&event=push&status=success&per_page=1" \
+                --jq '.workflow_runs[0].head_sha // empty') || decide true "run history unavailable"
+              [ -n "$base" ] || decide true "no earlier successful run"
+              git merge-base --is-ancestor "$base" "$GITHUB_SHA" || decide true "unrelated history"
+              range="$base..$GITHUB_SHA"
+              ;;
+            *)
+              decide true "$GITHUB_EVENT_NAME always runs everything"
+              ;;
+          esac
+
+          changes=$(git diff --no-renames --name-status "$range") || decide true "diff failed"
+          [ -n "$changes" ] || decide true "empty diff"
+          while IFS=$'\t' read -r status path; do
+            case "$status" in
+              A | M) ;;
+              *) decide true "status $status: $path" ;;
+            esac
+            grep -Fxq -- "$path" <<< "$DOC_PATHS" || decide true "not documentation: $path"
+          done <<< "$changes"
+          decide false "documentation only"
+
+  # The release flow is feature → develop → master. A feature branch merged
+  # straight into master leaves develop behind.
+  pr-base-guard:
+    name: PR Base Guard
+    if: github.event_name == 'pull_request' && github.base_ref == 'master'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Reject non-develop PRs targeting master
+        env:
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          # A fork can have a develop branch too. Empty when the fork is gone.
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          if [ "$HEAD_REF" != "develop" ] || [ "$HEAD_REPO" != "$GITHUB_REPOSITORY" ]; then
+            echo "::error::PRs to master must come from develop of $GITHUB_REPOSITORY, got $HEAD_REPO:$HEAD_REF. Retarget this PR to develop, then release with a develop → master PR. History: docs/plan/develop-master-divergence.md"
+            exit 1
+          fi
+          echo "head=$HEAD_REPO:develop → OK"
+
+  commitlint:
+    name: Commit Lint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.5'
+      - name: Install commitlint
+        env:
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}
+        run: |
+          bun install \
+            commitlint@latest \
+            @commitlint/config-conventional \
+            conventional-changelog-conventionalcommits
+      - name: Validate current commit (push)
+        if: github.event_name == 'push'
+        run: bunx commitlint --last --verbose
+      # Skip on develop→master release PRs: those promote a long-lived
+      # batch of already-validated commits, so re-linting the whole
+      # backlog just trips on historical commits that predate the current
+      # commitlint rules.
+      # Lint base..head, not head~<commit count>..head. `~N` walks first
+      # parents only, so once a branch contains a merge (develop merged in to
+      # catch up, or a master backmerge) it overshoots into commits develop
+      # already has and fails on ones linted, or exempted, long ago.
+      - name: Validate PR commits
+        if: github.event_name == 'pull_request' && github.base_ref != 'master'
+        run: |
+          bunx commitlint \
+            --from ${{ github.event.pull_request.base.sha }} \
+            --to ${{ github.event.pull_request.head.sha }} \
+            --verbose
+
+  biome:
+    name: Biome Check
+    needs: change-scope
+    if: ${{ !cancelled() && (needs.change-scope.result != 'success' || needs.change-scope.outputs.code_changed == 'true') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # biome.json loads its GritQL plugins from a submodule.
+          submodules: recursive
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.5'
+      - run: bun install --frozen-lockfile
+        env:
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}
+      - run: bunx biome check
+      # src/generated is Prisma's output and src/components/ui is shadcn's:
+      # neither is edited by hand, so neither can be split.
+      - name: File length gate (400 lines)
+        run: |
+          status=0
+          while IFS= read -r -d '' file; do
+            lines=$(awk 'END { print NR }' "$file")
+            if [ "$lines" -gt 400 ]; then
+              echo "::error file=$file::$file has $lines lines (limit 400)"
+              status=1
+            fi
+          done < <(find src \( -path src/generated -o -path src/components/ui \) -prune -o -type f \( -name '*.ts' -o -name '*.tsx' \) -print0)
+          exit "$status"
+
+  typecheck:
+    name: Type Check
+    needs: change-scope
+    if: ${{ !cancelled() && (needs.change-scope.result != 'success' || needs.change-scope.outputs.code_changed == 'true') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.5'
+      - run: bun install --frozen-lockfile
+        env:
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}
+      - run: bunx tsc -b
+
+  test:
+    name: Test
+    needs: change-scope
+    if: ${{ !cancelled() && (needs.change-scope.result != 'success' || needs.change-scope.outputs.code_changed == 'true') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.5'
+      - run: bun install --frozen-lockfile
+        env:
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}
+      # The provider tests call live APIs and need keys or CLI credentials.
+      # RIALTO_SKIP_LIVE_TESTS skips them whether or not any are present, so
+      # the whole tree runs deterministically.
+      - run: RIALTO_SKIP_LIVE_TESTS=1 bun test __tests__/
+      - run: bun run build
+
+  # The build itself is the last step of `test`. This reports, under a name that
+  # the branch protection of develop requires, whether every job below passed.
+  # always(), because a skipped required check counts as passed.
+  build:
+    name: Build
+    needs: [change-scope, pr-base-guard, commitlint, biome, typecheck, test, db-integration]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every job to have passed
+        env:
+          CODE_CHANGED: ${{ needs.change-scope.outputs.code_changed }}
+          GUARD_REQUIRED: ${{ github.event_name == 'pull_request' && github.base_ref == 'master' }}
+          CHANGE_SCOPE: ${{ needs.change-scope.result }}
+          PR_BASE_GUARD: ${{ needs.pr-base-guard.result }}
+          COMMITLINT: ${{ needs.commitlint.result }}
+          BIOME: ${{ needs.biome.result }}
+          TYPECHECK: ${{ needs.typecheck.result }}
+          TEST: ${{ needs.test.result }}
+          DB_INTEGRATION: ${{ needs.db-integration.result }}
+        run: |
+          status=0
+          # check <job> <result> <whether a skip is legitimate>
+          check() {
+            echo "$1: $2"
+            [ "$2" = success ] && return
+            [ "$2" = skipped ] && [ "$3" = true ] && return
+            echo "::error::$1 did not pass: $2"
+            status=1
+          }
+
+          guard_skippable=true
+          [ "$GUARD_REQUIRED" = true ] && guard_skippable=false
+          code_skippable=false
+          [ "$CHANGE_SCOPE" = success ] && [ "$CODE_CHANGED" = false ] && code_skippable=true
+
+          check change-scope "$CHANGE_SCOPE" false
+          check pr-base-guard "$PR_BASE_GUARD" "$guard_skippable"
+          check commitlint "$COMMITLINT" false
+          check biome "$BIOME" "$code_skippable"
+          check typecheck "$TYPECHECK" "$code_skippable"
+          check test "$TEST" "$code_skippable"
+          check db-integration "$DB_INTEGRATION" "$code_skippable"
+          exit "$status"
+
+  db-integration:
+    name: DB Integration
+    needs: change-scope
+    if: ${{ !cancelled() && (needs.change-scope.result != 'success' || needs.change-scope.outputs.code_changed == 'true') }}
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: password
+          POSTGRES_DB: rialto_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d rialto_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.5'
+      - run: bun install --frozen-lockfile
+        env:
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}
+      - name: Apply Prisma migrations
+        env:
+          DATABASE_URL: postgres://postgres:password@127.0.0.1:5432/rialto_test
+        run: bunx prisma migrate deploy
+      - name: Verify no schema drift
+        env:
+          DATABASE_URL: postgres://postgres:password@127.0.0.1:5432/rialto_test
+        run: bunx prisma migrate diff --from-config-datasource --to-schema src/prisma/schema.prisma --exit-code
+      - name: Run PostgreSQL integration tests
+        env:
+          TEST_DATABASE_URL: postgres://postgres:password@127.0.0.1:5432/rialto_test
+          RIALTO_SKIP_LIVE_TESTS: '1'
+        run: bun test __tests__/db/
+
+  e2e:
+    name: E2E (Playwright)
+    needs: change-scope
+    if: ${{ !cancelled() && (needs.change-scope.result != 'success' || needs.change-scope.outputs.code_changed == 'true') }}
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: password
+          POSTGRES_DB: rialto_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d rialto_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.5'
+      - run: bun install --frozen-lockfile
+        env:
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}
+      - name: Install Playwright Chromium
+        run: bunx playwright install --with-deps chromium
+      - name: Apply Prisma migrations
+        env:
+          DATABASE_URL: postgres://postgres:password@127.0.0.1:5432/rialto_test
+        run: bunx prisma migrate deploy
+      - name: Build production bundle
+        run: bun run build
+      # Only TEST_DATABASE_URL, never DATABASE_URL: the suite resets the
+      # database it is given.
+      - name: Run Playwright E2E suite
+        env:
+          TEST_DATABASE_URL: postgres://postgres:password@127.0.0.1:5432/rialto_test
+          RIALTO_ADMIN_TOKEN: ci-e2e-admin-secret
+          RIALTO_MASTER_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+          RIALTO_TRUST_LOCAL: 'false'
+        run: bun run test:e2e -- --retries=0
+      - name: Upload Playwright failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: |
+            playwright-report/
+            test-results/
+          if-no-files-found: ignore

@@ -19,6 +19,7 @@ import { hashToken, looksLikeAccessToken, secretsMatch } from './crypto'
 import { readEnv } from './env'
 import { GatewayError } from './ir'
 import { isLocalRequest } from './local-request'
+import { pendingWrites } from './pending-writes'
 import { type RateLimitDecision, type RateLimiter, rateLimiter } from './rate-limit'
 
 export type ClientToken = Pick<
@@ -186,9 +187,11 @@ export const createClientAuth = (deps: Partial<ClientAuthDeps> = {}): Middleware
     }
     c.set('accessToken', token)
     // Not awaited: the client should not wait on bookkeeping.
-    store.recordUse(token.id, dayjs(now()).toDate()).catch((err: unknown) => {
-      logger.error({ err, accessTokenId: token.id }, 'could not record access token use')
-    })
+    pendingWrites.track(
+      store.recordUse(token.id, dayjs(now()).toDate()).catch((err: unknown) => {
+        logger.error({ err, accessTokenId: token.id }, 'could not record access token use')
+      })
+    )
     await next()
   }
 }

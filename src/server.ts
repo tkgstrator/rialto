@@ -7,6 +7,7 @@ import { Hono, type MiddlewareHandler } from 'hono'
 import { HTTPException } from 'hono/http-exception'
 import { type AdminDeps, createAdminRoutes } from './api/admin'
 import { adminAuth, type ClientAuthEnv, createClientAuth } from './core/auth'
+import { logServerError, setRequestId } from './core/error-log'
 import { errorResponse, toGatewayError } from './core/error-response'
 import { GatewayError } from './core/ir'
 import { executeCliHarness } from './gateway/harnesses'
@@ -22,6 +23,7 @@ const accessLog: MiddlewareHandler = async (c, next) => {
   const inbound = c.req.header(REQUEST_ID_HEADER)
   const reqId = inbound !== undefined && /^[\w.-]{1,128}$/.test(inbound) ? inbound : randomUUID()
   c.header(REQUEST_ID_HEADER, reqId)
+  setRequestId(c, reqId)
   await next()
   const { status } = c.res
   const { method, path } = c.req
@@ -50,12 +52,7 @@ export const createServer = ({ clientAuth = createClientAuth(), gateway, admin }
     // Hono's own refusals (a bad static path, …) are already responses.
     if (error instanceof HTTPException) return error.getResponse()
     const gatewayError = toGatewayError(error)
-    if (gatewayError.status >= 500) {
-      logger.error(
-        { code: gatewayError.code, status: gatewayError.status, path: c.req.path, message: gatewayError.message },
-        'request failed'
-      )
-    }
+    if (gatewayError.status >= 500) logServerError(c, error, gatewayError, 'request failed')
     return errorResponse(c, gatewayError)
   })
 

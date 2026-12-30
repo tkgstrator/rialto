@@ -11,9 +11,9 @@ const CHARS_PER_TOKEN = 3.5
 // Chinese, Japanese and Korean text comes to about one token a character.
 const WIDE = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff]/g
 const TOKENS_PER_MESSAGE = 4
-const TOKENS_PER_FILE = 1_600
+export const TOKENS_PER_FILE = 1_600
 
-const countText = (text: string): number => {
+export const countText = (text: string): number => {
   const wide = text.match(WIDE)
   const wideCount = wide === null ? 0 : wide.length
   return wideCount + (text.length - wideCount) / CHARS_PER_TOKEN

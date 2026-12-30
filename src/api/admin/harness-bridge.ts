@@ -10,6 +10,7 @@ import {
   type HarnessAccount,
   type HarnessVendor,
   type HeadlessLoginVendor,
+  type LoginInstructions,
   type LoginOutcome,
   type LoginSession,
   type LoginSessionSnapshot,
@@ -50,3 +51,20 @@ export const defaultAdminHarnessService: AdminHarnessService = {
 }
 
 export const defaultAdminAccountPool: AdminAccountPool = accountPool
+
+// ---------------------------------------------------------------- views
+
+export const serializeInstructions = (instructions: LoginInstructions) => ({
+  url: instructions.url,
+  userCode: instructions.userCode === undefined ? null : instructions.userCode,
+  needsCode: instructions.needsCode
+})
+
+export const outcomeOfSnapshot = (snapshot: LoginSessionSnapshot): LoginOutcome | null => {
+  if (snapshot.status === 'succeeded') return { status: 'signed-in' }
+  if (snapshot.status === 'cancelled') return { status: 'cancelled' }
+  if (snapshot.status === 'failed') {
+    return { status: 'failed', reason: snapshot.error === undefined ? 'The sign-in was not completed' : snapshot.error }
+  }
+  return null
+}

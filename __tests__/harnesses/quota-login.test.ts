@@ -2,14 +2,12 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { AccountQuotaSchema } from '@/core/account-pool'
+import { type CredentialUpdate, saveClaudeToken, saveCredentialFile } from '@/gateway/harnesses/credentials'
 import {
-  type CredentialUpdate,
   cancelLoginSession,
   getLoginSession,
   parseLoginOutput,
   removeAccountDirectory,
-  saveClaudeToken,
-  saveCredentialFile,
   startHeadlessLogin,
   submitLoginCode
 } from '@/gateway/harnesses/login'

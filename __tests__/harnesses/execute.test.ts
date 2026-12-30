@@ -345,7 +345,7 @@ describe('concurrency', () => {
       status: 503,
       message: 'CLI harness concurrency queue saturated'
     })
-    expect(judgeFailure(error)).toEqual({ action: 'skip' })
+    expect(judgeFailure(error)).toEqual({ action: 'skip_target' })
     expect(elapsedMs).toBeLessThan(2_000)
     writeFileSync(accountFile('release'), '')
     expect((await holder).id).toBe('msg_1')

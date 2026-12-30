@@ -9,6 +9,7 @@ import path from 'node:path'
 import pino from 'pino'
 import pinoPretty from 'pino-pretty'
 import { LOG_DIR, readLoggerEnv } from '@/core/env'
+import { describeError } from '@/core/redact'
 import dayjs from '@/lib/dayjs'
 
 const env = readLoggerEnv()
@@ -129,6 +130,8 @@ export const logger = pino(
     base: null,
     messageKey: 'msg',
     redact: { paths: REDACT_PATHS, censor: '[REDACTED]' },
+    // REDACT_PATHS goes by field name; an error's text needs reading.
+    serializers: { err: (err: unknown) => (err instanceof Error ? describeError(err) : err) },
     formatters: {
       level: (label) => ({ level: label })
     },

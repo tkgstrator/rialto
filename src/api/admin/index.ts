@@ -4,10 +4,10 @@
  */
 import { type ErrorHandler, Hono, type MiddlewareHandler } from 'hono'
 import { HTTPException } from 'hono/http-exception'
+import { logServerError } from '@/core/error-log'
 import { errorResponse, toGatewayError } from '@/core/error-response'
 import { GatewayError } from '@/core/ir'
 import dayjs from '@/lib/dayjs'
-import { logger } from '@/logger'
 import { type AccountRouteDeps, createAccountRoutes, prismaAdminAccountStore } from './accounts'
 import { type AdminHarnessService, defaultAdminAccountPool, defaultAdminHarnessService } from './harness-bridge'
 import { createModelRoutes, type ModelRouteStore, prismaModelRouteStore } from './models'
@@ -52,7 +52,7 @@ const fromStore = (error: unknown): unknown => {
 const onError: ErrorHandler = (error, c) => {
   if (error instanceof HTTPException) return error.getResponse()
   const gatewayError = toGatewayError(fromStore(error))
-  if (gatewayError.status >= 500) logger.error({ err: error, path: c.req.path }, 'admin request failed')
+  if (gatewayError.status >= 500) logServerError(c, error, gatewayError, 'admin request failed')
   return errorResponse(c, gatewayError)
 }
 

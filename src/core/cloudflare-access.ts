@@ -27,6 +27,7 @@ import { LRUCache } from 'lru-cache'
 import { z } from 'zod'
 
 const JWKS_TTL_MS = 60 * 60 * 1000
+const JWKS_REFRESH_INTERVAL_MS = 30 * 1000
 
 const JwkSchema = z.object({
   kid: z.string().nonempty(),
@@ -89,13 +90,7 @@ export function readAccessConfig(): AccessConfig | null {
 
 const jwksCache = new LRUCache<string, Map<string, string>>({ max: 4, ttl: JWKS_TTL_MS })
 
-// kid -> PEM. Cached for an hour: Cloudflare rotates signing keys, and
-// re-fetching per request would put an outbound call in front of every
-// admin API call.
-async function loadKeys(teamDomain: string): Promise<Map<string, string>> {
-  const cached = jwksCache.get(teamDomain)
-  if (cached !== undefined) return cached
-
+async function fetchKeys(teamDomain: string): Promise<Map<string, string>> {
   const res = await fetch(`https://${teamDomain}/cdn-cgi/access/certs`, {
     signal: AbortSignal.timeout(5000)
   })
@@ -115,6 +110,39 @@ async function loadKeys(teamDomain: string): Promise<Map<string, string>> {
   }
   jwksCache.set(teamDomain, keys)
   return keys
+}
+
+const inFlight = new Map<string, Promise<Map<string, string>>>()
+
+// The admin UI sends several requests at once; they share one fetch.
+function fetchKeysOnce(teamDomain: string): Promise<Map<string, string>> {
+  const existing = inFlight.get(teamDomain)
+  if (existing !== undefined) return existing
+  const started = fetchKeys(teamDomain).finally(() => inFlight.delete(teamDomain))
+  inFlight.set(teamDomain, started)
+  return started
+}
+
+const recentRefreshes = new LRUCache<string, true>({ max: 4, ttl: JWKS_REFRESH_INTERVAL_MS })
+
+/**
+ * kid -> PEM. Cached for an hour, so that no admin call waits on Cloudflare.
+ *
+ * A key id the cache does not have usually means the keys were rotated, so
+ * they are fetched again rather than locking the operator out for the rest
+ * of the hour. The key id comes from an unverified header, though: without a
+ * limit, anyone could make every request fetch.
+ */
+async function findKey(teamDomain: string, kid: string): Promise<string | undefined> {
+  const cached = jwksCache.get(teamDomain)
+  if (cached === undefined) return (await fetchKeysOnce(teamDomain)).get(kid)
+  const pem = cached.get(kid)
+  if (pem !== undefined) return pem
+  const running = inFlight.get(teamDomain)
+  if (running !== undefined) return (await running).get(kid)
+  if (recentRefreshes.has(teamDomain)) return undefined
+  recentRefreshes.set(teamDomain, true)
+  return (await fetchKeysOnce(teamDomain)).get(kid)
 }
 
 const b64urlToBuffer = (value: string): Buffer => Buffer.from(value, 'base64url')
@@ -150,9 +178,7 @@ export async function verifyAccessJwt(assertion: string, config: AccessConfig): 
   const header = HeaderSchema.safeParse(decodeSegment(encodedHeader))
   if (!header.success) return null
 
-  const keys = await loadKeys(config.teamDomain).catch(() => null)
-  if (keys === null) return null
-  const pem = keys.get(header.data.kid)
+  const pem = await findKey(config.teamDomain, header.data.kid).catch(() => undefined)
   if (pem === undefined) return null
 
   const verifier = createVerify('RSA-SHA256')

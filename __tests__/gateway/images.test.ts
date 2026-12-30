@@ -149,7 +149,7 @@ describe('Gemini', () => {
 
   test('n > 1 partial 429 preserves completed images and only retries the missing count on failover', async () => {
     const counts = { one: 0, two: 0 }
-    const { post, rows, logs } = setup('gemini', 'gemini-3-pro-image', ({ headers }) => {
+    const { post, rows, logs, recorded } = setup('gemini', 'gemini-3-pro-image', ({ headers }) => {
       if (headers.get('x-goog-api-key') === 'secret-of-one') {
         counts.one += 1
         if (counts.one === 3) {
@@ -170,8 +170,48 @@ describe('Gemini', () => {
     expect(body.usage).toEqual({ input_tokens: 15, output_tokens: 300, total_tokens: 315 })
     expect(counts).toEqual({ one: 3, two: 1 })
     expect(rows.get('one')?.cooldownUntil).not.toBeNull()
-    expect(logs[0]).toMatchObject({ accountId: 'two', failoverCount: 1, outputTokens: 300, status: 200 })
+    // Each account's entry holds what was spent on it; together they are the total.
+    expect(logs).toHaveLength(2)
+    expect(logs[0]).toMatchObject({
+      accountId: 'one',
+      failoverCount: 0,
+      inputTokens: 10,
+      outputTokens: 200,
+      status: 429,
+      errorCode: 'upstream_rate_limited'
+    })
+    expect(logs[1]).toMatchObject({ accountId: 'two', failoverCount: 1, outputTokens: 100, status: 200 })
+    expect(recorded.map(({ tokens }) => tokens)).toEqual([210, 105])
   })
+})
+
+test('images made before every account failed are still accounted for', async () => {
+  const count = { calls: 0 }
+  const { post, logs, recorded } = setup('gemini', 'gemini-3-pro-image', () => {
+    count.calls += 1
+    return count.calls === 1
+      ? geminiImage()
+      : Response.json({ error: { code: 429, message: 'Quota' } }, { status: 429 })
+  })
+  expect((await post('/v1/images/generations', { ...PROMPT, n: 2 })).status).toBe(429)
+  expect(logs.map(({ accountId, status, outputTokens }) => ({ accountId, status, outputTokens }))).toEqual([
+    { accountId: 'one', status: 429, outputTokens: 100 },
+    { accountId: 'two', status: 429, outputTokens: undefined }
+  ])
+  expect(recorded).toEqual([{ tokenId: 'token-1', tokens: 105 }])
+})
+
+test('a refusal in words costs what it cost', async () => {
+  const { post, logs, recorded } = setup('gemini', 'gemini-3-pro-image', () =>
+    Response.json({
+      candidates: [{ content: { parts: [{ text: 'I cannot draw that.' }] } }],
+      usageMetadata: { promptTokenCount: 5, candidatesTokenCount: 8 }
+    })
+  )
+  expect((await post('/v1/images/generations', PROMPT)).status).toBe(400)
+  expect(logs).toHaveLength(1)
+  expect(logs[0]).toMatchObject({ status: 400, errorCode: 'invalid_request', outputTokens: 8 })
+  expect(recorded).toEqual([{ tokenId: 'token-1', tokens: 13 }])
 })
 
 test('chat and image models are not mixed up, including Gemini generateContent on OpenAI image routes', async () => {

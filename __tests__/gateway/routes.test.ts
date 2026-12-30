@@ -257,3 +257,26 @@ test('Responses to an OpenAI-compatible server, streaming', async () => {
     body: { stream_options: { include_usage: true } }
   })
 })
+
+test('a model id with control characters is refused before the database sees it', async () => {
+  const looked: string[] = []
+  const { app } = createGateway({
+    accounts: [],
+    routes: [],
+    deps: {
+      store: {
+        findRoute: async (name) => {
+          looked.push(name)
+          return null
+        },
+        listEnabledRoutes: async () => [],
+        saveLog: async () => undefined
+      }
+    }
+  })
+  for (const path of ['/v1/models/gpt%00', '/v1/models/a%0Ab', '/v1beta/models/gpt%00']) {
+    expect((await app.request(path)).status).toBe(400)
+  }
+  expect(looked).toEqual([])
+  expect((await app.request('/v1/models/gpt')).status).toBe(404)
+})

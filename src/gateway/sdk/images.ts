@@ -11,12 +11,15 @@ import {
   type CanonicalImageRequest,
   type CanonicalImageResponse,
   type CanonicalUsage,
-  GatewayError
+  GatewayError,
+  totalTokens
 } from '@/core/ir'
 import type { Account } from '@/generated/prisma/client'
 import dayjs from '@/lib/dayjs'
 import { apiKeyOf, baseUrlOf } from './account'
+import { BilledError } from './billed-error'
 import { toUpstreamError } from './errors'
+import { asFetch, fetchFor } from './upstream-fetch'
 
 export interface ImageExecutorArgs {
   account: Account
@@ -32,16 +35,16 @@ export interface PartialImageResult {
   usage: CanonicalUsage
 }
 
-/** Carried out of a parallel batch so failover only regenerates what failed. */
-export class PartialImageError extends GatewayError {
-  readonly partial: PartialImageResult
+/**
+ * Carried out of a parallel batch so failover only regenerates what failed.
+ * Its usage is that of the calls that did succeed.
+ */
+export class PartialImageError extends BilledError {
+  readonly images: CanonicalImage[]
 
-  constructor(error: GatewayError, partial: PartialImageResult) {
-    super(error.code, error.message, {
-      cause: error.cause === undefined ? error : error.cause,
-      retryAfterSeconds: error.retryAfterSeconds
-    })
-    this.partial = partial
+  constructor(error: GatewayError, { images, usage }: PartialImageResult) {
+    super(error, usage)
+    this.images = images
   }
 }
 
@@ -91,6 +94,7 @@ const openaiImages = async ({ account, upstreamModel, request, signal }: ImageEx
     // Explicit, or the SDK takes them from the environment.
     organization: null,
     project: null,
+    fetch: asFetch(fetchFor(account)),
     // The router's next account is a better retry than the same one.
     maxRetries: 0,
     // Never reached: executeSdkImage gives up first.
@@ -181,6 +185,7 @@ const googleClient = (account: Account): GoogleGenAI => {
     httpOptions: {
       baseUrl: version === null ? url : url.slice(0, -version[0].length),
       apiVersion: version === null ? 'v1beta' : version[1],
+      fetch: asFetch(fetchFor(account)),
       retryOptions: { attempts: 1 }
     }
   })
@@ -248,7 +253,8 @@ const withGeminiImage = async ({ account, upstreamModel, request, signal }: Imag
     if (images.length >= request.n) {
       return { model: upstreamModel, createdAtMs: dayjs().valueOf(), images: images.slice(0, request.n), usage }
     }
-    if (images.length > 0) {
+    // Nothing to keep, perhaps, but a call that succeeded was still billed.
+    if (images.length > 0 || totalTokens(usage) > 0) {
       throw new PartialImageError(
         new GatewayError('upstream_error', 'Partial image batch failed.', { cause: failures[0] }),
         { images, usage }
@@ -257,7 +263,10 @@ const withGeminiImage = async ({ account, upstreamModel, request, signal }: Imag
     throw failures[0]
   }
   // When it declines, the model says why in words.
-  if (images.length === 0) throw noImage(parts.map(({ text }) => (text === undefined ? '' : text)).join(' '))
+  if (images.length === 0) {
+    const words = parts.map(({ text }) => (text === undefined ? '' : text)).join(' ')
+    throw new PartialImageError(noImage(words), { images, usage })
+  }
   return { model: upstreamModel, createdAtMs: dayjs().valueOf(), images, usage }
 }
 
@@ -280,9 +289,10 @@ const generateWith = (args: ImageExecutorArgs): Promise<CanonicalImageResponse> 
 const connectionError = (error: unknown, client: AbortSignal, timeout: AbortSignal): unknown => {
   if (client.aborted) return new DOMException('The client closed the request', 'AbortError')
   if (timeout.aborted) return new DOMException('The upstream took too long', 'TimeoutError')
-  return error instanceof OpenAI.APIConnectionError
-    ? new GatewayError('upstream_error', 'The upstream could not be reached.', { cause: error })
-    : error
+  if (!(error instanceof OpenAI.APIConnectionError)) return error
+  // Refused by our own fetch, which says more than "connection error".
+  if (error.cause instanceof GatewayError) return error.cause
+  return new GatewayError('upstream_error', 'The upstream could not be reached.', { cause: error })
 }
 
 export const executeSdkImage: ImageExecutor = async (args) => {
@@ -292,7 +302,7 @@ export const executeSdkImage: ImageExecutor = async (args) => {
   } catch (error) {
     if (error instanceof PartialImageError) {
       const converted = toUpstreamError(connectionError(error.cause, args.signal, timeout))
-      throw new PartialImageError(converted, error.partial)
+      throw new PartialImageError(converted, error)
     }
     throw toUpstreamError(connectionError(error, args.signal, timeout))
   }

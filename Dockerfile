@@ -159,9 +159,24 @@ COPY --from=builder /app/src/generated ./src/generated
 COPY entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 RUN chmod +x /usr/local/bin/docker-entrypoint.sh
 
+# Installed without scripts, Prisma would download its schema engine into
+# node_modules on the first start, where the user below may not write.
+RUN bunx prisma version
+
+# The server handles requests from the network and starts CLIs on behalf of
+# clients, neither of which needs root. A new named volume takes its owner
+# from /data below. A fixed id, so that a bind mount can be given to it from
+# the host: chown -R 10001:10001 <directory>
+RUN groupadd --gid 10001 rialto \
+    && useradd --uid 10001 --gid rialto --create-home --shell /usr/sbin/nologin rialto \
+    && install -d -o rialto -g rialto -m 0700 /data
+
 # Holds the CLIs' sign-ins (accounts/<vendor>/<account id>). Without a volume
-# here every account has to sign in again after each update.
+# here every account has to sign in again after each update. Declared after
+# the chown above, or a new volume would belong to root.
 VOLUME /data
+
+USER rialto
 
 EXPOSE 3456
 

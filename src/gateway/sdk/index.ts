@@ -1,4 +1,5 @@
 export { isSdkVendor, SDK_VENDORS, type SdkVendor } from './account'
+export { BilledError } from './billed-error'
 export {
   type ChatExecutor,
   type ChatExecutorArgs,
@@ -16,4 +17,4 @@ export {
   PartialImageError,
   type PartialImageResult
 } from './images'
-export { isStream, type OpenStream, openStream, readStream } from './stream'
+export { isFailedFinish, isStream, type OpenStream, openStream, readStream } from './stream'

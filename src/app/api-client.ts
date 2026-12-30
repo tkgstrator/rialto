@@ -7,7 +7,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { z } from 'zod'
-import type { AccountCreateInput, AccountPatchInput, CredentialsInput } from '@/api/admin/accounts'
+import type { AccountCreateInput, AccountPatchInput, CredentialsInput } from '@/api/admin/account-schemas'
 import type { ModelCreateInput, ModelPatchInput } from '@/api/admin/models'
 import type { TokenCreateInput, TokenPatchInput } from '@/api/admin/tokens'
 import {

@@ -115,6 +115,7 @@ const runProbe = async (account: HarnessAccount, signal: AbortSignal | undefined
     const timeout = AbortSignal.timeout(PROBE_TIMEOUT_MS)
     return runHarnessCommand({
       vendor,
+      accountId: account.id,
       args,
       env,
       signal: signal === undefined ? timeout : AbortSignal.any([signal, timeout])

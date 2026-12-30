@@ -8,7 +8,8 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import type { SharedV4Warning } from '@ai-sdk/provider'
 import type { CanonicalChatRequest, CanonicalChatResponse, CanonicalStreamEvent } from '@/core/ir'
-import { GatewayError } from '@/core/ir'
+import { GatewayError, NotDispatchedError } from '@/core/ir'
+import { pendingWrites } from '@/core/pending-writes'
 import dayjs from '@/lib/dayjs'
 import { logger } from '@/logger'
 import { agyAdapter } from './agy'
@@ -24,7 +25,8 @@ import {
   prepareAccount,
   queueTimeoutMs,
   runHarnessCommand,
-  startHarnessProcess
+  startHarnessProcess,
+  type Workspace
 } from './runner'
 import {
   HARNESS_VENDORS,
@@ -35,8 +37,11 @@ import {
   harnessVendorOf
 } from './types'
 
+export { assertNotClosing, deleteUnderLock, withAccountLock } from './account-lock'
+export { saveClaudeToken, saveCredentialFile } from './credentials'
 export {
   cancelLoginSession,
+  endLoginSession,
   getLoginSession,
   type HeadlessLoginVendor,
   type LoginInstructions,
@@ -45,12 +50,11 @@ export {
   type LoginSessionSnapshot,
   type LoginSessionStatus,
   removeAccountDirectory,
-  saveClaudeToken,
-  saveCredentialFile,
   startHeadlessLogin,
   submitLoginCode
 } from './login'
 export { probeAccountQuota, type QuotaCollector, startQuotaCollector } from './quota'
+export { stopHarnessProcesses } from './runner'
 export type { HarnessAccount, HarnessVendor } from './types'
 
 const ADAPTERS: Record<HarnessVendor, HarnessAdapter> = {
@@ -167,6 +171,16 @@ const cleanUp = async (
   }
 }
 
+/** Without a process there is no exit to clean up after. */
+const startOrRemove = async (start: () => HarnessProcess, { remove }: Workspace): Promise<HarnessProcess> => {
+  try {
+    return start()
+  } catch (error) {
+    await remove()
+    throw error
+  }
+}
+
 const startRun = async (input: CliHarnessInput): Promise<AsyncGenerator<CanonicalStreamEvent, void, void>> => {
   const { account, upstreamModel, request } = input
   const vendor = harnessVendorOf(account.vendor)
@@ -180,24 +194,29 @@ const startRun = async (input: CliHarnessInput): Promise<AsyncGenerator<Canonica
     const limits = limitsOf(input.signal, executionTimeoutMs)
     const workspace = await createWorkspace(adapter.systemPromptVia === 'file' ? systemPrompt : undefined)
     const { cwd, systemPromptFile } = workspace
-    const { args, stdin } = adapter.buildCommand({
-      upstreamModel,
-      cwd,
-      userPrompt,
-      systemPrompt,
-      systemPromptFile,
-      reasoning: request.reasoning
-    })
-    const child = startHarnessProcess({ vendor, args, env, cwd, stdin, signal: limits.signal })
+    const start = (): HarnessProcess => {
+      if (input.signal?.aborted === true) throw new NotDispatchedError()
+      const { args, stdin } = adapter.buildCommand({
+        upstreamModel,
+        cwd,
+        userPrompt,
+        systemPrompt,
+        systemPromptFile,
+        reasoning: request.reasoning
+      })
+      return startHarnessProcess({ vendor, accountId: account.id, args, env, cwd, stdin, signal: limits.signal })
+    }
+    const child = await startOrRemove(start, workspace)
     const parser = adapter.createParser()
     // Tied to the process rather than to the reader: a stream that nobody
     // finishes reading must not keep its slot.
-    child.exited.then(() => {
+    const cleanedUp = child.exited.then(() => {
       release()
       const sessionId = parser.sessionId()
       const leftovers = sessionId === undefined || adapter.leftovers === undefined ? [] : adapter.leftovers(sessionId)
       return cleanUp(accountDir, leftovers, workspace.remove)
     })
+    pendingWrites.track(cleanedUp)
     return readEvents(child, parser, limits)
   } catch (error) {
     release()

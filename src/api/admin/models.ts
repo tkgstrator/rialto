@@ -10,7 +10,8 @@ import { bareModelName } from '@/core/auth'
 import { GatewayError } from '@/core/ir'
 import { getPrismaClient } from '@/db/client'
 import type { ModelRoute, ModelRouteTarget, Prisma, Vendor } from '@/generated/prisma/client'
-import { type AdminAccountStore, PrioritySchema } from './accounts'
+import { PrioritySchema } from './account-schemas'
+import type { AdminAccountStore } from './accounts'
 import { found, isUniqueViolation, parseBody } from './tokens'
 
 // --------------------------------------------------------------- schemas

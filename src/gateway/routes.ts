@@ -8,11 +8,20 @@
 import { randomUUID } from 'node:crypto'
 import { type Context, Hono } from 'hono'
 import { type ClientAuthEnv, isModelAllowed } from '@/core/auth'
-import { type CanonicalChatRequest, type CanonicalImageRequest, GatewayError } from '@/core/ir'
+import { logServerError } from '@/core/error-log'
+import { toGatewayError } from '@/core/error-response'
+import {
+  type CanonicalChatRequest,
+  type CanonicalImageRequest,
+  type CanonicalStreamEvent,
+  GatewayError
+} from '@/core/ir'
+import { pendingWrites } from '@/core/pending-writes'
 import type { ModelRoute } from '@/generated/prisma/client'
 import dayjs from '@/lib/dayjs'
-import { createGatewayRouter, type GatewayDeps, type GatewayRouter } from './router'
-import { bareModelName } from './router-helpers'
+import { type ChatAnswer, createGatewayRouter, type GatewayDeps, type GatewayRouter } from './router'
+import { canonicalModelName } from './router-helpers'
+import { DEFAULT_KEEP_ALIVE_MS, jsonArrayResponse, sse, sseResponse, within } from './sse'
 import {
   anthropicEncoder,
   type ChatEncoder,
@@ -29,11 +38,20 @@ import {
   estimateTokens,
   geminiEncoder,
   openaiChatEncoder,
-  openaiResponsesEncoder,
-  type SseFrame
+  openaiResponsesEncoder
 } from './transformers'
 
-export type GatewayRouteDeps = Partial<GatewayDeps>
+interface StreamTiming {
+  /** How long a stream may be silent before a comment is sent. */
+  keepAliveMs?: number
+  /**
+   * How long an SSE client waits for the first output before its answer is
+   * begun without one. Until then a failure still has a status of its own.
+   */
+  graceMs?: number
+}
+
+export interface GatewayRouteDeps extends Partial<GatewayDeps>, StreamTiming {}
 
 type ClientContext = Context<ClientAuthEnv>
 
@@ -65,25 +83,6 @@ const requireModel = (c: ClientContext, model: string): void => {
 
 // ----------------------------------------------------------- streaming
 
-const sse = ({ event, data }: SseFrame): string => {
-  const name = event === undefined ? '' : `event: ${event}\n`
-  return `${name}data: ${data === '[DONE]' ? data : JSON.stringify(data)}\n\n`
-}
-
-async function* sseChunks(frames: AsyncIterable<SseFrame>): AsyncGenerator<string> {
-  for await (const frame of frames) yield sse(frame)
-}
-
-/** Gemini without `alt=sse`: one JSON array, written as it grows. */
-async function* jsonArrayChunks(frames: AsyncIterable<SseFrame>): AsyncGenerator<string> {
-  const state = { separator: '[' }
-  for await (const { data } of frames) {
-    yield `${state.separator}${JSON.stringify(data)}`
-    state.separator = ',\r\n'
-  }
-  yield state.separator === '[' ? '[]' : ']'
-}
-
 const isBunServer = (env: unknown): env is { timeout: (request: Request, seconds: number) => void } =>
   typeof env === 'object' && env !== null && 'timeout' in env && typeof env.timeout === 'function'
 
@@ -96,28 +95,9 @@ const allowSilence = (c: ClientContext): void => {
   if (isBunServer(env)) env.timeout(c.req.raw, 0)
 }
 
-const streamResponse = (chunks: AsyncGenerator<string>, contentType: string): Response => {
-  const encoder = new TextEncoder()
-  const body = new ReadableStream<Uint8Array>({
-    pull: async (controller) => {
-      const next = await chunks.next()
-      if (next.done === true) controller.close()
-      else controller.enqueue(encoder.encode(next.value))
-    },
-    // The client left. Reaches the router, which ends the upstream request.
-    cancel: async () => {
-      await chunks.return(undefined)
-    }
-  })
-  return new Response(body, {
-    // Proxies that buffer would hold the answer back until it is complete.
-    headers: { 'content-type': contentType, 'cache-control': 'no-cache', 'x-accel-buffering': 'no' }
-  })
-}
-
 // ---------------------------------------------------------------- chat
 
-interface ChatCall {
+interface ChatCall extends StreamTiming {
   request: CanonicalChatRequest
   body: unknown
   encoder: ChatEncoder
@@ -125,24 +105,55 @@ interface ChatCall {
   asJsonArray?: boolean
 }
 
+type StreamAnswer = Extract<ChatAnswer, { type: 'stream' }>
+
+const requireStream = (answer: ChatAnswer): StreamAnswer => {
+  if (answer.type === 'stream') return answer
+  throw new GatewayError('internal_error', 'The upstream did not stream its answer.')
+}
+
+async function* failedStream(error: GatewayError): AsyncGenerator<CanonicalStreamEvent> {
+  yield { type: 'error', error }
+}
+
 const answerChat = async (c: ClientContext, router: GatewayRouter, call: ChatCall): Promise<Response> => {
-  const { request, body, encoder, asJsonArray = false } = call
+  const { request, body, encoder, asJsonArray = false, keepAliveMs, graceMs = DEFAULT_KEEP_ALIVE_MS } = call
   requireModel(c, request.model)
   allowSilence(c)
-  const answer = await router.chat(request, { token: c.get('accessToken'), signal: c.req.raw.signal })
-  const context: EncodeContext = {
+  // The request's own signal need not fire when the body is cancelled.
+  const client = new AbortController()
+  const signal = AbortSignal.any([c.req.raw.signal, client.signal])
+  const onCancel = (): void => client.abort(new DOMException('The client closed the request', 'AbortError'))
+  const contextFor = (model: string): EncodeContext => ({
     request,
     body,
     path: c.req.path,
     id: randomUUID().replaceAll('-', ''),
-    model: answer.model,
+    model,
     createdAtMs: dayjs().valueOf()
+  })
+  const framesOf = ({ model, events }: Pick<StreamAnswer, 'model' | 'events'>) =>
+    encoder.encodeStream(events, contextFor(model))
+
+  const pending = router.chat(request, { token: c.get('accessToken'), signal })
+  // JSON has no comments, so only an SSE answer can begin before the model does.
+  const answer = request.stream && !asJsonArray ? await within(pending, graceMs) : await pending
+  if (answer === null) {
+    // The handler is done from here on, and a shutdown would not wait for it.
+    pendingWrites.track(pending)
+    const late = async function* () {
+      const settled = await pending.then(requireStream).catch((error: unknown) => {
+        const shown = toGatewayError(error)
+        if (shown.status >= 500 && !signal.aborted) logServerError(c, error, shown, 'request failed')
+        return { model: request.model, events: failedStream(shown) }
+      })
+      yield* framesOf(settled)
+    }
+    return sseResponse(late(), { onCancel, keepAliveMs, isOverdue: true })
   }
-  if (answer.type === 'response') return c.json(encoder.encodeResponse(answer.response, context))
-  const frames = encoder.encodeStream(answer.events, context)
-  return asJsonArray
-    ? streamResponse(jsonArrayChunks(frames), 'application/json')
-    : streamResponse(sseChunks(frames), 'text/event-stream')
+  if (answer.type === 'response') return c.json(encoder.encodeResponse(answer.response, contextFor(answer.model)))
+  const frames = framesOf(answer)
+  return asJsonArray ? jsonArrayResponse(frames, onCancel) : sseResponse(frames, { onCancel, keepAliveMs })
 }
 
 const answerImage = async (
@@ -166,7 +177,7 @@ const allowedModels = async (c: ClientContext, router: GatewayRouter): Promise<M
 }
 
 const findAllowedModel = async (c: ClientContext, router: GatewayRouter, rawId: string): Promise<ModelRoute> => {
-  const id = bareModelName(rawId)
+  const id = canonicalModelName(rawId)
   const token = c.get('accessToken')
   if (!isModelAllowed(token, id)) {
     throw new GatewayError('model_not_found', `The model ${rawId} does not exist or is not enabled.`)
@@ -223,14 +234,19 @@ const geminiModelList = (routes: ModelRoute[]) => ({
 
 // -------------------------------------------------------------- routes
 
+// Names may hold slashes. Not `.+`, which a line break would get past.
+const MODEL_PATH = '/models/:id{[\\s\\S]+}'
+
 export const createV1Routes = (deps: GatewayRouteDeps = {}): Hono<ClientAuthEnv> => {
-  const router = createGatewayRouter(deps)
+  const { keepAliveMs, graceMs, ...gateway } = deps
+  const timing: StreamTiming = { keepAliveMs, graceMs }
+  const router = createGatewayRouter(gateway)
   const app = new Hono<ClientAuthEnv>()
 
   app.post('/messages', async (c) => {
     const body = await readJson(c)
     const request = decodeAnthropicRequest(body, { beta: c.req.header('anthropic-beta') })
-    return answerChat(c, router, { request, body, encoder: anthropicEncoder })
+    return answerChat(c, router, { request, body, encoder: anthropicEncoder, ...timing })
   })
 
   app.post('/messages/count_tokens', async (c) => {
@@ -241,12 +257,22 @@ export const createV1Routes = (deps: GatewayRouteDeps = {}): Hono<ClientAuthEnv>
 
   app.post('/chat/completions', async (c) => {
     const body = await readJson(c)
-    return answerChat(c, router, { request: decodeOpenAIChatRequest(body), body, encoder: openaiChatEncoder })
+    return answerChat(c, router, {
+      request: decodeOpenAIChatRequest(body),
+      body,
+      encoder: openaiChatEncoder,
+      ...timing
+    })
   })
 
   app.post('/responses', async (c) => {
     const body = await readJson(c)
-    return answerChat(c, router, { request: decodeOpenAIResponsesRequest(body), body, encoder: openaiResponsesEncoder })
+    return answerChat(c, router, {
+      request: decodeOpenAIResponsesRequest(body),
+      body,
+      encoder: openaiResponsesEncoder,
+      ...timing
+    })
   })
 
   app.post('/images/generations', async (c) => answerImage(c, router, decodeImageGenerationRequest(await readJson(c))))
@@ -260,7 +286,7 @@ export const createV1Routes = (deps: GatewayRouteDeps = {}): Hono<ClientAuthEnv>
     return c.json(isAnthropic ? anthropicModelList(routes) : openaiModelList(routes))
   })
 
-  app.get('/models/:id{.+}', async (c) => {
+  app.get(MODEL_PATH, async (c) => {
     const found = await findAllowedModel(c, router, c.req.param('id'))
     const isAnthropic = c.req.header('anthropic-version') !== undefined
     return c.json(isAnthropic ? anthropicModel(found) : openaiModel(found))
@@ -276,12 +302,14 @@ const splitAction = (value: string): { model: string; action: string } => {
 }
 
 export const createV1BetaRoutes = (deps: GatewayRouteDeps = {}): Hono<ClientAuthEnv> => {
-  const router = createGatewayRouter(deps)
+  const { keepAliveMs, graceMs, ...gateway } = deps
+  const timing: StreamTiming = { keepAliveMs, graceMs }
+  const router = createGatewayRouter(gateway)
   const app = new Hono<ClientAuthEnv>()
 
   app.get('/models', async (c) => c.json(geminiModelList(await allowedModels(c, router))))
 
-  app.get('/models/:id{.+}', async (c) => c.json(geminiModel(await findAllowedModel(c, router, c.req.param('id')))))
+  app.get(MODEL_PATH, async (c) => c.json(geminiModel(await findAllowedModel(c, router, c.req.param('id')))))
 
   app.post('/models/:modelAndAction', async (c) => {
     const { model, action } = splitAction(c.req.param('modelAndAction'))
@@ -296,7 +324,7 @@ export const createV1BetaRoutes = (deps: GatewayRouteDeps = {}): Hono<ClientAuth
       return c.json({ totalTokens: estimateTokens(request) })
     }
     const asJsonArray = c.req.query('alt') !== 'sse'
-    return answerChat(c, router, { request, body, encoder: geminiEncoder, asJsonArray })
+    return answerChat(c, router, { request, body, encoder: geminiEncoder, asJsonArray, ...timing })
   })
 
   return app

@@ -5,13 +5,14 @@ import {
   type CanonicalStreamEvent,
   GatewayError
 } from '@/core/ir'
+import { BilledError } from './billed-error'
 import { toUpstreamError } from './errors'
 
 export const isStream = (
   value: CanonicalChatResponse | AsyncIterable<CanonicalStreamEvent>
 ): value is AsyncIterable<CanonicalStreamEvent> => Symbol.asyncIterator in value
 
-const isFailedFinish = (unified: CanonicalFinishReason['unified']): boolean =>
+export const isFailedFinish = (unified: CanonicalFinishReason['unified']): boolean =>
   unified === 'interrupted' || unified === 'error'
 
 // Once one of these is on its way to the client there is no going back to
@@ -46,7 +47,8 @@ export const openStream = async (events: AsyncIterable<CanonicalStreamEvent>): P
     }
     if (next.value.type === 'finish' && isFailedFinish(next.value.finishReason.unified)) {
       await rest.return?.()
-      throw new GatewayError('upstream_error', 'Upstream stream interrupted before response started')
+      const error = new GatewayError('upstream_error', 'Upstream stream interrupted before response started')
+      throw new BilledError(error, next.value.usage)
     }
     buffered.push(next.value)
     if (COMMITTING.has(next.value.type)) return { buffered, rest }
@@ -69,10 +71,11 @@ export async function* readStream({ buffered, rest }: OpenStream): AsyncGenerato
         return
       }
       if (next.value.type === 'finish' && isFailedFinish(next.value.finishReason.unified)) {
-        yield {
-          type: 'error',
-          error: new GatewayError('upstream_error', 'The upstream stream was interrupted before the answer completed.')
-        }
+        const error = new GatewayError(
+          'upstream_error',
+          'The upstream stream was interrupted before the answer completed.'
+        )
+        yield { type: 'error', error: new BilledError(error, next.value.usage) }
         return
       }
       yield next.value

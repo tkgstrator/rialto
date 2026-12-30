@@ -11,6 +11,7 @@ import { getPrismaClient } from '@/db/client'
 import type { Account, Vendor } from '@/generated/prisma/client'
 import dayjs from '@/lib/dayjs'
 import { logger } from '@/logger'
+import { pendingWrites } from './pending-writes'
 
 export { type AccountErrorInfo, classifyAccountError, isRetryableError } from './account-errors'
 
@@ -181,6 +182,7 @@ export const createAccountPool = (store: AccountStore, now: () => number = () =>
     state.writes = state.writes.then(write).catch((err: unknown) => {
       logger.error({ err, accountId }, 'could not save account state; it holds until the next restart')
     })
+    pendingWrites.track(state.writes)
     return state.writes
   }
 
