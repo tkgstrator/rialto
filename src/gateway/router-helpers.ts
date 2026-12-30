@@ -1,6 +1,8 @@
 /**
  * Route planning, target filtering, and request-log recording for the router.
  */
+import { randomUUID } from 'node:crypto'
+import timers from 'node:timers/promises'
 import type { ClientToken } from '@/core/auth'
 import { readEnv } from '@/core/env'
 import {
@@ -13,6 +15,7 @@ import {
 import { bareModelName } from '@/core/model-name'
 import { pendingWrites } from '@/core/pending-writes'
 import type { RateLimiter } from '@/core/rate-limit'
+import { compareTargets } from '@/core/target-order'
 import { isApiKeyVendor, VENDORS } from '@/core/vendors'
 import type { Account, Modality, ModelRoute, ModelRouteTarget, Prisma } from '@/generated/prisma/client'
 import { logger } from '@/logger'
@@ -24,6 +27,7 @@ export type RequestLogEntry = Prisma.RequestLogCreateManyInput
 export interface GatewayStore {
   findRoute: (modelName: string) => Promise<RouteWithTargets | null>
   listEnabledRoutes: () => Promise<ModelRoute[]>
+  /** May be called again with the same entry, which must not be counted twice. */
   saveLog: (entry: RequestLogEntry) => Promise<void>
 }
 
@@ -36,7 +40,7 @@ export interface Plan {
 }
 
 const enabledTargets = (route: RouteWithTargets): Target[] =>
-  route.targets.filter(({ enabled }) => enabled).sort((a, b) => a.priority - b.priority)
+  route.targets.filter(({ enabled }) => enabled).sort(compareTargets)
 
 const noSuchModel = (model: string): GatewayError =>
   new GatewayError('model_not_found', `The model ${model} does not exist or is not enabled.`)
@@ -212,14 +216,33 @@ const costOf = (route: ModelRoute | null, usage: CanonicalUsage): number | null 
 interface RecorderDeps {
   store: Pick<GatewayStore, 'saveLog'>
   limiter: Pick<RateLimiter, 'recordTokens'>
+  saveRetryDelaysMs?: readonly number[]
   now: () => number
+}
+
+// Long enough for a dropped connection to be replaced, and short enough not
+// to hold up a shutdown.
+const SAVE_RETRY_DELAYS_MS: readonly number[] = [50, 150]
+
+const saveWithRetries = async (save: () => Promise<void>, delaysMs: readonly number[]): Promise<void> => {
+  try {
+    await save()
+  } catch (error) {
+    if (delaysMs.length === 0) throw error
+    await timers.setTimeout(delaysMs[0])
+    await saveWithRetries(save, delaysMs.slice(1))
+  }
 }
 
 /**
  * `isTerminal` is false for a billed attempt that another one follows. Each
  * request has exactly one terminal entry, by which requests are counted.
  */
-export const createRecorder = ({ store, limiter, now }: RecorderDeps, call: Call, route: ModelRoute | null) => {
+export const createRecorder = (
+  { store, limiter, now, saveRetryDelaysMs = SAVE_RETRY_DELAYS_MS }: RecorderDeps,
+  call: Call,
+  route: ModelRoute | null
+) => {
   return (
     { target, account, failoverCount }: Attempt,
     { status, errorCode, usage, isEstimated }: Outcome,
@@ -230,6 +253,8 @@ export const createRecorder = ({ store, limiter, now }: RecorderDeps, call: Call
     const isUnpriced = isEstimated === true && (call.modality === 'image' || route?.modality === 'image')
     if (usage !== undefined) limiter.recordTokens(call.token.id, totalTokens(usage))
     const entry: RequestLogEntry = {
+      // Set here, so that every attempt to save it is about the same row.
+      id: randomUUID(),
       accessTokenId: call.token.id,
       accountId: account === null ? null : account.id,
       vendor: target.vendor,
@@ -253,8 +278,9 @@ export const createRecorder = ({ store, limiter, now }: RecorderDeps, call: Call
     // Not awaited: an answer must not wait for, or fail on, its log line.
     // Tracked, so that a shutdown does wait for it.
     pendingWrites.track(
-      store.saveLog(entry).catch((err: unknown) => {
-        logger.error({ err, requestedModel: call.model }, 'could not save a request log entry')
+      saveWithRetries(() => store.saveLog(entry), saveRetryDelaysMs).catch((err: unknown) => {
+        // In full: this line is then the only record of what was spent.
+        logger.error({ err, ...entry }, 'could not save a request log entry')
       })
     )
   }

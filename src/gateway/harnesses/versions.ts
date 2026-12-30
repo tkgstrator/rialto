@@ -8,12 +8,15 @@ import { vendorRefusal } from './vendor-gate'
 
 type HarnessVersions = Record<HarnessVendor, string | null>
 
+/** In place of a version: installed or not, this server may not use it. */
+const DISABLED = 'disabled'
+
 const VERSION_TIMEOUT_MS = 10_000
 // The CLIs come with the image and change only when it does.
 const CACHE_TTL_MS = 5 * 60_000
 
 const versionOf = async (vendor: HarnessVendor): Promise<string | null> => {
-  if (vendorRefusal(vendor) !== null) return null
+  if (vendorRefusal(vendor) !== null) return DISABLED
   const { exitCode, stdout } = await runHarnessCommand({
     vendor,
     args: ['--version'],
@@ -37,7 +40,8 @@ export const resetHarnessVersionCache = (): void => {
 }
 
 /**
- * The installed versions; null for a CLI that is missing, disabled or does not run.
+ * The installed versions; null for a CLI that is missing or does not run, and
+ * `disabled` for one the operator has not turned on.
  *
  * Remembered for a while, because asking starts all three CLIs. The promise is
  * what is kept, so that pages opened at the same time share one probe. The

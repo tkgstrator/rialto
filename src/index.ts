@@ -14,7 +14,7 @@ import { disconnectPrisma } from './db/client'
 import { readRetentionConfig, startRetentionPruner } from './db/retention'
 import { startQuotaCollector, stopHarnessProcesses } from './gateway/harnesses'
 import { flushLogs, logger } from './logger'
-import { createServer, mountSpaFallback } from './server'
+import { createServer, mountSpa } from './server'
 import { createRequestGate, createShutdown, readDrainMs } from './shutdown'
 
 // Stops the boot when the key or retention configuration is missing or
@@ -39,9 +39,7 @@ if (typeof Bun !== 'undefined') {
   const indexHtmlFile = Bun.file('./dist/index.html')
   if (await indexHtmlFile.exists()) {
     const { serveStatic } = await import('hono/bun')
-    app.use('/*', serveStatic({ root: './dist' }))
-    const indexHtml = await indexHtmlFile.text()
-    mountSpaFallback(app, indexHtml)
+    mountSpa(app, serveStatic({ root: './dist' }), await indexHtmlFile.text())
   }
 }
 

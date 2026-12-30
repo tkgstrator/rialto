@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import type { AccountRecord } from '@/api/admin/accounts'
 import { ProbeResultSchema } from '@/app/api-schemas'
+import { createAccountPool } from '@/core/account-pool'
 import type { ApiKeyVendor } from '@/core/vendors'
 import dayjs from '@/lib/dayjs'
 import { withEnv } from '../core/env-vars'
@@ -73,7 +74,7 @@ describe('a key the vendor takes', () => {
 })
 
 describe('a key the vendor refuses', () => {
-  test.each([401, 403])('HTTP %i makes the account invalid, without repeating the key', async (status) => {
+  test.each([401, 403])('HTTP %i naming the key makes the account invalid, without repeating it', async (status) => {
     const { url } = startVendor(() => Response.json({ error: { message: `Incorrect API key: ${KEY}` } }, { status }))
     const { probe, accounts, id } = await withAccount('openai', `${url}/v1`)
     const response = await probe()
@@ -85,11 +86,46 @@ describe('a key the vendor refuses', () => {
     expect(accounts.get(id).authStatus).toBe('invalid')
   })
 
+  test('a 401 needs no explanation', async () => {
+    const { url } = startVendor(() => new Response(null, { status: 401 }))
+    const { probe } = await withAccount('openai', `${url}/v1`)
+    expect((await read(ProbeResultSchema, await probe())).account).toMatchObject({ authStatus: 'invalid' })
+  })
+
+  test.each([
+    { error: { message: 'Forbidden', code: 'invalid_api_key' } },
+    { error: { code: 403, message: 'API key not valid. Please pass a valid API key.' } }
+  ])('a 403 that says it is the key: %j', async (body) => {
+    const { url } = startVendor(() => Response.json(body, { status: 403 }))
+    const { probe } = await withAccount('openai_compat', `${url}/v1`)
+    expect((await read(ProbeResultSchema, await probe())).account).toMatchObject({ authStatus: 'invalid' })
+  })
+
   test('Google says so with a 400', async () => {
     const message = 'API key not valid. Please pass a valid API key.'
     const { url } = startVendor(() => Response.json({ error: { code: 400, message } }, { status: 400 }))
     const { probe } = await withAccount('gemini', `${url}/v1beta`)
     expect((await read(ProbeResultSchema, await probe())).account).toMatchObject({ authStatus: 'invalid' })
+  })
+})
+
+describe('a key that may not list models', () => {
+  const message = 'You have insufficient permissions for this operation. Missing scopes: api.model.read.'
+
+  test('stays in use: the 403 is shown, but is not about the key', async () => {
+    const { url } = startVendor(() => Response.json({ error: { message } }, { status: 403 }))
+    const { probe, accounts, id } = await withAccount('openai', `${url}/v1`, { authStatus: 'live' })
+    const { account, probe: result } = await read(ProbeResultSchema, await probe())
+    expect(result.auth).toEqual({ state: 'unknown', reason: `HTTP 403: ${message}` })
+    expect(account).toMatchObject({ authStatus: 'unknown', enabled: true, cooldownUntil: null })
+
+    const stored = { ...accounts.get(id), createdAt: dayjs(NOW).toDate() }
+    const pool = createAccountPool({
+      listEnabled: async () => [stored],
+      saveCooldown: async () => undefined,
+      saveInvalid: async () => undefined
+    })
+    expect((await pool.selectAccountsForVendor('openai')).map((selected) => selected.id)).toEqual([id])
   })
 })
 

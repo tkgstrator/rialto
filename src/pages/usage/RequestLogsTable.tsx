@@ -279,7 +279,7 @@ export function RecentRequests({
       ) : null}
       {logs.data !== undefined && paginated.items.length > 0 ? (
         <>
-          <div className='hidden md:block'>
+          <div className='hidden xl:block'>
             <DataTable label='Recent requests' columns={LOG_COLUMNS} compact>
               {paginated.items.map((log) => (
                 <LogRow
@@ -291,7 +291,7 @@ export function RecentRequests({
               ))}
             </DataTable>
           </div>
-          <section aria-label='Recent requests' className='md:hidden'>
+          <section aria-label='Recent requests' className='xl:hidden'>
             <ul className='divide-y rounded-lg border bg-card'>
               {paginated.items.map((log) => (
                 <LogCard

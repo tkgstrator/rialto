@@ -2,11 +2,12 @@ import { describe, expect, test } from 'bun:test'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter } from 'react-router-dom'
 import { RouteErrorFallback } from '@/app/App'
-import type { Account, RequestLogRow, Token } from '@/app/api-client'
+import type { Account, ModelRoute, RequestLogRow, Token } from '@/app/api-client'
 import { AdminSignIn, AdminTokenField } from '@/app/auth'
 import { AccountStatus } from '@/app/layout'
 import { MultiCombobox } from '@/components/ui/multi-combobox'
 import { AccountsTable } from '@/pages/accounts/AccountsTable'
+import { ModelsTable } from '@/pages/accounts/ModelsTable'
 import { TokensTable } from '@/pages/tokens/TokensTable'
 import { AccountHealthCard } from '@/pages/UsagePage'
 import { LogCard, LogRow } from '@/pages/usage/log-helpers'
@@ -245,6 +246,67 @@ describe('UI component accessibility & responsive markup', () => {
     expect(loaded).toContain('min-h-[28px]')
     expect(loaded).toContain('2.1.0')
     expect(loaded).toContain('Not installed')
+  })
+
+  test('AccountsTable tells a gated agy CLI apart from a missing one', () => {
+    const render = (agy: string | null) =>
+      renderAccounts([sampleKeyAccount], { claude_cli: '2.1.0', codex_cli: '0.180.0', agy_cli: agy })
+
+    const gated = render('disabled')
+    expect(gated).toContain('agy CLI: Disabled')
+    expect(gated).not.toContain('Not installed')
+
+    const missing = render(null)
+    expect(missing).toContain('agy CLI: Not installed')
+    expect(missing).not.toContain('Disabled')
+  })
+
+  test('ModelsTable shows the Tools badge only when an enabled API-key target can serve tools', () => {
+    const target = (id: string, vendor: Account['vendor'], enabled = true): ModelRoute['targets'][number] => ({
+      id,
+      vendor,
+      accountId: null,
+      upstreamModel: 'claude-sonnet',
+      priority: 1,
+      enabled
+    })
+    const renderModel = (targets: ModelRoute['targets']) =>
+      renderToStaticMarkup(
+        <ModelsTable
+          models={[
+            {
+              id: 'model-1',
+              modelName: 'claude-sonnet',
+              enabled: true,
+              modality: 'chat',
+              supportsTools: true,
+              inputPer1M: null,
+              outputPer1M: null,
+              targets,
+              version: 1
+            }
+          ]}
+          accounts={[]}
+          reload={async () => undefined}
+          onEdit={() => undefined}
+          onConfirm={() => undefined}
+        />
+      )
+
+    for (const targets of [
+      [target('cli', 'claude_cli')],
+      [target('cli', 'claude_cli'), target('off', 'anthropic', false)]
+    ]) {
+      const html = renderModel(targets)
+      expect(html).not.toContain('>Tools</span>')
+      expect(html.split('>Text only</span>')).toHaveLength(3)
+    }
+
+    for (const targets of [[target('key', 'anthropic')], [target('cli', 'claude_cli'), target('key', 'anthropic')]]) {
+      const html = renderModel(targets)
+      expect(html.split('>Tools</span>')).toHaveLength(3)
+      expect(html).not.toContain('Text only')
+    }
   })
 
   test('MultiCombobox sets button types, remove aria-labels, aria-invalid, and theme-safe hover', () => {

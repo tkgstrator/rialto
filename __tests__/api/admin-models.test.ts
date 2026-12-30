@@ -144,3 +144,66 @@ describe('models', () => {
     expect(listModelCalls.value).toBe(0)
   })
 })
+
+describe('an enabled image model needs a target that can make images', () => {
+  const chatOnly = [
+    { vendor: 'anthropic', upstreamModel: 'claude-sonnet' },
+    { vendor: 'codex_cli', upstreamModel: 'gpt' }
+  ]
+  const image = { modelName: 'pictures', modality: 'image' }
+  const openai = { vendor: 'openai', upstreamModel: 'gpt-image' }
+
+  const expectRefused = async (response: Response) => {
+    expect(response.status).toBe(400)
+    const { error } = await response.json()
+    expect(error.message).toContain('at least one enabled target that can generate images')
+  }
+
+  test.each([
+    ['none that can', chatOnly],
+    ['one that can, but is off', [...chatOnly, { ...openai, enabled: false }]]
+  ])('create with %s is refused', async (_name, targets) => {
+    const { call, models } = setup()
+    await expectRefused(await call('POST', '/models', { ...image, targets }))
+    expect(models.rows.size).toBe(0)
+  })
+
+  test.each([
+    openai,
+    { vendor: 'openai_compat', upstreamModel: 'flux' },
+    { vendor: 'gemini', upstreamModel: 'imagen-4' },
+    { vendor: 'gemini', upstreamModel: 'gemini-flash-image' }
+  ])('one target of $vendor $upstreamModel is enough', async (target) => {
+    const { call } = setup()
+    expect((await call('POST', '/models', { ...image, targets: [...chatOnly, target] })).status).toBe(201)
+  })
+
+  test('a patch is judged by the model it results in', async () => {
+    const { call, models } = setup()
+    const chat = await call('POST', '/models', { modelName: 'chat', targets: chatOnly })
+    const { id: chatId } = (await read(ModelResultSchema, chat)).model
+    await expectRefused(await call('PATCH', `/models/${chatId}`, { modality: 'image', expectedVersion: 0 }))
+
+    const created = await call('POST', '/models', { ...image, targets: [openai] })
+    const { id } = (await read(ModelResultSchema, created)).model
+    await expectRefused(await call('PATCH', `/models/${id}`, { targets: chatOnly, expectedVersion: 0 }))
+    expect(models.get(id)).toMatchObject({ version: 0, targets: [openai] })
+    expect(models.get(chatId)).toMatchObject({ version: 0, modality: 'chat' })
+
+    const both = { modality: 'chat', targets: chatOnly, expectedVersion: 0 }
+    expect((await call('PATCH', `/models/${id}`, both)).status).toBe(200)
+  })
+
+  test('a draft may be saved while disabled, and enabled once it is complete', async () => {
+    const { call } = setup()
+    const created = await call('POST', '/models', { ...image, enabled: false, targets: chatOnly })
+    expect(created.status).toBe(201)
+    const { id } = (await read(ModelResultSchema, created)).model
+    const patch = (body: Record<string, unknown>) => call('PATCH', `/models/${id}`, body)
+    expect((await patch({ inputPer1M: 1, expectedVersion: 0 })).status).toBe(200)
+    await expectRefused(await patch({ enabled: true, expectedVersion: 1 }))
+    expect((await patch({ enabled: true, targets: [openai], expectedVersion: 1 })).status).toBe(200)
+    // It can always be turned off.
+    expect((await patch({ enabled: false, targets: chatOnly, expectedVersion: 2 })).status).toBe(200)
+  })
+})

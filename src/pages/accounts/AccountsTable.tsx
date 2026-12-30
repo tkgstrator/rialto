@@ -49,7 +49,8 @@ const describeProbe = (result: ProbeResult): { ok: boolean; text: string } => {
 
 const harnessVersionLabel = (version: string | null | undefined): string => {
   if (version === undefined) return '—'
-  return version === null ? 'Not installed' : version
+  if (version === null) return 'Not installed'
+  return version === 'disabled' ? 'Disabled' : version
 }
 
 // Rendered before the versions arrive too, so that their arrival does not push the table down.
@@ -60,7 +61,7 @@ export function HarnessVersionBar({ harnesses }: { harnesses: HarnessVersions | 
       {CLI_VENDORS.map((vendor) => {
         const version = harnesses === undefined ? undefined : harnesses[vendor]
         return (
-          <Badge key={vendor} variant={typeof version === 'string' ? 'secondary' : 'outline'}>
+          <Badge key={vendor} variant={typeof version === 'string' && version !== 'disabled' ? 'secondary' : 'outline'}>
             {VENDOR_LABELS[vendor]}: {harnessVersionLabel(version)}
           </Badge>
         )

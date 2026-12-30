@@ -4,6 +4,7 @@
  */
 import { randomUUID } from 'node:crypto'
 import { Hono, type MiddlewareHandler } from 'hono'
+import { compress } from 'hono/compress'
 import { HTTPException } from 'hono/http-exception'
 import { type AdminDeps, createAdminRoutes, noStore } from './api/admin'
 import { type AdminAuthEnv, type ClientAuthEnv, createAdminAuth, createClientAuth } from './core/auth'
@@ -111,4 +112,14 @@ export const mountSpaFallback = (app: Hono, indexHtml: string): void => {
     }
     return c.html(indexHtml)
   })
+}
+
+/**
+ * The built SPA, compressed. Mounted after the API, whose handlers answer
+ * without calling `next`: compression never sees, and so never holds back,
+ * a streamed answer.
+ */
+export const mountSpa = (app: Hono, staticFiles: MiddlewareHandler, indexHtml: string): void => {
+  app.use('/*', compress(), staticFiles)
+  mountSpaFallback(app, indexHtml)
 }
