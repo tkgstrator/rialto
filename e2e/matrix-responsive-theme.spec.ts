@@ -30,6 +30,12 @@ const assertFullyInViewportHorizontally = async (page: Page, locator: Locator, l
   }
 }
 
+// overflow-x-auto hides what does not fit, so the page itself never overflows when a table is clipped.
+const assertTableNotClipped = async (section: Locator, label: string): Promise<void> => {
+  const hidden = await section.evaluate((element) => element.scrollWidth - element.clientWidth)
+  expect(hidden, `${label} scrolls sideways`).toBeLessThanOrEqual(0)
+}
+
 test.describe('responsive matrix, theme toggle and keyboard dialog dismissal', () => {
   test.beforeEach(async () => {
     await resetDatabase()
@@ -132,6 +138,61 @@ test.describe('responsive matrix, theme toggle and keyboard dialog dismissal', (
       tracker.assertClean()
     })
   }
+
+  test('shows every Accounts and Recent requests column at 1280x800 with long names', async ({ page }) => {
+    const accountName = 'production-primary-claude-east-us-cluster-01'
+    const account = await seedAccount({
+      name: accountName,
+      kind: 'cli_harness',
+      vendor: 'claude_cli',
+      baseUrl: null,
+      priority: 10_000
+    })
+    await seedAccount({ name: 'production-primary-openai-east-us-cluster-01', authStatus: 'invalid' })
+    const token = await seedAccessToken('production-ci-automation-token-long-name')
+    const longLog = {
+      accessTokenId: token.id,
+      accountId: account.id,
+      requestedModel: 'claude-sonnet-long-model-name-20261231-preview',
+      upstreamModel: 'upstream-provider/claude-sonnet-long-20261231',
+      inputTokens: 1_234_567,
+      outputTokens: 128_400,
+      cacheReadTokens: 2_345_678,
+      costUsd: 12.3456,
+      durationMs: 124_500
+    }
+    await seedRequestLogs([
+      { ...longLog, status: 502, errorCode: 'upstream_unavailable', isTerminal: false },
+      { ...longLog, errorCode: 'upstream_unavailable' }
+    ])
+
+    await page.setViewportSize({ width: 1280, height: 800 })
+    const tracker = trackUnexpectedErrors(page, { allowInitialAuthProbe: true })
+    await signInAsAdmin(page)
+
+    const logs = page.locator('section[aria-label="Recent requests"]').filter({ visible: true })
+    await expect(logs.locator('tbody tr')).toHaveCount(3)
+    await expect(logs.getByText('Retry', { exact: true })).toHaveCount(1)
+    await assertTableNotClipped(logs, 'Recent requests')
+    for (const name of ['Cost', 'Duration']) {
+      await assertFullyInViewportHorizontally(page, logs.getByRole('columnheader', { name }), `${name} column`)
+    }
+    await assertFullyInViewportHorizontally(page, logs.getByRole('cell', { name: '$12.35' }).first(), 'Cost cell')
+
+    await page.getByRole('link', { name: 'Accounts', exact: true }).first().click()
+    await expect(page.getByRole('heading', { level: 1, name: 'Accounts & models' })).toBeVisible()
+    const accounts = page.locator('section[aria-label="Accounts"]').filter({ visible: true })
+    await expect(accounts.getByTitle(accountName, { exact: true })).toBeVisible()
+    await assertTableNotClipped(accounts, 'Accounts')
+    for (const action of ['Sign in', 'Probe', 'Edit', 'Delete']) {
+      await assertFullyInViewportHorizontally(
+        page,
+        accounts.getByRole('button', { name: `${action} ${accountName}` }),
+        `${action} button`
+      )
+    }
+    tracker.assertClean()
+  })
 
   test('toggles dark theme, persists across reload, and toggles back to light', async ({ page }) => {
     await page.emulateMedia({ colorScheme: 'light' })

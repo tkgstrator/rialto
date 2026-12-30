@@ -1,12 +1,15 @@
 import { describe, expect, test } from 'bun:test'
 import { renderToStaticMarkup } from 'react-dom/server'
+import { MemoryRouter } from 'react-router-dom'
 import { RouteErrorFallback } from '@/app/App'
 import type { Account, RequestLogRow, Token } from '@/app/api-client'
-import { AdminSignIn } from '@/app/auth'
+import { AdminSignIn, AdminTokenField } from '@/app/auth'
 import { AccountStatus } from '@/app/layout'
 import { MultiCombobox } from '@/components/ui/multi-combobox'
 import { AccountsTable } from '@/pages/accounts/AccountsTable'
 import { TokensTable } from '@/pages/tokens/TokensTable'
+import { AccountHealthCard } from '@/pages/UsagePage'
+import { LogCard, LogRow } from '@/pages/usage/log-helpers'
 import { LogStatusBadges } from '@/pages/usage/RequestLogsTable'
 import { ModelBreakdown } from '@/pages/usage/UsageCharts'
 
@@ -88,7 +91,26 @@ const sampleLog429: RequestLogRow = {
   cacheWriteTokens: 0,
   costUsd: 0,
   durationMs: 240,
-  failoverCount: 1
+  failoverCount: 1,
+  isTerminal: true
+}
+
+const renderLog = (log: RequestLogRow): { row: string; card: string } => {
+  const props = {
+    log,
+    accountName: 'Claude CLI Main',
+    tokenLabel: { primary: 'Local Dev', prefix: 'rlt', muted: false }
+  }
+  return {
+    row: renderToStaticMarkup(
+      <table>
+        <tbody>
+          <LogRow {...props} />
+        </tbody>
+      </table>
+    ),
+    card: renderToStaticMarkup(<LogCard {...props} />)
+  }
 }
 
 describe('UI component accessibility & responsive markup', () => {
@@ -109,6 +131,54 @@ describe('UI component accessibility & responsive markup', () => {
     expect(html).toContain('<main ')
     expect(html).toContain('<h1 ')
     expect(html).toContain('Sign in to Rialto')
+  })
+
+  test('the admin token field ties an inline alert to the input and reserves its height', () => {
+    const renderField = (error: string | null) =>
+      renderToStaticMarkup(<AdminTokenField token='wrong' error={error} onChange={() => undefined} />)
+
+    const failed = renderField('Invalid admin token.')
+    const describedBy = /aria-describedby="([^"]+)"/.exec(failed)
+    expect(describedBy).not.toBeNull()
+    expect(failed).toContain(`<p id="${describedBy?.[1]}" role="alert">Invalid admin token.</p>`)
+    expect(failed).toContain('aria-invalid="true"')
+    expect(failed).toContain('min-h-5')
+
+    const clean = renderField(null)
+    expect(clean).toContain('min-h-5')
+    expect(clean).toContain('aria-invalid="false"')
+    expect(clean).not.toContain('role="alert"')
+    expect(clean).not.toContain('aria-describedby')
+  })
+
+  test('only a billed attempt that was retried carries the Retry badge, in both layouts', () => {
+    const retried = renderLog({ ...sampleLog429, isTerminal: false })
+    expect(retried.row).toContain('>Retry</span>')
+    expect(retried.card).toContain('>Retry</span>')
+
+    const terminal = renderLog(sampleLog429)
+    expect(terminal.row).not.toContain('>Retry</span>')
+    expect(terminal.card).not.toContain('>Retry</span>')
+  })
+
+  test('LogRow shows the cache line only when tokens were cached', () => {
+    const counted = { ...sampleLog429, inputTokens: 1850, outputTokens: 640 }
+    expect(renderLog(counted).row).toContain('1,850 / 640')
+    expect(renderLog(counted).row).not.toContain(' cache</div>')
+    expect(renderLog({ ...counted, cacheReadTokens: 1000, cacheWriteTokens: 200 }).row).toContain('1,200 cache</div>')
+  })
+
+  test('AccountHealthCard puts the vendor on its own line whatever the name length', () => {
+    for (const name of ['Codex', 'production-primary-openai-east-us-cluster-01']) {
+      const html = renderToStaticMarkup(
+        <MemoryRouter>
+          <AccountHealthCard account={{ ...sampleAccount, name }} />
+        </MemoryRouter>
+      )
+      expect(html).toContain(
+        `<div class="flex max-w-full flex-col"><span class="font-medium break-words" title="${name}">${name}</span><span class="text-xs text-muted-foreground">Claude CLI</span></div>`
+      )
+    }
   })
 
   test('AccountStatus and LogStatusBadges include visible status text in Popover trigger aria-labels', () => {

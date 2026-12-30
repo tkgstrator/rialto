@@ -151,6 +151,7 @@ export interface SeedRequestLogInput {
   costUsd?: number | null
   durationMs?: number
   errorCode?: string | null
+  isTerminal?: boolean
   createdAt?: Date
 }
 
@@ -169,6 +170,7 @@ const buildRequestLogValues = (row: SeedRequestLogInput): unknown[] => {
     costUsd = 0.0042,
     durationMs = 240,
     errorCode = null,
+    isTerminal = true,
     createdAt = dayjs().toDate()
   } = row
   return [
@@ -186,6 +188,7 @@ const buildRequestLogValues = (row: SeedRequestLogInput): unknown[] => {
     costUsd,
     durationMs,
     errorCode,
+    isTerminal,
     createdAt
   ]
 }
@@ -196,9 +199,9 @@ export const seedRequestLogs = async (rows: readonly SeedRequestLogInput[]): Pro
       `INSERT INTO "RequestLog" (
          "id", "accessTokenId", "accountId", "vendor", "requestedModel", "upstreamModel",
          "surface", "modality", "status", "failoverCount", "inputTokens", "outputTokens",
-         "cacheReadTokens", "cacheWriteTokens", "costUsd", "durationMs", "errorCode", "createdAt"
+         "cacheReadTokens", "cacheWriteTokens", "costUsd", "durationMs", "errorCode", "isTerminal", "createdAt"
        )
-       VALUES ($1, $2, $3, $4::"Vendor", $5, $6, 'openai-chat', 'chat'::"Modality", $7, 0, $8, $9, $10, $11, $12, $13, $14, $15)`,
+       VALUES ($1, $2, $3, $4::"Vendor", $5, $6, 'openai-chat', 'chat'::"Modality", $7, 0, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
       buildRequestLogValues(row)
     )
   }

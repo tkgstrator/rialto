@@ -3,7 +3,17 @@
  * firing unauthenticated /api/* requests before auth resolves.
  */
 import { KeyRound, Loader2, RefreshCw } from 'lucide-react'
-import { type FormEvent, type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import {
+  type FormEvent,
+  type ReactNode,
+  type Ref,
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState
+} from 'react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardFooter, CardHeader } from '@/components/ui/card'
@@ -18,11 +28,45 @@ import {
 } from './api-client'
 import { AuthContext, FormField } from './layout'
 
-export function AdminSignIn({ onSignedIn }: { onSignedIn: () => void }) {
+interface AdminTokenFieldProps {
+  token: string
+  error: string | null
+  inputRef?: Ref<HTMLInputElement>
+  onChange: (token: string) => void
+}
+
+export function AdminTokenField({ token, error, inputRef, onChange }: AdminTokenFieldProps) {
   const inputId = useId()
+  const errorId = useId()
+  return (
+    <FormField label='Enter RIALTO_ADMIN_TOKEN' htmlFor={inputId}>
+      <Input
+        ref={inputRef}
+        id={inputId}
+        type='password'
+        autoComplete='current-password'
+        placeholder='RIALTO_ADMIN_TOKEN'
+        aria-invalid={error !== null}
+        aria-describedby={error === null ? undefined : errorId}
+        value={token}
+        onChange={(event) => onChange(event.target.value)}
+      />
+      {/* The slot keeps its height while empty, so that an error does not move the button. */}
+      <div className='min-h-5 text-sm text-destructive'>
+        {error === null ? null : (
+          <p id={errorId} role='alert'>
+            {error}
+          </p>
+        )}
+      </div>
+    </FormField>
+  )
+}
+
+export function AdminSignIn({ onSignedIn }: { onSignedIn: () => void }) {
   const inputRef = useRef<HTMLInputElement>(null)
   const [token, setToken] = useState('')
-  const [invalid, setInvalid] = useState(false)
+  const [error, setError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
 
   useEffect(() => {
@@ -32,21 +76,19 @@ export function AdminSignIn({ onSignedIn }: { onSignedIn: () => void }) {
   const submit = async (event: FormEvent) => {
     event.preventDefault()
     if (token.trim().length === 0) {
-      setInvalid(true)
-      toast.error('Enter the admin token.')
+      setError('Enter the admin token.')
       inputRef.current?.focus()
       return
     }
     setSubmitting(true)
-    setInvalid(false)
+    setError(null)
     try {
       await verifyAdminToken(token)
       setToken('')
       toast.success('Signed in')
       onSignedIn()
-    } catch (error) {
-      setInvalid(true)
-      toast.error(messageOf(error))
+    } catch (failure) {
+      setError(messageOf(failure))
       inputRef.current?.focus()
     } finally {
       setSubmitting(false)
@@ -64,23 +106,17 @@ export function AdminSignIn({ onSignedIn }: { onSignedIn: () => void }) {
         </CardHeader>
         <form onSubmit={submit} noValidate>
           <CardContent className='flex flex-col gap-4'>
-            <FormField label='Enter RIALTO_ADMIN_TOKEN' htmlFor={inputId}>
-              <Input
-                ref={inputRef}
-                id={inputId}
-                type='password'
-                autoComplete='current-password'
-                placeholder='RIALTO_ADMIN_TOKEN'
-                aria-invalid={invalid}
-                value={token}
-                onChange={(event) => {
-                  setToken(event.target.value)
-                  if (invalid) setInvalid(false)
-                }}
-              />
-            </FormField>
+            <AdminTokenField
+              token={token}
+              error={error}
+              inputRef={inputRef}
+              onChange={(next) => {
+                setToken(next)
+                setError(null)
+              }}
+            />
           </CardContent>
-          <CardFooter className='mt-4 justify-end'>
+          <CardFooter className='mt-1 justify-end'>
             <Button type='submit' disabled={submitting || token.trim().length === 0}>
               {submitting ? 'Signing in…' : 'Sign in'}
             </Button>

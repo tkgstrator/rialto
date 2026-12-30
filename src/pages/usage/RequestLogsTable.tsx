@@ -1,18 +1,11 @@
 import { ChevronLeft, ChevronRight, RotateCcw } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { type Account, api, type RequestLogRow, type Token, useResource } from '@/app/api-client'
-import { DataTable, EmptyState, formatCost, formatNumber, formatTime, Pending, useReloadErrorToast } from '@/app/layout'
+import { type Account, api, type Token, useResource } from '@/app/api-client'
+import { DataTable, EmptyState, Pending, useReloadErrorToast } from '@/app/layout'
 import { buildLogsQueryString, paginateLogs } from '@/app/ui-helpers'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import {
-  formatDuration,
-  LogRow,
-  LogStatusBadges,
-  resolveTokenLabel,
-  type TokenLabel,
-  type TokensLoadStatus
-} from './log-helpers'
+import { LogCard, LogRow, resolveTokenLabel, type TokensLoadStatus } from './log-helpers'
 
 export {
   formatDuration,
@@ -20,7 +13,6 @@ export {
   resolveTokenLabel,
   statusBadgeLabel,
   statusBadgeVariant,
-  type TokenLabel,
   type TokensLoadStatus
 } from './log-helpers'
 
@@ -33,9 +25,7 @@ const LOG_COLUMNS = [
   { label: 'Account' },
   { label: 'Token' },
   { label: 'Status' },
-  { label: 'Input', numeric: true },
-  { label: 'Output', numeric: true },
-  { label: 'Cache', numeric: true },
+  { label: 'In / Out', numeric: true },
   { label: 'Cost', numeric: true },
   { label: 'Duration', numeric: true }
 ]
@@ -71,57 +61,6 @@ const tokenFilterAllLabel = (status: TokensLoadStatus): string => {
   if (status === 'loading') return 'Loading tokens…'
   if (status === 'error') return 'Tokens unavailable'
   return 'All tokens'
-}
-
-function LogCard({
-  log,
-  accountName,
-  tokenLabel
-}: {
-  log: RequestLogRow
-  accountName: string
-  tokenLabel: TokenLabel
-}) {
-  return (
-    <li className='flex flex-col gap-2.5 p-4'>
-      <div className='flex items-start justify-between gap-2'>
-        <div className='min-w-0 font-mono text-xs'>
-          <div className='truncate font-medium'>{log.requestedModel}</div>
-          {log.upstreamModel === log.requestedModel ? null : (
-            <div className='truncate text-muted-foreground'>→ {log.upstreamModel}</div>
-          )}
-        </div>
-        <span className='shrink-0 text-xs text-muted-foreground'>{formatTime(log.createdAt)}</span>
-      </div>
-      <LogStatusBadges log={log} />
-      <dl className='grid grid-cols-2 gap-x-4 gap-y-1.5 text-xs'>
-        <div>
-          <dt className='text-muted-foreground'>Account</dt>
-          <dd className='truncate'>{accountName}</dd>
-        </div>
-        <div>
-          <dt className='text-muted-foreground'>Token</dt>
-          <dd className={tokenLabel.muted ? 'truncate text-muted-foreground' : 'truncate'}>
-            {tokenLabel.primary}
-            {tokenLabel.prefix === null ? '' : ` (${tokenLabel.prefix}…)`}
-          </dd>
-        </div>
-        <div>
-          <dt className='text-muted-foreground'>Tokens (in / out / cache)</dt>
-          <dd className='tabular-nums'>
-            {formatNumber(log.inputTokens)} / {formatNumber(log.outputTokens)} /{' '}
-            {formatNumber(log.cacheReadTokens + log.cacheWriteTokens)}
-          </dd>
-        </div>
-        <div>
-          <dt className='text-muted-foreground'>Cost · Duration</dt>
-          <dd className='tabular-nums'>
-            {formatCost(log.costUsd)} · {formatDuration(log.durationMs)}
-          </dd>
-        </div>
-      </dl>
-    </li>
-  )
 }
 
 function LogsPagination({
@@ -341,7 +280,7 @@ export function RecentRequests({
       {logs.data !== undefined && paginated.items.length > 0 ? (
         <>
           <div className='hidden md:block'>
-            <DataTable label='Recent requests' columns={LOG_COLUMNS}>
+            <DataTable label='Recent requests' columns={LOG_COLUMNS} compact>
               {paginated.items.map((log) => (
                 <LogRow
                   key={log.id}

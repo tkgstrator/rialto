@@ -8,6 +8,7 @@ import {
   type Confirmation,
   cellClass,
   DataTable,
+  fluidCellClass,
   mutate,
   numericClass,
   VENDOR_LABELS
@@ -198,17 +199,23 @@ export function AccountsTable({ accounts, harnesses, reload, onEdit, onSignIn, o
     <div className='flex flex-col gap-3'>
       <HarnessVersionBar harnesses={harnesses} />
       <div className='hidden xl:block'>
-        <DataTable label='Accounts' columns={ACCOUNT_COLUMNS}>
+        <DataTable label='Accounts' columns={ACCOUNT_COLUMNS} compact>
           {accounts.map((account) => {
             const probing = probingIds.has(account.id)
             const toggling = togglingIds.has(account.id)
             const clearing = clearingIds.has(account.id)
+            const location = account.kind === 'cli_harness' ? account.configDir : account.baseUrl
             return (
               <tr key={account.id}>
-                <td className={cellClass}>
-                  <div>{account.name}</div>
-                  <div className='max-w-48 truncate font-mono text-xs text-muted-foreground'>
-                    {account.kind === 'cli_harness' ? account.configDir : account.baseUrl}
+                <td className={cn(cellClass, fluidCellClass)}>
+                  <div className='max-w-[210px] truncate min-[1440px]:max-w-none' title={account.name}>
+                    {account.name}
+                  </div>
+                  <div
+                    className='max-w-[210px] truncate font-mono text-xs text-muted-foreground min-[1440px]:max-w-none'
+                    title={location === null ? undefined : location}
+                  >
+                    {location}
                   </div>
                 </td>
                 <td className={cellClass}>
