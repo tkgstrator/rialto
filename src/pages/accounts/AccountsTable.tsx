@@ -12,22 +12,22 @@ import {
   numericClass,
   VENDOR_LABELS
 } from '@/app/layout'
+import { addPendingId, recordAccountProbeState, removePendingId } from '@/app/ui-helpers'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
 import { CLI_VENDORS, KIND_LABELS, RowActions } from './shared'
 
-const AUTH_LABELS = { unknown: 'Not checked', live: 'Live', invalid: 'Refused' } as const
-
 const ACCOUNT_COLUMNS = [
   { label: 'Name' },
   { label: 'Vendor' },
   { label: 'Priority', numeric: true },
-  { label: 'Sign-in' },
   { label: 'Status' },
   { label: 'Enabled' },
   { label: 'Actions' }
 ]
+
+const EMPTY_SET: ReadonlySet<string> = new Set()
 
 const describeProbe = (result: ProbeResult): { ok: boolean; text: string } => {
   const { auth } = result.probe
@@ -54,6 +54,50 @@ export function HarnessVersionBar({ harnesses }: { harnesses: HarnessVersions | 
   )
 }
 
+interface AccountRowActionsProps {
+  account: Account
+  probing: boolean
+  wrap?: boolean
+  onSignIn: () => void
+  onProbe: () => void
+  onEdit: () => void
+  onDelete: () => void
+}
+
+function AccountRowActions({ account, probing, wrap, onSignIn, onProbe, onEdit, onDelete }: AccountRowActionsProps) {
+  return (
+    <RowActions name={account.name} wrap={wrap} onEdit={onEdit} onDelete={onDelete}>
+      {account.kind === 'cli_harness' ? (
+        <>
+          <Button
+            type='button'
+            variant='outline'
+            size='sm'
+            className='shrink-0'
+            aria-label={`Sign in ${account.name}`}
+            onClick={onSignIn}
+          >
+            <LogIn />
+            Sign in
+          </Button>
+          <Button
+            type='button'
+            variant='outline'
+            size='sm'
+            className='shrink-0'
+            aria-label={`Probe ${account.name}`}
+            disabled={probing}
+            onClick={onProbe}
+          >
+            <Activity className={cn(probing && 'animate-pulse')} />
+            {probing ? 'Probing…' : 'Probe'}
+          </Button>
+        </>
+      ) : null}
+    </RowActions>
+  )
+}
+
 interface AccountsTableProps {
   accounts: Account[]
   harnesses: HarnessVersions | undefined
@@ -64,17 +108,39 @@ interface AccountsTableProps {
 }
 
 export function AccountsTable({ accounts, harnesses, reload, onEdit, onSignIn, onConfirm }: AccountsTableProps) {
-  const [probingId, setProbingId] = useState<string | null>(null)
+  const [probingIds, setProbingIds] = useState<ReadonlySet<string>>(EMPTY_SET)
+  const [togglingIds, setTogglingIds] = useState<ReadonlySet<string>>(EMPTY_SET)
+  const [clearingIds, setClearingIds] = useState<ReadonlySet<string>>(EMPTY_SET)
 
-  const change = async (work: () => Promise<unknown>, done: string) => {
-    await mutate(work, done)
-    await reload()
+  const change = async (work: () => Promise<unknown>, done: string): Promise<boolean> => {
+    const ok = await mutate(work, done)
+    if (ok) await reload()
+    return ok
+  }
+
+  const toggleEnabled = async (account: Account, enabled: boolean) => {
+    setTogglingIds((current) => addPendingId(current, account.id))
+    try {
+      await change(() => api.accounts.update(account.id, { enabled }), enabled ? 'Account enabled' : 'Account disabled')
+    } finally {
+      setTogglingIds((current) => removePendingId(current, account.id))
+    }
+  }
+
+  const clearCooldown = async (account: Account) => {
+    setClearingIds((current) => addPendingId(current, account.id))
+    try {
+      await change(() => api.accounts.clearCooldown(account.id), 'Cooldown cleared')
+    } finally {
+      setClearingIds((current) => removePendingId(current, account.id))
+    }
   }
 
   const probe = async (account: Account) => {
-    setProbingId(account.id)
+    setProbingIds((current) => addPendingId(current, account.id))
     try {
       const result = await api.accounts.probe(account.id)
+      recordAccountProbeState(result.account.id, result.probe.auth.state, result.account.authCheckedAt)
       const summary = describeProbe(result)
       if (summary.ok) toast.success(summary.text)
       else toast.error(summary.text)
@@ -82,108 +148,137 @@ export function AccountsTable({ accounts, harnesses, reload, onEdit, onSignIn, o
     } catch (error) {
       toast.error(messageOf(error))
     } finally {
-      setProbingId(null)
+      setProbingIds((current) => removePendingId(current, account.id))
     }
   }
+
+  const confirmDelete = (account: Account) =>
+    onConfirm({
+      title: `Delete ${account.name}?`,
+      body: 'Its stored credential is erased and model targets pinned to it stop matching. This cannot be undone.',
+      action: 'Delete account',
+      run: () => change(() => api.accounts.remove(account.id), 'Account deleted')
+    })
 
   return (
     <div className='flex flex-col gap-3'>
       <HarnessVersionBar harnesses={harnesses} />
-      <DataTable label='Accounts' columns={ACCOUNT_COLUMNS}>
-        {accounts.map((account) => {
-          const probing = probingId === account.id
-          return (
-            <tr key={account.id}>
-              <td className={cellClass}>
-                <div>{account.name}</div>
-                <div className='max-w-48 truncate font-mono text-xs text-muted-foreground'>
-                  {account.kind === 'cli_harness' ? account.configDir : account.baseUrl}
+      <div className='hidden xl:block'>
+        <DataTable label='Accounts' columns={ACCOUNT_COLUMNS}>
+          {accounts.map((account) => {
+            const probing = probingIds.has(account.id)
+            const toggling = togglingIds.has(account.id)
+            const clearing = clearingIds.has(account.id)
+            return (
+              <tr key={account.id}>
+                <td className={cellClass}>
+                  <div>{account.name}</div>
+                  <div className='max-w-48 truncate font-mono text-xs text-muted-foreground'>
+                    {account.kind === 'cli_harness' ? account.configDir : account.baseUrl}
+                  </div>
+                </td>
+                <td className={cellClass}>
+                  <Badge variant='secondary'>{VENDOR_LABELS[account.vendor]}</Badge>
+                  <div className='mt-0.5 text-xs text-muted-foreground'>{KIND_LABELS[account.kind]}</div>
+                </td>
+                <td className={numericClass}>{account.priority}</td>
+                <td className={cellClass}>
+                  <div className='flex flex-col items-start gap-1.5'>
+                    <AccountStatus account={account} />
+                    {account.cooldownUntil === null ? null : (
+                      <Button
+                        type='button'
+                        variant='outline'
+                        size='sm'
+                        disabled={clearing}
+                        onClick={() => void clearCooldown(account)}
+                      >
+                        Clear cooldown
+                      </Button>
+                    )}
+                  </div>
+                </td>
+                <td className={cellClass}>
+                  <Switch
+                    aria-label={`${account.name} enabled`}
+                    checked={account.enabled}
+                    disabled={toggling}
+                    onCheckedChange={(enabled) => void toggleEnabled(account, enabled)}
+                  />
+                </td>
+                <td className={cellClass}>
+                  <AccountRowActions
+                    account={account}
+                    probing={probing}
+                    onSignIn={() => onSignIn(account)}
+                    onProbe={() => void probe(account)}
+                    onEdit={() => onEdit(account)}
+                    onDelete={() => confirmDelete(account)}
+                  />
+                </td>
+              </tr>
+            )
+          })}
+        </DataTable>
+      </div>
+      <section aria-label='Accounts' className='xl:hidden'>
+        <ul className='divide-y rounded-lg border bg-card'>
+          {accounts.map((account) => {
+            const probing = probingIds.has(account.id)
+            const toggling = togglingIds.has(account.id)
+            const clearing = clearingIds.has(account.id)
+            return (
+              <li key={account.id} className='flex flex-col gap-3 p-4'>
+                <div className='flex items-start justify-between gap-3'>
+                  <div className='min-w-0'>
+                    <div className='truncate font-medium'>{account.name}</div>
+                    <div className='truncate font-mono text-xs text-muted-foreground'>
+                      {account.kind === 'cli_harness' ? account.configDir : account.baseUrl}
+                    </div>
+                  </div>
+                  <div className='flex shrink-0 items-center gap-2'>
+                    <span className='text-xs text-muted-foreground'>Enabled</span>
+                    <Switch
+                      aria-label={`${account.name} enabled`}
+                      checked={account.enabled}
+                      disabled={toggling}
+                      onCheckedChange={(enabled) => void toggleEnabled(account, enabled)}
+                    />
+                  </div>
                 </div>
-              </td>
-              <td className={cellClass}>
-                <Badge variant='secondary'>{VENDOR_LABELS[account.vendor]}</Badge>
-                <div className='mt-0.5 text-xs text-muted-foreground'>{KIND_LABELS[account.kind]}</div>
-              </td>
-              <td className={numericClass}>{account.priority}</td>
-              <td className={cellClass}>
-                <Badge
-                  variant={account.authStatus === 'invalid' ? 'destructive' : 'outline'}
-                  title={account.authError === null ? undefined : account.authError}
-                >
-                  {AUTH_LABELS[account.authStatus]}
-                </Badge>
-              </td>
-              <td className={cellClass}>
-                <div className='flex flex-col items-start gap-1.5'>
+                <div className='flex flex-wrap items-center gap-2'>
+                  <Badge variant='secondary'>{VENDOR_LABELS[account.vendor]}</Badge>
+                  <span className='text-xs text-muted-foreground'>{KIND_LABELS[account.kind]}</span>
+                  <span className='text-xs text-muted-foreground tabular-nums'>Priority {account.priority}</span>
+                </div>
+                <div className='flex flex-wrap items-center gap-2'>
                   <AccountStatus account={account} />
                   {account.cooldownUntil === null ? null : (
                     <Button
                       type='button'
                       variant='outline'
                       size='sm'
-                      onClick={() => change(() => api.accounts.clearCooldown(account.id), 'Cooldown cleared')}
+                      disabled={clearing}
+                      onClick={() => void clearCooldown(account)}
                     >
                       Clear cooldown
                     </Button>
                   )}
                 </div>
-              </td>
-              <td className={cellClass}>
-                <Switch
-                  aria-label={`${account.name} enabled`}
-                  checked={account.enabled}
-                  onCheckedChange={(enabled) =>
-                    change(
-                      () => api.accounts.update(account.id, { enabled }),
-                      enabled ? 'Account enabled' : 'Account disabled'
-                    )
-                  }
-                />
-              </td>
-              <td className={cellClass}>
-                <RowActions
-                  name={account.name}
+                <AccountRowActions
+                  account={account}
+                  probing={probing}
+                  wrap
+                  onSignIn={() => onSignIn(account)}
+                  onProbe={() => void probe(account)}
                   onEdit={() => onEdit(account)}
-                  onDelete={() =>
-                    onConfirm({
-                      title: `Delete ${account.name}?`,
-                      body: 'Its stored credential is erased and model targets pinned to it stop matching. This cannot be undone.',
-                      action: 'Delete account',
-                      run: () => change(() => api.accounts.remove(account.id), 'Account deleted')
-                    })
-                  }
-                >
-                  {account.kind === 'cli_harness' ? (
-                    <>
-                      <Button
-                        type='button'
-                        variant='outline'
-                        size='sm'
-                        aria-label={`Sign in ${account.name}`}
-                        onClick={() => onSignIn(account)}
-                      >
-                        <LogIn />
-                        Sign in
-                      </Button>
-                      <Button
-                        type='button'
-                        variant='outline'
-                        size='sm'
-                        aria-label={`Probe ${account.name}`}
-                        disabled={probing}
-                        onClick={() => probe(account)}
-                      >
-                        <Activity className={cn(probing && 'animate-pulse')} />
-                        {probing ? 'Probing…' : 'Probe'}
-                      </Button>
-                    </>
-                  ) : null}
-                </RowActions>
-              </td>
-            </tr>
-          )
-        })}
-      </DataTable>
+                  onDelete={() => confirmDelete(account)}
+                />
+              </li>
+            )
+          })}
+        </ul>
+      </section>
     </div>
   )
 }

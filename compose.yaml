@@ -1,6 +1,6 @@
 services:
   rialto:
-    image: ghcr.io/tkgstrator/rialto:latest
+    image: ghcr.io/tkgstrator/rialto:4
     build:
       context: .
       dockerfile: Dockerfile
@@ -10,7 +10,13 @@ services:
     # Reaps what the vendor CLIs leave behind; the server is not an init.
     init: true
     environment:
-      DATABASE_URL: ${DATABASE_URL:-postgres://postgres:password@postgres:5432/rialto}
+      # Used only by entrypoint.sh for schema preflight, Prisma migrations, and
+      # ensuring the least-privilege runtime role exists; unset before exec.
+      # Falls back to DATABASE_URL first so pointing DATABASE_URL at an external
+      # PostgreSQL instance never migrates the bundled postgres service instead.
+      MIGRATION_DATABASE_URL: ${MIGRATION_DATABASE_URL:-${DATABASE_URL:-postgres://postgres:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD (e.g. openssl rand -hex 24)}@postgres:5432/rialto}}
+      # Non-superuser role used by the runtime Bun process (DML only; no DDL).
+      DATABASE_URL: ${DATABASE_URL:-postgres://rialto_app:${RIALTO_APP_DB_PASSWORD:?set RIALTO_APP_DB_PASSWORD (distinct from POSTGRES_PASSWORD, e.g. openssl rand -hex 32)}@postgres:5432/rialto}
       # Encrypts stored account credentials; the server does not start without
       # it. Generate one with `openssl rand -base64 32` and keep it: a
       # different value cannot read what is already stored.
@@ -22,6 +28,9 @@ services:
       ACCESS_TEAM_DOMAIN: ${ACCESS_TEAM_DOMAIN:-}
       ACCESS_AUD: ${ACCESS_AUD:-}
       RIALTO_TRUST_LOCAL: ${RIALTO_TRUST_LOCAL:-}
+      # Optional retention windows (days, integer 1..3650).
+      RIALTO_LOG_RETENTION_DAYS: ${RIALTO_LOG_RETENTION_DAYS:-90}
+      RIALTO_QUOTA_SNAPSHOT_RETENTION_DAYS: ${RIALTO_QUOTA_SNAPSHOT_RETENTION_DAYS:-14}
       # How many requests each of claude, codex and agy serves at once; the
       # rest wait. Every one of them is a process of a few hundred MB.
       # RIALTO_HARNESS_CONCURRENCY: 4
@@ -40,7 +49,7 @@ services:
     image: postgres:17.9
     environment:
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: password
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD (e.g. openssl rand -hex 24)}
       POSTGRES_DB: rialto
     volumes:
       - postgres_data:/var/lib/postgresql/data

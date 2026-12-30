@@ -79,3 +79,18 @@ export const createServer = ({ clientAuth = createClientAuth(), gateway, admin }
   }
   return app
 }
+
+/**
+ * Fallback after static-file serving: missing `/assets/*` files return 404
+ * instead of `index.html` with 200 (which would break JS/CSS module loading
+ * and poison caches). All other GET routes fall back to the SPA shell.
+ */
+export const mountSpaFallback = (app: Hono, indexHtml: string): void => {
+  app.all('/assets/*', (c) => c.text('Asset not found', 404))
+  app.get('/*', (c) => {
+    if (c.req.path === '/assets' || c.req.path.startsWith('/assets/')) {
+      return c.text('Asset not found', 404)
+    }
+    return c.html(indexHtml)
+  })
+}

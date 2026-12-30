@@ -9,13 +9,16 @@ import 'dotenv/config'
 import { isAdminAccessConfigured } from './core/auth'
 import { readMasterKey } from './core/crypto'
 import { readEnv, readPort } from './core/env'
+import { disconnectPrisma } from './db/client'
+import { readRetentionConfig, startRetentionPruner } from './db/retention'
 import { startQuotaCollector } from './gateway/harnesses/quota'
 import { logger } from './logger'
-import { createServer } from './server'
+import { createServer, mountSpaFallback } from './server'
 
-// Stops the boot when the key is missing or malformed, rather than failing
-// on the first account someone adds or uses.
+// Stops the boot when the key or retention configuration is missing or
+// malformed, rather than failing later on the first account or prune cycle.
 readMasterKey()
+readRetentionConfig()
 if (readEnv('RIALTO_MASTER_KEY') === undefined) {
   logger.warn('RIALTO_MASTER_KEY is not set; using the insecure development key')
 }
@@ -36,15 +39,18 @@ if (typeof Bun !== 'undefined') {
     const { serveStatic } = await import('hono/bun')
     app.use('/*', serveStatic({ root: './dist' }))
     const indexHtml = await indexHtmlFile.text()
-    app.get('/*', (c) => c.html(indexHtml))
+    mountSpaFallback(app, indexHtml)
   }
   if (import.meta.main) {
     const collector = startQuotaCollector()
+    const pruner = startRetentionPruner()
     const state = { stopping: false }
     const shutdown = (): void => {
       if (state.stopping) return
       state.stopping = true
-      void collector.stop().finally(() => process.exit(0))
+      void Promise.allSettled([collector.stop(), pruner.stop()])
+        .then(() => disconnectPrisma())
+        .finally(() => process.exit(0))
     }
     process.once('SIGTERM', shutdown)
     process.once('SIGINT', shutdown)

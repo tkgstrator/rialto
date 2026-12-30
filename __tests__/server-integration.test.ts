@@ -14,6 +14,7 @@ const NOW = dayjs('2026-12-29T00:00:00Z').valueOf()
 const emptyAdminAccountStore = (): AdminAccountStore => ({
   list: async () => [],
   find: async () => null,
+  findMany: async () => [],
   create: async () => {
     throw new Error('not implemented in test')
   },

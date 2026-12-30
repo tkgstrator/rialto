@@ -1,116 +1,121 @@
-import { KeyRound } from 'lucide-react'
-import { type FormEvent, useCallback, useEffect, useId, useMemo, useState } from 'react'
-import { createBrowserRouter, Navigate, RouterProvider } from 'react-router-dom'
-import { toast } from 'sonner'
+import { Loader2, RefreshCw } from 'lucide-react'
+import { lazy, Suspense, useState } from 'react'
+import { createBrowserRouter, isRouteErrorResponse, Navigate, RouterProvider, useRouteError } from 'react-router-dom'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardFooter, CardHeader, CardTitle } from '@/components/ui/card'
-import { Input } from '@/components/ui/input'
 import { Toaster } from '@/components/ui/sonner'
-import { AccountsPage } from '@/pages/AccountsPage'
-import { TokensPage } from '@/pages/TokensPage'
-import { UsagePage } from '@/pages/UsagePage'
-import { clearAdminToken, getAdminToken, messageOf, subscribeAuthState, verifyAdminToken } from './api-client'
-import { AppLayout, AuthContext, FormField } from './layout'
+import { AuthGate } from './auth'
+import { AppLayout } from './layout'
 
-const router = createBrowserRouter([
-  {
-    element: <AppLayout />,
-    children: [
-      { path: '/', element: <UsagePage /> },
-      { path: '/tokens', element: <TokensPage /> },
-      { path: '/accounts', element: <AccountsPage /> },
-      { path: '*', element: <Navigate to='/' replace /> }
-    ]
-  }
-])
+const UsagePage = lazy(() => import('@/pages/UsagePage').then((module) => ({ default: module.UsagePage })))
+const TokensPage = lazy(() => import('@/pages/TokensPage').then((module) => ({ default: module.TokensPage })))
+const AccountsPage = lazy(() => import('@/pages/AccountsPage').then((module) => ({ default: module.AccountsPage })))
 
-function AdminSignIn({ onSignedIn }: { onSignedIn: () => void }) {
-  const inputId = useId()
-  const [token, setToken] = useState('')
-  const [submitting, setSubmitting] = useState(false)
-
-  const submit = async (event: FormEvent) => {
-    event.preventDefault()
-    setSubmitting(true)
-    try {
-      await verifyAdminToken(token)
-      setToken('')
-      toast.success('Signed in')
-      onSignedIn()
-    } catch (error) {
-      toast.error(messageOf(error))
-    } finally {
-      setSubmitting(false)
-    }
-  }
-
+function PageFallback() {
   return (
-    <div className='safe-area-inset flex min-h-dvh items-center justify-center bg-background p-4 text-foreground'>
-      <Card className='w-full max-w-sm'>
-        <CardHeader>
-          <CardTitle className='flex items-center gap-2 text-lg'>
-            <KeyRound className='size-4' aria-hidden />
-            Sign in to Rialto
-          </CardTitle>
-        </CardHeader>
-        <form onSubmit={submit} noValidate>
-          <CardContent className='flex flex-col gap-4'>
-            <FormField label='Enter RIALTO_ADMIN_TOKEN' htmlFor={inputId}>
-              <Input
-                id={inputId}
-                type='password'
-                autoComplete='current-password'
-                placeholder='RIALTO_ADMIN_TOKEN'
-                value={token}
-                onChange={(event) => setToken(event.target.value)}
-              />
-            </FormField>
-          </CardContent>
-          <CardFooter className='mt-4 justify-end'>
-            <Button type='submit' disabled={submitting || token.trim().length === 0}>
-              {submitting ? 'Signing in…' : 'Sign in'}
-            </Button>
-          </CardFooter>
-        </form>
-      </Card>
+    <div
+      role='status'
+      aria-label='Loading page'
+      className='flex items-center gap-2 py-12 text-sm text-muted-foreground'
+    >
+      <Loader2 className='size-4 animate-spin' aria-hidden />
+      Loading…
     </div>
   )
 }
 
-export function App() {
-  const [authRequired, setAuthRequired] = useState(false)
-  const [hasToken, setHasToken] = useState(() => getAdminToken() !== null)
-  const [authGeneration, setAuthGeneration] = useState(0)
+const describeRouteError = (error: unknown): string => {
+  if (isRouteErrorResponse(error)) {
+    return error.statusText.length > 0 ? `${error.status} ${error.statusText}` : `Request failed (${error.status}).`
+  }
+  if (error instanceof Error && error.message.trim().length > 0) {
+    return error.message
+  }
+  return 'A newer version of Rialto may be available, or the connection was interrupted.'
+}
 
-  useEffect(
-    () =>
-      subscribeAuthState((event) => {
-        setHasToken(getAdminToken() !== null)
-        if (event.unauthorized) setAuthRequired(true)
-      }),
-    []
-  )
-
-  const signOut = useCallback(() => {
-    clearAdminToken()
-    setHasToken(false)
-    setAuthGeneration((value) => value + 1)
-    toast.success('Signed out')
-  }, [])
-
-  const signedIn = useCallback(() => {
-    setHasToken(getAdminToken() !== null)
-    setAuthRequired(false)
-    setAuthGeneration((value) => value + 1)
-  }, [])
-
-  const session = useMemo(() => ({ hasToken, authGeneration, signOut }), [hasToken, authGeneration, signOut])
+export function RouteErrorFallback({ error, onReload }: { error?: unknown; onReload?: () => void }) {
+  const handleReload = () => {
+    if (onReload !== undefined) {
+      onReload()
+      return
+    }
+    window.location.reload()
+  }
 
   return (
-    <AuthContext.Provider value={session}>
-      {authRequired ? <AdminSignIn onSignedIn={signedIn} /> : <RouterProvider router={router} />}
-      {/* Top centre: at the bottom they cover the buttons of an open dialog. */}
-      <Toaster richColors position='top-center' />
-    </AuthContext.Provider>
+    <div
+      role='alert'
+      className='mx-auto flex max-w-md flex-col items-center gap-4 rounded-lg border bg-card px-6 py-10 text-center'
+    >
+      <div className='flex flex-col gap-1.5'>
+        <h1 className='text-lg font-semibold'>This page could not be loaded</h1>
+        <p className='text-sm text-muted-foreground'>{describeRouteError(error)}</p>
+      </div>
+      <Button type='button' onClick={handleReload}>
+        <RefreshCw aria-hidden />
+        Reload page
+      </Button>
+    </div>
+  )
+}
+
+function RouterErrorElement() {
+  const error = useRouteError()
+  return <RouteErrorFallback error={error} />
+}
+
+const createAppRouter = () =>
+  createBrowserRouter([
+    {
+      element: <AppLayout />,
+      errorElement: (
+        <main className='flex min-h-dvh items-center justify-center bg-background p-6 text-foreground'>
+          <RouterErrorElement />
+        </main>
+      ),
+      children: [
+        {
+          errorElement: <RouterErrorElement />,
+          children: [
+            {
+              path: '/',
+              element: (
+                <Suspense fallback={<PageFallback />}>
+                  <UsagePage />
+                </Suspense>
+              )
+            },
+            {
+              path: '/tokens',
+              element: (
+                <Suspense fallback={<PageFallback />}>
+                  <TokensPage />
+                </Suspense>
+              )
+            },
+            {
+              path: '/accounts',
+              element: (
+                <Suspense fallback={<PageFallback />}>
+                  <AccountsPage />
+                </Suspense>
+              )
+            },
+            { path: '*', element: <Navigate to='/' replace /> }
+          ]
+        }
+      ]
+    }
+  ])
+
+export function App() {
+  const [router] = useState(createAppRouter)
+  return (
+    <>
+      <AuthGate>
+        <RouterProvider router={router} />
+      </AuthGate>
+      <Toaster richColors position='bottom-right' />
+    </>
   )
 }

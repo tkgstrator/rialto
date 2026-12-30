@@ -1,4 +1,4 @@
-import { type FormEvent, useId, useState } from 'react'
+import { type FormEvent, useId, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { type Account, api, type Vendor, VendorSchema } from '@/app/api-client'
 import { FormField, mutate, VENDOR_LABELS } from '@/app/layout'
@@ -17,6 +17,13 @@ import {
 } from './shared'
 
 export type AccountEditing = { mode: 'create' } | { mode: 'edit'; account: Account }
+
+type InvalidField = 'name' | 'secret' | 'baseUrl' | 'priority'
+
+interface AccountValidation {
+  field: InvalidField
+  message: string
+}
 
 const originOf = (baseUrl: string | null): string | null => {
   if (baseUrl === null) return null
@@ -44,17 +51,21 @@ const toAccountDraft = (editing: AccountEditing) => {
 
 type AccountDraft = ReturnType<typeof toAccountDraft>
 
-const accountProblem = (editing: AccountEditing, draft: AccountDraft): string | undefined => {
+const accountProblem = (editing: AccountEditing, draft: AccountDraft): AccountValidation | undefined => {
   const creating = editing.mode === 'create'
-  if (draft.name.trim().length === 0) return 'Give the account a name.'
-  if (!isWholeNumber(draft.priority)) return 'Priority is a whole number from 0 to 10000.'
+  if (draft.name.trim().length === 0) return { field: 'name', message: 'Give the account a name.' }
+  if (!isWholeNumber(draft.priority)) {
+    return { field: 'priority', message: 'Priority is a whole number from 0 to 10000.' }
+  }
   if (draft.kind === 'cli_harness') return undefined
-  if (creating && draft.secret.trim().length === 0) return 'Enter the API key.'
-  if (draft.vendor === 'openai_compat' && draft.baseUrl.trim().length === 0) return 'Enter the base URL.'
+  if (creating && draft.secret.trim().length === 0) return { field: 'secret', message: 'Enter the API key.' }
+  if (draft.vendor === 'openai_compat' && draft.baseUrl.trim().length === 0) {
+    return { field: 'baseUrl', message: 'Enter the base URL.' }
+  }
   if (editing.mode === 'edit' && editing.account.hasSecret && draft.secret.trim().length === 0) {
     const nextBaseUrl = draft.baseUrl.trim() === '' ? null : draft.baseUrl.trim()
     if (originOf(nextBaseUrl) !== originOf(editing.account.baseUrl)) {
-      return 'Provide a new API key when changing the base URL host.'
+      return { field: 'secret', message: 'Provide a new API key when changing the base URL host.' }
     }
   }
   return undefined
@@ -65,8 +76,14 @@ const saveAccount = (editing: AccountEditing, draft: AccountDraft) => {
   const baseUrl = draft.baseUrl.trim() === '' ? null : draft.baseUrl.trim()
   const secret = draft.secret.trim()
   if (editing.mode === 'edit') {
-    if (draft.kind === 'cli_harness') return api.accounts.update(editing.account.id, shared)
-    return api.accounts.update(editing.account.id, { ...shared, baseUrl, ...(secret === '' ? {} : { secret }) })
+    const expectedVersion = editing.account.version
+    if (draft.kind === 'cli_harness') return api.accounts.update(editing.account.id, { ...shared, expectedVersion })
+    return api.accounts.update(editing.account.id, {
+      ...shared,
+      baseUrl,
+      ...(secret === '' ? {} : { secret }),
+      expectedVersion
+    })
   }
   const { vendor } = draft
   if (isCliVendor(vendor)) {
@@ -77,21 +94,41 @@ const saveAccount = (editing: AccountEditing, draft: AccountDraft) => {
 
 function AccountForm({ editing, onDone }: { editing: AccountEditing; onDone: (saved: boolean) => void }) {
   const id = useId()
+  const nameRef = useRef<HTMLInputElement>(null)
+  const secretRef = useRef<HTMLInputElement>(null)
+  const baseUrlRef = useRef<HTMLInputElement>(null)
+  const priorityRef = useRef<HTMLInputElement>(null)
   const [draft, setDraft] = useState(() => toAccountDraft(editing))
+  const [invalidField, setInvalidField] = useState<InvalidField | undefined>(undefined)
   const [saving, setSaving] = useState(false)
   const creating = editing.mode === 'create'
-  const set = (change: Partial<AccountDraft>) => setDraft((previous) => ({ ...previous, ...change }))
+  const set = (change: Partial<AccountDraft>) => {
+    setDraft((previous) => ({ ...previous, ...change }))
+    setInvalidField(undefined)
+  }
 
   const setKind = (value: string) => {
     const kind: Kind = value === 'cli_harness' ? 'cli_harness' : 'api_key'
     set({ kind, vendor: vendorsOf(kind)[0] })
   }
 
+  const focusField = (field: InvalidField) => {
+    const targets: Record<InvalidField, HTMLInputElement | null> = {
+      name: nameRef.current,
+      secret: secretRef.current,
+      baseUrl: baseUrlRef.current,
+      priority: priorityRef.current
+    }
+    targets[field]?.focus()
+  }
+
   const submit = async (event: FormEvent) => {
     event.preventDefault()
     const problem = accountProblem(editing, draft)
     if (problem !== undefined) {
-      toast.error(problem)
+      setInvalidField(problem.field)
+      toast.error(problem.message)
+      focusField(problem.field)
       return
     }
     setSaving(true)
@@ -104,7 +141,9 @@ function AccountForm({ editing, onDone }: { editing: AccountEditing; onDone: (sa
     <form onSubmit={submit} noValidate className='flex flex-col gap-4'>
       <FormField label='Name' htmlFor={`${id}-name`}>
         <Input
+          ref={nameRef}
           id={`${id}-name`}
+          aria-invalid={invalidField === 'name'}
           value={draft.name}
           maxLength={100}
           autoComplete='off'
@@ -146,9 +185,11 @@ function AccountForm({ editing, onDone }: { editing: AccountEditing; onDone: (sa
         <>
           <FormField label={creating ? 'API key' : 'Replace API key'} htmlFor={`${id}-secret`}>
             <Input
+              ref={secretRef}
               id={`${id}-secret`}
               type='password'
               autoComplete='new-password'
+              aria-invalid={invalidField === 'secret'}
               placeholder={creating ? undefined : 'Leave empty to keep the current key'}
               value={draft.secret}
               onChange={(event) => set({ secret: event.target.value })}
@@ -159,9 +200,11 @@ function AccountForm({ editing, onDone }: { editing: AccountEditing; onDone: (sa
             htmlFor={`${id}-url`}
           >
             <Input
+              ref={baseUrlRef}
               id={`${id}-url`}
               type='url'
               placeholder='https://'
+              aria-invalid={invalidField === 'baseUrl'}
               value={draft.baseUrl}
               onChange={(event) => set({ baseUrl: event.target.value })}
             />
@@ -170,10 +213,12 @@ function AccountForm({ editing, onDone }: { editing: AccountEditing; onDone: (sa
       ) : null}
       <FormField label='Priority (lower is tried first)' htmlFor={`${id}-priority`}>
         <Input
+          ref={priorityRef}
           id={`${id}-priority`}
           type='number'
           min={0}
           max={10000}
+          aria-invalid={invalidField === 'priority'}
           value={draft.priority}
           onChange={(event) => set({ priority: event.target.value })}
         />

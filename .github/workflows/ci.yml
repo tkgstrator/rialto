@@ -4,6 +4,7 @@ on:
   pull_request:
   push:
     branches: [main, develop, master]
+  workflow_dispatch:
 
 # Every `bun install` reads @qtmleap packages from GitHub Packages, which
 # needs a token even to read (bunfig.toml). Dependabot's PRs get it from the
@@ -116,6 +117,62 @@ jobs:
           CI_CHANGE_REASON: ${{ needs['ci-change-scope'].outputs.reason }}
         run: |
           printf '%s\n' "$CI_CHANGE_REASON" >> "$GITHUB_STEP_SUMMARY"
+
+  db-integration:
+    env:
+      GH_TOKEN: '${{ fromJSON((needs[''ci-change-scope''].result != ''success'' || needs[''ci-change-scope''].outputs.docs_only != ''true'') && toJSON(secrets.GH_TOKEN) || ''""'') }}'
+    if: ${{ !cancelled() && (true) }}
+    needs: ["ci-change-scope"]
+    name: DB Integration
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: password
+          POSTGRES_DB: rialto_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d rialto_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v7
+        if: ${{ (needs['ci-change-scope'].result != 'success' || needs['ci-change-scope'].outputs.docs_only != 'true') }}
+      - uses: oven-sh/setup-bun@v2
+        if: ${{ (needs['ci-change-scope'].result != 'success' || needs['ci-change-scope'].outputs.docs_only != 'true') }}
+        with:
+          bun-version: latest
+      - run: bun install --frozen-lockfile
+        if: ${{ (needs['ci-change-scope'].result != 'success' || needs['ci-change-scope'].outputs.docs_only != 'true') }}
+      - name: Apply Prisma migrations
+        if: ${{ (needs['ci-change-scope'].result != 'success' || needs['ci-change-scope'].outputs.docs_only != 'true') }}
+        env:
+          DATABASE_URL: postgres://postgres:password@127.0.0.1:5432/rialto_test
+        run: bunx prisma migrate deploy
+      - name: Verify no schema drift
+        if: ${{ (needs['ci-change-scope'].result != 'success' || needs['ci-change-scope'].outputs.docs_only != 'true') }}
+        env:
+          DATABASE_URL: postgres://postgres:password@127.0.0.1:5432/rialto_test
+        run: bunx prisma migrate diff --from-config-datasource --to-schema src/prisma/schema.prisma --exit-code
+      - name: Run PostgreSQL integration tests
+        if: ${{ (needs['ci-change-scope'].result != 'success' || needs['ci-change-scope'].outputs.docs_only != 'true') }}
+        env:
+          TEST_DATABASE_URL: postgres://postgres:password@127.0.0.1:5432/rialto_test
+          RIALTO_SKIP_LIVE_TESTS: "1"
+        run: bun test __tests__/db/
+      - name: Docs-only exemption
+        if: ${{ needs['ci-change-scope'].result == 'success' && needs['ci-change-scope'].outputs.docs_only == 'true' }}
+        shell: bash
+        working-directory: .
+        env:
+          CI_CHANGE_REASON: ${{ needs['ci-change-scope'].outputs.reason }}
+        run: |
+          printf '%s\n' "$CI_CHANGE_REASON" >> "$GITHUB_STEP_SUMMARY"
+
   build:
     env:
       GH_TOKEN: '${{ fromJSON((needs[''ci-change-scope''].result != ''success'' || needs[''ci-change-scope''].outputs.docs_only != ''true'') && toJSON(secrets.GH_TOKEN) || ''""'') }}'
@@ -135,6 +192,73 @@ jobs:
       - run: bun run build
 
         if: ${{ (needs['ci-change-scope'].result != 'success' || needs['ci-change-scope'].outputs.docs_only != 'true') }}
+      - name: Docs-only exemption
+        if: ${{ needs['ci-change-scope'].result == 'success' && needs['ci-change-scope'].outputs.docs_only == 'true' }}
+        shell: bash
+        working-directory: .
+        env:
+          CI_CHANGE_REASON: ${{ needs['ci-change-scope'].outputs.reason }}
+        run: |
+          printf '%s\n' "$CI_CHANGE_REASON" >> "$GITHUB_STEP_SUMMARY"
+
+  e2e:
+    env:
+      GH_TOKEN: '${{ fromJSON((needs[''ci-change-scope''].result != ''success'' || needs[''ci-change-scope''].outputs.docs_only != ''true'') && toJSON(secrets.GH_TOKEN) || ''""'') }}'
+    if: ${{ !cancelled() && (true) }}
+    needs: ["ci-change-scope"]
+    name: E2E (Playwright)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: password
+          POSTGRES_DB: rialto_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d rialto_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v7
+        if: ${{ (needs['ci-change-scope'].result != 'success' || needs['ci-change-scope'].outputs.docs_only != 'true') }}
+      - uses: oven-sh/setup-bun@v2
+        if: ${{ (needs['ci-change-scope'].result != 'success' || needs['ci-change-scope'].outputs.docs_only != 'true') }}
+        with:
+          bun-version: latest
+      - run: bun install --frozen-lockfile
+        if: ${{ (needs['ci-change-scope'].result != 'success' || needs['ci-change-scope'].outputs.docs_only != 'true') }}
+      - name: Install Playwright Chromium
+        if: ${{ (needs['ci-change-scope'].result != 'success' || needs['ci-change-scope'].outputs.docs_only != 'true') }}
+        run: bunx playwright install --with-deps chromium
+      - name: Apply Prisma migrations
+        if: ${{ (needs['ci-change-scope'].result != 'success' || needs['ci-change-scope'].outputs.docs_only != 'true') }}
+        env:
+          DATABASE_URL: postgres://postgres:password@127.0.0.1:5432/rialto_test
+        run: bunx prisma migrate deploy
+      - name: Build production bundle
+        if: ${{ (needs['ci-change-scope'].result != 'success' || needs['ci-change-scope'].outputs.docs_only != 'true') }}
+        run: bun run build
+      - name: Run Playwright E2E suite
+        if: ${{ (needs['ci-change-scope'].result != 'success' || needs['ci-change-scope'].outputs.docs_only != 'true') }}
+        env:
+          TEST_DATABASE_URL: postgres://postgres:password@127.0.0.1:5432/rialto_test
+          RIALTO_ADMIN_TOKEN: ci-e2e-admin-secret
+          RIALTO_MASTER_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+          RIALTO_TRUST_LOCAL: "false"
+        run: bun run test:e2e -- --retries=0
+      - name: Upload Playwright failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: |
+            playwright-report/
+            test-results/
+          if-no-files-found: ignore
       - name: Docs-only exemption
         if: ${{ needs['ci-change-scope'].result == 'success' && needs['ci-change-scope'].outputs.docs_only == 'true' }}
         shell: bash

@@ -134,7 +134,7 @@ export const shouldMarkInvalid = (authCheckedAt: Date | null, startedAtMs: numbe
   authCheckedAt === null || authCheckedAt.getTime() < startedAtMs
 
 export const probeAccountWhere = (accountId: string, auth: AuthCheck, startedAtMs: number) =>
-  auth.state === 'invalid'
+  auth.state === 'invalid' || auth.state === 'live'
     ? { id: accountId, OR: [{ authCheckedAt: null }, { authCheckedAt: { lt: dayjs(startedAtMs).toDate() } }] }
     : { id: accountId }
 
@@ -149,7 +149,7 @@ const authUpdate = (auth: AuthCheck, now: Date) => {
   return {}
 }
 
-const prismaProbeStore: ProbeStore = {
+export const prismaProbeStore: ProbeStore = {
   listAccounts: () =>
     getPrismaClient().account.findMany({
       where: { kind: 'cli_harness', enabled: true, vendor: { in: [...HARNESS_VENDORS] } },
@@ -199,9 +199,18 @@ export interface QuotaCollector {
   stop: () => Promise<void>
 }
 
+export type CollectorScheduler = (fn: () => void, ms: number) => () => void
+
+const defaultCollectorScheduler: CollectorScheduler = (fn, ms) => {
+  const timer = setTimeout(fn, ms)
+  timer.unref()
+  return () => clearTimeout(timer)
+}
+
 export const startQuotaCollector = (
   intervalMs: number = DEFAULT_INTERVAL_MS,
-  store: ProbeStore = prismaProbeStore
+  store: ProbeStore = prismaProbeStore,
+  schedule: CollectorScheduler = defaultCollectorScheduler
 ): QuotaCollector => {
   const shutdown = new AbortController()
   const { signal } = shutdown
@@ -227,16 +236,15 @@ export const startQuotaCollector = (
     }
   }
 
-  const state: { running: Promise<void>; timer: ReturnType<typeof setTimeout> | undefined } = {
+  const state: { running: Promise<void>; cancelTimer: (() => void) | undefined } = {
     running: Promise.resolve(),
-    timer: undefined
+    cancelTimer: undefined
   }
   // The next round is timed from the end of this one, so they never overlap.
   const round = (): void => {
     state.running = collect().then(() => {
       if (signal.aborted) return
-      state.timer = setTimeout(round, intervalMs)
-      state.timer.unref()
+      state.cancelTimer = schedule(round, intervalMs)
     })
   }
   round()
@@ -244,7 +252,8 @@ export const startQuotaCollector = (
   return {
     stop: async () => {
       shutdown.abort()
-      clearTimeout(state.timer)
+      state.cancelTimer?.()
+      state.cancelTimer = undefined
       await state.running
     }
   }

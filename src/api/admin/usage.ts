@@ -35,6 +35,8 @@ const OverviewQuerySchema = z.object({
 
 const LogsQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(500).default(50),
+  offset: z.coerce.number().int().min(0).max(10_000).optional(),
+  since: z.iso.datetime({ offset: true }).optional(),
   model: z.string().nonempty().optional(),
   accountId: z.string().nonempty().optional(),
   accessTokenId: z.string().nonempty().optional()
@@ -95,11 +97,17 @@ export const prismaUsageStore: UsageStore = {
       GROUP BY 1, 2`
     return parseRows(rows)
   },
-  listLogs: ({ limit, model, accountId, accessTokenId }) =>
+  listLogs: ({ limit, offset, since, model, accountId, accessTokenId }) =>
     getPrismaClient().requestLog.findMany({
-      where: { requestedModel: model, accountId, accessTokenId },
+      where: {
+        requestedModel: model,
+        accountId,
+        accessTokenId,
+        ...(since === undefined ? {} : { createdAt: { gte: dayjs(since).toDate() } })
+      },
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-      take: limit
+      take: limit,
+      ...(offset === undefined ? {} : { skip: offset })
     })
 }
 

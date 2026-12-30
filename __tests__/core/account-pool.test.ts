@@ -25,6 +25,7 @@ const account = (id: string, overrides: Partial<Account> = {}): Account => ({
   consecutiveFailures: 0,
   quotaJson: null,
   quotaUpdatedAt: null,
+  version: 0,
   createdAt: at(0),
   updatedAt: at(0),
   ...overrides

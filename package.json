@@ -16,6 +16,7 @@
     "mocks:diff": "bun run .claude/skills/ui-mock-diff/scripts/diff.ts",
     "test": "RIALTO_SKIP_LIVE_TESTS=1 bun test __tests__/",
     "test:coverage": "RIALTO_SKIP_LIVE_TESTS=1 bun test --coverage __tests__/",
+    "test:e2e": "playwright test",
     "browser:install": "playwright install chromium",
     "db:migrate:test": "TEST_DATABASE_URL=\"${TEST_DATABASE_URL:-postgres://postgres:password@postgres:5432/rialto_test}\" DATABASE_URL=\"$TEST_DATABASE_URL\" prisma migrate deploy",
     "db:generate": "prisma generate",

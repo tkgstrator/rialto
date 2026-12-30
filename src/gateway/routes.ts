@@ -167,9 +167,12 @@ const allowedModels = async (c: ClientContext, router: GatewayRouter): Promise<M
 
 const findAllowedModel = async (c: ClientContext, router: GatewayRouter, rawId: string): Promise<ModelRoute> => {
   const id = bareModelName(rawId)
-  const routes = await allowedModels(c, router)
-  const found = routes.find(({ modelName }) => bareModelName(modelName) === id)
-  if (found === undefined) {
+  const token = c.get('accessToken')
+  if (!isModelAllowed(token, id)) {
+    throw new GatewayError('model_not_found', `The model ${rawId} does not exist or is not enabled.`)
+  }
+  const found = await router.findRoute(id)
+  if (found === null || !found.enabled || !isModelAllowed(token, found.modelName)) {
     throw new GatewayError('model_not_found', `The model ${rawId} does not exist or is not enabled.`)
   }
   return found

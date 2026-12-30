@@ -43,6 +43,9 @@ export const found = <T>(record: T | null, what: string): T => {
 
 export const isoOrNull = (date: Date | null): string | null => (date === null ? null : date.toISOString())
 
+export const isUniqueViolation = (error: unknown): boolean =>
+  typeof error === 'object' && error !== null && 'code' in error && error.code === 'P2002'
+
 export const NameSchema = z.string().trim().nonempty().max(100)
 
 // --------------------------------------------------------------- schemas

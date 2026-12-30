@@ -63,6 +63,8 @@ ccr-auth/
 # chrome-devtools save into the cwd). Never commit these.
 /*.png
 .playwright-mcp/
+playwright-report/
+test-results/
 screenshots/
 logs/
 

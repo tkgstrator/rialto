@@ -11,7 +11,7 @@ import { GatewayError } from '@/core/ir'
 import { getPrismaClient } from '@/db/client'
 import type { ModelRoute, ModelRouteTarget, Prisma, Vendor } from '@/generated/prisma/client'
 import { type AdminAccountStore, PrioritySchema } from './accounts'
-import { found, parseBody } from './tokens'
+import { found, isUniqueViolation, parseBody } from './tokens'
 
 // --------------------------------------------------------------- schemas
 
@@ -84,10 +84,13 @@ type RouteData = z.output<typeof RouteCreateSchema>
 export interface ModelRouteStore {
   list: () => Promise<RouteRecord[]>
   find: (id: string) => Promise<RouteRecord | null>
+  findByName: (modelName: string) => Promise<RouteRecord | null>
   create: (data: RouteData) => Promise<RouteRecord>
   update: (id: string, data: Partial<RouteData>) => Promise<RouteRecord>
   remove: (id: string) => Promise<boolean>
 }
+
+export type AccountLookup = Pick<AdminAccountStore, 'findMany'>
 
 const withTargets = {
   targets: { orderBy: [{ priority: 'asc' }, { vendor: 'asc' }, { upstreamModel: 'asc' }] }
@@ -101,6 +104,13 @@ const replaceTargets = (targets: TargetData[] | undefined) =>
 export const prismaModelRouteStore: ModelRouteStore = {
   list: () => getPrismaClient().modelRoute.findMany({ include: withTargets, orderBy: { modelName: 'asc' } }),
   find: (id) => getPrismaClient().modelRoute.findUnique({ where: { id }, include: withTargets }),
+  findByName: (modelName) => {
+    const canonical = bareModelName(modelName)
+    return getPrismaClient().modelRoute.findFirst({
+      where: { modelName: { in: [canonical, `models/${canonical}`] } },
+      include: withTargets
+    })
+  },
   create: ({ targets, ...data }) =>
     getPrismaClient().modelRoute.create({ data: { ...data, targets: { create: targets } }, include: withTargets }),
   update: (id, { targets, ...data }) =>
@@ -140,30 +150,35 @@ const toRouteView = (route: RouteRecord) => ({
  * is gone, so that such a route can still be edited.
  */
 const assertPinsMatch = async (
-  accounts: Pick<AdminAccountStore, 'find'>,
+  accounts: AccountLookup,
   targets: TargetData[],
   existing: RouteRecord['targets']
 ): Promise<void> => {
   const kept = new Set(existing.map((target) => JSON.stringify([target.vendor, target.accountId])))
-  for (const { vendor, accountId } of targets) {
-    if (accountId === null || kept.has(JSON.stringify([vendor, accountId]))) continue
-    const account = await accounts.find(accountId)
-    if (account === null || account.vendor !== vendor) {
+  const pinsToCheck = targets.filter(
+    (target): target is TargetData & { accountId: string } =>
+      target.accountId !== null && !kept.has(JSON.stringify([target.vendor, target.accountId]))
+  )
+  if (pinsToCheck.length === 0) return
+  const uniqueIds = [...new Set(pinsToCheck.map((target) => target.accountId))]
+  const foundAccounts = await accounts.findMany(uniqueIds)
+  const byId = new Map(foundAccounts.map((account) => [account.id, account]))
+  for (const { vendor, accountId } of pinsToCheck) {
+    const account = byId.get(accountId)
+    if (account === undefined || account.vendor !== vendor) {
       throw new GatewayError('invalid_request', `targets: no ${vendor} account with id ${accountId}`)
     }
   }
 }
 
-const isUniqueViolation = (error: unknown): boolean =>
-  typeof error === 'object' && error !== null && 'code' in error && error.code === 'P2002'
-
 const assertUniqueModelName = async (store: ModelRouteStore, modelName: string, excludeId?: string): Promise<void> => {
-  const routes = await store.list()
-  const conflict = routes.some((route) => route.id !== excludeId && bareModelName(route.modelName) === modelName)
-  if (conflict) throw new GatewayError('conflict', 'That model name is already in use.')
+  const existing = await store.findByName(modelName)
+  if (existing !== null && existing.id !== excludeId) {
+    throw new GatewayError('conflict', 'That model name is already in use.')
+  }
 }
 
-export const createModelRoutes = (store: ModelRouteStore, accounts: Pick<AdminAccountStore, 'find'>): Hono => {
+export const createModelRoutes = (store: ModelRouteStore, accounts: AccountLookup): Hono => {
   const app = new Hono()
 
   app.get('/', async (c) => c.json({ models: (await store.list()).map(toRouteView) }))

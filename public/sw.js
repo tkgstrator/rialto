@@ -82,11 +82,16 @@ self.addEventListener('fetch', (event) => {
   // ever serving a hit.
   if (!STATIC_EXTENSIONS.test(url.pathname) || url.search !== '') return
 
+  const isHtmlResponse = (response) => {
+    const contentType = response.headers.get('content-type')
+    return typeof contentType === 'string' && contentType.toLowerCase().includes('text/html')
+  }
+
   event.respondWith(
     caches.match(request).then((cached) => {
-      if (cached) return cached
+      if (cached && !isHtmlResponse(cached)) return cached
       return fetch(request).then((response) => {
-        if (response.ok) {
+        if (response.ok && !isHtmlResponse(response)) {
           const copy = response.clone()
           caches.open(CACHE_NAME).then((cache) => cache.put(request, copy))
         }

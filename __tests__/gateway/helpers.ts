@@ -33,6 +33,7 @@ export const account = (id: string, vendor: Vendor, overrides: Partial<Account> 
   consecutiveFailures: 0,
   quotaJson: null,
   quotaUpdatedAt: null,
+  version: 0,
   createdAt: EPOCH,
   updatedAt: EPOCH,
   ...overrides

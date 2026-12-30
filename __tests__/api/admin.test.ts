@@ -28,6 +28,7 @@ import {
   TokenListSchema,
   TokenResultSchema
 } from '@/app/api-client'
+import { bareModelName } from '@/core/auth'
 import { decryptSecret, hashToken } from '@/core/crypto'
 import type { HarnessVendor, LoginOutcome, LoginSession, LoginSessionSnapshot } from '@/gateway/harnesses'
 import type { AccountProbe } from '@/gateway/harnesses/quota'
@@ -93,12 +94,26 @@ const setup = (slots: UsageSlot[] = []) => {
     update: async (id, data) => tokens.put({ ...tokens.get(id), ...data })
   }
 
+  const accountClock = { value: NOW }
+  const findAccountCalls: string[] = []
+  const findManyAccountCalls: string[][] = []
+  const listModelCalls = { value: 0 }
+
   const accountStore: AdminAccountStore = {
     list: accounts.list,
-    find: accounts.find,
+    find: async (id) => {
+      findAccountCalls.push(id)
+      return accounts.find(id)
+    },
+    findMany: async (ids) => {
+      findManyAccountCalls.push(ids)
+      const wanted = new Set(ids)
+      return [...accounts.rows.values()].filter((row) => wanted.has(row.id))
+    },
     remove: accounts.remove,
-    create: async (data) =>
-      accounts.put({
+    create: async (data) => {
+      accountClock.value += 1
+      return accounts.put({
         ...data,
         id: accounts.nextId(),
         authStatus: 'unknown',
@@ -108,17 +123,40 @@ const setup = (slots: UsageSlot[] = []) => {
         cooldownReason: null,
         consecutiveFailures: 0,
         quotaJson: null,
-        quotaUpdatedAt: null
-      }),
-    update: async (id, data) => accounts.put({ ...accounts.get(id), ...data })
+        quotaUpdatedAt: null,
+        version: 0,
+        updatedAt: dayjs(accountClock.value).toDate()
+      })
+    },
+    update: async (id, data, expectedVersion) => {
+      const current = accounts.get(id)
+      if (expectedVersion !== undefined && current.version !== expectedVersion) {
+        return null
+      }
+      accountClock.value += 1
+      return accounts.put({
+        ...current,
+        ...data,
+        version: current.version + 1,
+        updatedAt: dayjs(accountClock.value).toDate()
+      })
+    }
   }
 
   const toTargets = (targets: Omit<RouteRecord['targets'][number], 'id'>[]) =>
     targets.map((target) => ({ ...target, id: models.nextId() }))
 
   const modelStore: ModelRouteStore = {
-    list: models.list,
+    list: async () => {
+      listModelCalls.value += 1
+      return models.list()
+    },
     find: models.find,
+    findByName: async (modelName) => {
+      const canonical = bareModelName(modelName)
+      const foundRoute = [...models.rows.values()].find((row) => bareModelName(row.modelName) === canonical)
+      return foundRoute === undefined ? null : foundRoute
+    },
     remove: models.remove,
     create: async ({ targets, ...data }) => models.put({ ...data, id: models.nextId(), targets: toTargets(targets) }),
     update: async (id, { targets, ...data }) => {
@@ -301,7 +339,10 @@ const setup = (slots: UsageSlot[] = []) => {
     savedFiles,
     cancelledLogins,
     since,
-    filters
+    filters,
+    findAccountCalls,
+    findManyAccountCalls,
+    listModelCalls
   }
 }
 
@@ -521,12 +562,42 @@ describe('accounts', () => {
     expect(sealed === null ? null : decryptSecret(sealed)).toBe('sk-ant-rotated-secret')
   })
 
-  test('a taken name is a 400, not a crash', async () => {
+  test('a taken name is a 409, not a crash', async () => {
     const { call } = setup()
-    await call('POST', '/accounts', claudeKey)
+    const first = await read(AccountResultSchema, await call('POST', '/accounts', claudeKey))
     const response = await call('POST', '/accounts', claudeKey)
-    expect(response.status).toBe(400)
+    expect(response.status).toBe(409)
     expect(await response.text()).toContain('already in use')
+
+    const second = await read(AccountResultSchema, await call('POST', '/accounts', { ...claudeKey, name: 'claude-2' }))
+    const conflictPatch = await call('PATCH', `/accounts/${second.account.id}`, { name: first.account.name })
+    expect(conflictPatch.status).toBe(409)
+    expect(await conflictPatch.text()).toContain('already in use')
+  })
+
+  test('PATCH enforces optimistic concurrency with expectedVersion and returns 409 on stale writes', async () => {
+    const { call } = setup()
+    const created = await read(AccountResultSchema, await call('POST', '/accounts', claudeKey))
+    expect(created.account.version).toBe(0)
+
+    // Matching expectedVersion succeeds and increments version.
+    const firstPatch = await read(
+      AccountResultSchema,
+      await call('PATCH', `/accounts/${created.account.id}`, {
+        priority: 50,
+        expectedVersion: created.account.version
+      })
+    )
+    expect(firstPatch.account.priority).toBe(50)
+    expect(firstPatch.account.version).toBe(1)
+
+    // Reusing the stale expectedVersion returns 409.
+    const stalePatch = await call('PATCH', `/accounts/${created.account.id}`, {
+      secret: 'sk-ant-stale-rotation',
+      expectedVersion: created.account.version
+    })
+    expect(stalePatch.status).toBe(409)
+    expect(await stalePatch.text()).toContain('modified concurrently')
   })
 
   test('replacing the secret forgets the old refusal and cooldown', async () => {
@@ -775,6 +846,31 @@ describe('models', () => {
     )
     expect(renamed.model.modelName).toBe('gemini-2.5-flash')
   })
+
+  test('batches pin lookups via findMany and validates uniqueness via findByName without list scan', async () => {
+    const { call, findAccountCalls, findManyAccountCalls, listModelCalls } = setup()
+    const { account: a1 } = await read(AccountResultSchema, await call('POST', '/accounts', claudeKey))
+    const { account: a2 } = await read(
+      AccountResultSchema,
+      await call('POST', '/accounts', { kind: 'api_key', name: 'oa', vendor: 'openai', apiKey: 'sk-oa-secret' })
+    )
+
+    findAccountCalls.length = 0
+    findManyAccountCalls.length = 0
+    listModelCalls.value = 0
+
+    const response = await call('POST', '/models', {
+      modelName: 'batched-model',
+      targets: [
+        { vendor: 'anthropic', upstreamModel: 'claude-sonnet', accountId: a1.id, priority: 10 },
+        { vendor: 'openai', upstreamModel: 'gpt-5', accountId: a2.id, priority: 20 }
+      ]
+    })
+    expect(response.status).toBe(201)
+    expect(findAccountCalls).toEqual([])
+    expect(findManyAccountCalls).toEqual([[a1.id, a2.id]])
+    expect(listModelCalls.value).toBe(0)
+  })
 })
 
 describe('usage', () => {
@@ -861,9 +957,11 @@ describe('usage', () => {
     const { logs } = await read(LogListSchema, await call('GET', '/usage/logs?model=&accountId=a1'))
     expect(logs).toMatchObject([{ id: 'log-1', failoverCount: 1, createdAt: '2026-12-29T10:00:00.000Z' }])
     await call('GET', '/usage/logs?limit=5&model=sonnet&accessTokenId=t1')
+    await call('GET', '/usage/logs?limit=26&offset=25&since=2026-12-28T11:00:00.000Z')
     expect(filters).toEqual([
       { limit: 50, accountId: 'a1' },
-      { limit: 5, model: 'sonnet', accessTokenId: 't1' }
+      { limit: 5, model: 'sonnet', accessTokenId: 't1' },
+      { limit: 26, offset: 25, since: '2026-12-28T11:00:00.000Z' }
     ])
   })
 

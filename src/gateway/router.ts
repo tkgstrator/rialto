@@ -223,6 +223,7 @@ export interface GatewayRouter {
   chat: (request: CanonicalChatRequest, context: CallContext) => Promise<ChatAnswer>
   image: (request: CanonicalImageRequest, context: CallContext) => Promise<CanonicalImageResponse>
   listModels: () => Promise<ModelRoute[]>
+  findRoute: (modelName: string) => Promise<ModelRoute | null>
 }
 
 export const createGatewayRouter = (overrides: Partial<GatewayDeps> = {}): GatewayRouter => {
@@ -307,6 +308,7 @@ export const createGatewayRouter = (overrides: Partial<GatewayDeps> = {}): Gatew
       return value.response
     },
 
-    listModels: () => store.listEnabledRoutes()
+    listModels: () => store.listEnabledRoutes(),
+    findRoute: (modelName) => store.findRoute(modelName)
   }
 }

@@ -6,32 +6,29 @@
  * that is unset DATABASE_URL is dropped, so nothing can reach the dev
  * database by accident.
  */
-import { mkdirSync } from 'node:fs'
+import { afterAll } from 'bun:test'
+import { mkdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { assertSafeTestDatabaseUrl, readStringEnv } from '../e2e/db-guard'
 
-const TMP_HOME = join(tmpdir(), `rialto-test-home-${process.pid}`, '.rialto')
+const TMP_ROOT = join(tmpdir(), `rialto-test-home-${process.pid}`)
+const TMP_HOME = join(TMP_ROOT, '.rialto')
 mkdirSync(TMP_HOME, { recursive: true })
 process.env.RIALTO_HOME_DIR = TMP_HOME
+afterAll(() => {
+  rmSync(TMP_ROOT, { recursive: true, force: true })
+})
 // Refusals under test are logged as warnings and errors; LOG_LEVEL=debug shows them.
 if (process.env.LOG_LEVEL === undefined) process.env.LOG_LEVEL = 'fatal'
 
-const devUrl = process.env.DATABASE_URL
-const testUrl = process.env.TEST_DATABASE_URL
+const devUrl = readStringEnv('DATABASE_URL')
+const testUrl = readStringEnv('TEST_DATABASE_URL')
 
-if (testUrl !== undefined && testUrl.length > 0) {
-  if (testUrl === devUrl) {
-    throw new Error('TEST_DATABASE_URL must differ from DATABASE_URL — refusing to run tests against the dev DB.')
-  }
-  // Require "test" in the name, so a typo cannot point the suite at a real
-  // database.
-  const dbName = new URL(testUrl).pathname.slice(1)
-  if (!/test/i.test(dbName)) {
-    throw new Error(
-      `TEST_DATABASE_URL database name "${dbName}" must contain "test" — refusing to run tests against a non-test DB.`
-    )
-  }
+if (testUrl !== undefined) {
+  assertSafeTestDatabaseUrl(testUrl, devUrl)
   process.env.DATABASE_URL = testUrl
+  Reflect.set(globalThis, Symbol.for('rialto.testDbRouted'), true)
 } else {
   delete process.env.DATABASE_URL
 }

@@ -1,5 +1,5 @@
 import { Plus, Trash2 } from 'lucide-react'
-import { type FormEvent, useId, useState } from 'react'
+import { type FormEvent, useId, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { type Account, api, type ModelRoute, VENDORS, type Vendor, VendorSchema } from '@/app/api-client'
 import { FormField, mutate, VENDOR_LABELS } from '@/app/layout'
@@ -21,6 +21,19 @@ interface TargetDraft {
   upstreamModel: string
   priority: string
   enabled: boolean
+}
+
+type InvalidField =
+  | { kind: 'modelName' }
+  | { kind: 'inputPer1M' }
+  | { kind: 'outputPer1M' }
+  | { kind: 'targets' }
+  | { kind: 'targetModel'; key: string }
+  | { kind: 'targetPriority'; key: string }
+
+interface ModelValidation {
+  field: InvalidField
+  message: string
 }
 
 // Not crypto.randomUUID: it is missing when the page is served over plain HTTP.
@@ -77,16 +90,25 @@ const toModelDraft = (editing: ModelEditing) => {
 
 type ModelDraft = ReturnType<typeof toModelDraft>
 
-const modelProblem = (draft: ModelDraft): string | undefined => {
-  if (draft.modelName.trim().length === 0) return 'Give the model a name.'
-  const prices = [draft.inputPer1M, draft.outputPer1M].filter((price) => price !== '')
-  if (prices.some((price) => !(Number(price) >= 0))) return 'Prices cannot be negative.'
-  if (draft.targets.length === 0) return 'Add at least one target.'
-  if (draft.targets.some((target) => target.upstreamModel.trim().length === 0)) {
-    return 'Every target needs an upstream model.'
+const modelProblem = (draft: ModelDraft): ModelValidation | undefined => {
+  if (draft.modelName.trim().length === 0) return { field: { kind: 'modelName' }, message: 'Give the model a name.' }
+  if (draft.inputPer1M !== '' && !(Number(draft.inputPer1M) >= 0)) {
+    return { field: { kind: 'inputPer1M' }, message: 'Prices cannot be negative.' }
   }
-  if (draft.targets.some((target) => !isWholeNumber(target.priority))) {
-    return 'Priority is a whole number from 0 to 10000.'
+  if (draft.outputPer1M !== '' && !(Number(draft.outputPer1M) >= 0)) {
+    return { field: { kind: 'outputPer1M' }, message: 'Prices cannot be negative.' }
+  }
+  if (draft.targets.length === 0) return { field: { kind: 'targets' }, message: 'Add at least one target.' }
+  const missingModel = draft.targets.find((target) => target.upstreamModel.trim().length === 0)
+  if (missingModel !== undefined) {
+    return { field: { kind: 'targetModel', key: missingModel.key }, message: 'Every target needs an upstream model.' }
+  }
+  const badPriority = draft.targets.find((target) => !isWholeNumber(target.priority))
+  if (badPriority !== undefined) {
+    return {
+      field: { kind: 'targetPriority', key: badPriority.key },
+      message: 'Priority is a whole number from 0 to 10000.'
+    }
   }
   return undefined
 }
@@ -124,11 +146,21 @@ interface TargetFieldsProps {
   target: TargetDraft
   position: number
   accounts: Account[]
+  invalidModel: boolean
+  invalidPriority: boolean
   onChange: (change: Partial<TargetDraft>) => void
   onRemove: () => void
 }
 
-function TargetFields({ target, position, accounts, onChange, onRemove }: TargetFieldsProps) {
+function TargetFields({
+  target,
+  position,
+  accounts,
+  invalidModel,
+  invalidPriority,
+  onChange,
+  onRemove
+}: TargetFieldsProps) {
   const id = useId()
   return (
     <fieldset className='flex min-w-0 flex-col gap-3 border-t pt-3'>
@@ -157,8 +189,10 @@ function TargetFields({ target, position, accounts, onChange, onRemove }: Target
         <FormField label='Upstream model' htmlFor={`${id}-model`}>
           <Input
             id={`${id}-model`}
+            data-target-model={target.key}
             className='font-mono'
             autoComplete='off'
+            aria-invalid={invalidModel}
             value={target.upstreamModel}
             onChange={(event) => onChange({ upstreamModel: event.target.value })}
           />
@@ -166,9 +200,11 @@ function TargetFields({ target, position, accounts, onChange, onRemove }: Target
         <FormField label='Priority' htmlFor={`${id}-priority`}>
           <Input
             id={`${id}-priority`}
+            data-target-priority={target.key}
             type='number'
             min={0}
             max={10000}
+            aria-invalid={invalidPriority}
             value={target.priority}
             onChange={(event) => onChange({ priority: event.target.value })}
           />
@@ -195,10 +231,19 @@ function ModelForm({
   onDone: (saved: boolean) => void
 }) {
   const id = useId()
+  const formRef = useRef<HTMLFormElement>(null)
+  const nameRef = useRef<HTMLInputElement>(null)
+  const inputPriceRef = useRef<HTMLInputElement>(null)
+  const outputPriceRef = useRef<HTMLInputElement>(null)
+  const addTargetRef = useRef<HTMLButtonElement>(null)
   const [draft, setDraft] = useState(() => toModelDraft(editing))
+  const [invalidField, setInvalidField] = useState<InvalidField | undefined>(undefined)
   const [saving, setSaving] = useState(false)
   const creating = editing.mode === 'create'
-  const set = (change: Partial<ModelDraft>) => setDraft((previous) => ({ ...previous, ...change }))
+  const set = (change: Partial<ModelDraft>) => {
+    setDraft((previous) => ({ ...previous, ...change }))
+    setInvalidField(undefined)
+  }
   const setTarget = (key: string, change: Partial<TargetDraft>) =>
     set({ targets: draft.targets.map((target) => (target.key === key ? { ...target, ...change } : target)) })
 
@@ -207,11 +252,36 @@ function ModelForm({
     set({ targets: [...draft.targets, newTarget(Math.min(10_000, last + 10))] })
   }
 
+  const focusInvalid = (field: InvalidField) => {
+    const directRefs: Partial<Record<InvalidField['kind'], HTMLElement | null>> = {
+      modelName: nameRef.current,
+      inputPer1M: inputPriceRef.current,
+      outputPer1M: outputPriceRef.current,
+      targets: addTargetRef.current
+    }
+    const direct = directRefs[field.kind]
+    if (direct !== undefined) {
+      direct?.focus()
+      return
+    }
+    const selector =
+      field.kind === 'targetModel'
+        ? `[data-target-model="${field.key}"]`
+        : field.kind === 'targetPriority'
+          ? `[data-target-priority="${field.key}"]`
+          : undefined
+    if (selector === undefined) return
+    const node = formRef.current?.querySelector(selector)
+    if (node instanceof HTMLElement) node.focus()
+  }
+
   const submit = async (event: FormEvent) => {
     event.preventDefault()
     const problem = modelProblem(draft)
     if (problem !== undefined) {
-      toast.error(problem)
+      setInvalidField(problem.field)
+      toast.error(problem.message)
+      focusInvalid(problem.field)
       return
     }
     setSaving(true)
@@ -221,13 +291,15 @@ function ModelForm({
   }
 
   return (
-    <form onSubmit={submit} noValidate className='flex min-w-0 flex-col gap-4'>
+    <form ref={formRef} onSubmit={submit} noValidate className='flex min-w-0 flex-col gap-4'>
       <div className='grid gap-3 sm:grid-cols-2'>
         <FormField label='Model name clients send' htmlFor={`${id}-name`}>
           <Input
+            ref={nameRef}
             id={`${id}-name`}
             className='font-mono'
             autoComplete='off'
+            aria-invalid={invalidField?.kind === 'modelName'}
             value={draft.modelName}
             onChange={(event) => set({ modelName: event.target.value })}
           />
@@ -245,22 +317,26 @@ function ModelForm({
         </FormField>
         <FormField label='Input price, USD per 1M tokens' htmlFor={`${id}-in`}>
           <Input
+            ref={inputPriceRef}
             id={`${id}-in`}
             type='number'
             min={0}
             step='any'
             placeholder='Unknown'
+            aria-invalid={invalidField?.kind === 'inputPer1M'}
             value={draft.inputPer1M}
             onChange={(event) => set({ inputPer1M: event.target.value })}
           />
         </FormField>
         <FormField label='Output price, USD per 1M tokens' htmlFor={`${id}-out`}>
           <Input
+            ref={outputPriceRef}
             id={`${id}-out`}
             type='number'
             min={0}
             step='any'
             placeholder='Unknown'
+            aria-invalid={invalidField?.kind === 'outputPer1M'}
             value={draft.outputPer1M}
             onChange={(event) => set({ outputPer1M: event.target.value })}
           />
@@ -280,11 +356,13 @@ function ModelForm({
           target={target}
           position={index + 1}
           accounts={accounts}
+          invalidModel={invalidField?.kind === 'targetModel' && invalidField.key === target.key}
+          invalidPriority={invalidField?.kind === 'targetPriority' && invalidField.key === target.key}
           onChange={(change) => setTarget(target.key, change)}
           onRemove={() => set({ targets: draft.targets.filter((other) => other.key !== target.key) })}
         />
       ))}
-      <Button type='button' variant='outline' className='self-start' onClick={addTarget}>
+      <Button ref={addTargetRef} type='button' variant='outline' className='self-start' onClick={addTarget}>
         <Plus />
         Add target
       </Button>

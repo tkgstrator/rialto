@@ -27,6 +27,8 @@
     "includes": [
       "src/**/*.{ts,tsx}",
       "__tests__/**/*.{ts,tsx}",
+      "e2e/**/*.ts",
+      "playwright.config.ts",
       "vite.config.mts",
       "!src/generated",
       "!src/components/ui/**/*.{ts,tsx}",

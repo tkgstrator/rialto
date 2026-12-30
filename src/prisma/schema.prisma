@@ -84,6 +84,8 @@ model Account {
   // src/core/account-pool.ts. Null when the vendor reports none.
   quotaJson           Json?
   quotaUpdatedAt      DateTime?
+  // Monotonic counter incremented on every admin update for optimistic concurrency.
+  version             Int         @default(0)
   createdAt           DateTime    @default(now())
   updatedAt           DateTime    @updatedAt
 
@@ -198,4 +200,5 @@ model AccountQuotaSnapshot {
   capturedAt     DateTime  @default(now())
 
   @@index([accountId, windowKey, capturedAt])
+  @@index([capturedAt])
 }

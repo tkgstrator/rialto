@@ -22,7 +22,7 @@ import type { Account, Vendor } from '@/generated/prisma/client'
 import dayjs from '@/lib/dayjs'
 import { logger } from '@/logger'
 import { type AdminAccountPool, type AdminHarnessService, defaultAdminHarnessService } from './harness-bridge'
-import { found, isoOrNull, NameSchema, parseBody } from './tokens'
+import { found, isoOrNull, isUniqueViolation, NameSchema, parseBody } from './tokens'
 import { type ApiKeyVendor, originOf, validateBaseUrl } from './url-policy'
 
 // --------------------------------------------------------------- schemas
@@ -79,7 +79,8 @@ const AccountPatchSchema = z
     enabled: z.boolean(),
     priority: PrioritySchema,
     baseUrl: BaseUrlSchema.nullable(),
-    secret: SecretSchema
+    secret: SecretSchema,
+    expectedVersion: z.number().int().min(0)
   })
   .partial()
 
@@ -104,7 +105,7 @@ export type CredentialsInput = z.input<typeof CredentialsInputSchema>
 
 // ----------------------------------------------------------------- store
 
-export type AccountRecord = Omit<Account, 'createdAt' | 'updatedAt'>
+export type AccountRecord = Omit<Account, 'createdAt'>
 
 type AccountSettings = Pick<
   Account,
@@ -120,16 +121,30 @@ export interface AdminAccountStore {
   /** In selection order as far as the database knows it: priority, then name. */
   list: () => Promise<AccountRecord[]>
   find: (id: string) => Promise<AccountRecord | null>
+  findMany: (ids: string[]) => Promise<AccountRecord[]>
   create: (data: AccountSettings) => Promise<AccountRecord>
-  update: (id: string, data: AccountChanges) => Promise<AccountRecord>
+  update: (id: string, data: AccountChanges, expectedVersion?: number) => Promise<AccountRecord | null>
   remove: (id: string) => Promise<boolean>
 }
 
 export const prismaAdminAccountStore: AdminAccountStore = {
   list: () => getPrismaClient().account.findMany({ orderBy: [{ priority: 'asc' }, { name: 'asc' }] }),
   find: (id) => getPrismaClient().account.findUnique({ where: { id } }),
+  findMany: (ids) =>
+    ids.length === 0 ? Promise.resolve([]) : getPrismaClient().account.findMany({ where: { id: { in: ids } } }),
   create: (data) => getPrismaClient().account.create({ data }),
-  update: (id, data) => getPrismaClient().account.update({ where: { id }, data }),
+  update: async (id, data, expectedVersion) => {
+    const nextData = { ...data, version: { increment: 1 } }
+    if (expectedVersion === undefined) {
+      return getPrismaClient().account.update({ where: { id }, data: nextData })
+    }
+    const prisma = getPrismaClient()
+    return prisma.$transaction(async (tx) => {
+      const { count } = await tx.account.updateMany({ where: { id, version: expectedVersion }, data: nextData })
+      if (count === 0) return null
+      return tx.account.findUnique({ where: { id } })
+    })
+  },
   remove: async (id) => (await getPrismaClient().account.deleteMany({ where: { id } })).count > 0
 }
 
@@ -157,7 +172,9 @@ export const toAccountView = (account: AccountRecord, nowMs: number) => {
     cooldownReason: cooling ? account.cooldownReason : null,
     consecutiveFailures: account.consecutiveFailures,
     quotaJson: quota.success ? quota.data : null,
-    quotaUpdatedAt: isoOrNull(account.quotaUpdatedAt)
+    quotaUpdatedAt: isoOrNull(account.quotaUpdatedAt),
+    version: account.version,
+    updatedAt: account.updatedAt.toISOString()
   }
 }
 
@@ -245,6 +262,31 @@ const assertCliAccount = (account: AccountRecord, action: string): void => {
   }
 }
 
+const buildAccountPatch = (
+  existing: AccountRecord,
+  patch: AccountPatch,
+  encrypt: (plaintext: string) => string,
+  nowMs: number
+): { changes: AccountChanges; credentialChanged: boolean; guardVersion: number | undefined } => {
+  const { secret, expectedVersion, ...fields } = patch
+  const credentialChanged =
+    secret !== undefined || (fields.baseUrl !== undefined && fields.baseUrl !== existing.baseUrl)
+  const guardVersion =
+    expectedVersion !== undefined
+      ? expectedVersion
+      : secret !== undefined || fields.baseUrl !== undefined
+        ? existing.version
+        : undefined
+  const changes: AccountChanges = {
+    ...fields,
+    ...(secret === undefined ? {} : { secretEnc: encrypt(secret) }),
+    // What the upstream said about the old credential says nothing about the
+    // new one. The newer authCheckedAt also lifts the pool's in-memory mark.
+    ...(credentialChanged ? { authStatus: 'unknown', authError: null, authCheckedAt: dayjs(nowMs).toDate() } : {})
+  }
+  return { changes, credentialChanged, guardVersion }
+}
+
 // ---------------------------------------------------------------- routes
 
 export interface AccountRouteDeps {
@@ -279,8 +321,13 @@ export const createAccountRoutes = ({
       input.kind === 'api_key'
         ? { baseUrl: input.baseUrl, secretEnc: encrypt(input.apiKey), configDir: null }
         : { baseUrl: null, secretEnc: null, configDir: null }
-    const record = await store.create({ name, kind, vendor, enabled, priority, ...credential })
-    return c.json({ account: view(record) }, 201)
+    try {
+      const record = await store.create({ name, kind, vendor, enabled, priority, ...credential })
+      return c.json({ account: view(record) }, 201)
+    } catch (error) {
+      if (isUniqueViolation(error)) throw new GatewayError('conflict', 'That account name is already in use.')
+      throw error
+    }
   })
 
   app.patch('/:id', async (c) => {
@@ -288,19 +335,19 @@ export const createAccountRoutes = ({
     const id = c.req.param('id')
     const existing = found(await store.find(id), 'account')
     assertPatchFits(existing, patch)
-    const { secret, ...fields } = patch
-    const credentialChanged =
-      secret !== undefined || (fields.baseUrl !== undefined && fields.baseUrl !== existing.baseUrl)
-    const updated = await store.update(id, {
-      ...fields,
-      ...(secret === undefined ? {} : { secretEnc: encrypt(secret) }),
-      // What the upstream said about the old credential says nothing about the
-      // new one. The newer authCheckedAt also lifts the pool's in-memory mark.
-      ...(credentialChanged ? { authStatus: 'unknown', authError: null, authCheckedAt: dayjs(now()).toDate() } : {})
-    })
-    if (!credentialChanged) return c.json({ account: view(updated) })
-    await pool.clearAccountCooldown(id)
-    return c.json({ account: view(found(await store.find(id), 'account')) })
+    const { changes, credentialChanged, guardVersion } = buildAccountPatch(existing, patch, encrypt, now())
+    try {
+      const updated = await store.update(id, changes, guardVersion)
+      if (updated === null) {
+        throw new GatewayError('conflict', 'Account was modified concurrently; reload and retry.')
+      }
+      if (!credentialChanged) return c.json({ account: view(updated) })
+      await pool.clearAccountCooldown(id)
+      return c.json({ account: view(found(await store.find(id), 'account')) })
+    } catch (error) {
+      if (isUniqueViolation(error)) throw new GatewayError('conflict', 'That account name is already in use.')
+      throw error
+    }
   })
 
   app.post('/:id/clear-cooldown', async (c) => {

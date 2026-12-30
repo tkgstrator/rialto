@@ -146,3 +146,11 @@ export const AGY_USAGE = {
     }
   }
 }
+
+export const CODEX_LOGIN_OUTPUT = [
+  'Welcome to Codex [v\u001b[90m0.180.0\u001b[0m]',
+  '1. Open this link in your browser and sign in to your account',
+  '   \u001b[94mhttps://auth.openai.com/codex/device\u001b[0m',
+  '2. Enter this one-time code \u001b[90m(expires in 15 minutes)\u001b[0m',
+  '   \u001b[94mABCD-EF234\u001b[0m'
+]

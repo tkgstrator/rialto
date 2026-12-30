@@ -18,6 +18,7 @@ set -e
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 VERSION=$(node -p "require('${ROOT}/package.json').version")
+MAJOR="${VERSION%%.*}"
 IMAGE_NAME="ghcr.io/tkgstrator/rialto"
 IMAGE_TAG="${VERSION}"
 LATEST_TAG="latest"
@@ -50,8 +51,10 @@ fi
 export GH_TOKEN="${GH_TOKEN:-$(gh auth token)}"
 docker build --secret id=gh_token,env=GH_TOKEN \
   -t "${IMAGE_NAME}:${IMAGE_TAG}" -f "${ROOT}/Dockerfile" "${ROOT}"
+docker tag "${IMAGE_NAME}:${IMAGE_TAG}" "${IMAGE_NAME}:${MAJOR}"
 docker tag "${IMAGE_NAME}:${IMAGE_TAG}" "${IMAGE_NAME}:${LATEST_TAG}"
 docker push "${IMAGE_NAME}:${IMAGE_TAG}"
+docker push "${IMAGE_NAME}:${MAJOR}"
 docker push "${IMAGE_NAME}:${LATEST_TAG}"
 
-echo "Released ${IMAGE_NAME}:${IMAGE_TAG} (+ :latest)"
+echo "Released ${IMAGE_NAME}:${IMAGE_TAG} (+ :${MAJOR}, :latest)"

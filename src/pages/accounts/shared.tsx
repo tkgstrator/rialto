@@ -68,25 +68,48 @@ export function Toggle({
   )
 }
 
+export const destructiveOutlineClass =
+  'shrink-0 border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive'
+
 export function RowActions({
   name,
   onEdit,
   onDelete,
+  wrap = false,
+  disabled = false,
   children
 }: {
   name: string
   onEdit: () => void
   onDelete: () => void
+  wrap?: boolean
+  disabled?: boolean
   children?: ReactNode
 }) {
   return (
-    <div className='flex flex-wrap gap-1.5'>
+    <div className={cn('flex items-center gap-1.5', wrap ? 'flex-wrap' : 'flex-nowrap whitespace-nowrap')}>
       {children}
-      <Button type='button' variant='outline' size='sm' aria-label={`Edit ${name}`} onClick={onEdit}>
+      <Button
+        type='button'
+        variant='outline'
+        size='sm'
+        className='shrink-0'
+        aria-label={`Edit ${name}`}
+        disabled={disabled}
+        onClick={onEdit}
+      >
         <Pencil />
         Edit
       </Button>
-      <Button type='button' variant='destructive' size='sm' aria-label={`Delete ${name}`} onClick={onDelete}>
+      <Button
+        type='button'
+        variant='outline'
+        size='sm'
+        className={destructiveOutlineClass}
+        aria-label={`Delete ${name}`}
+        disabled={disabled}
+        onClick={onDelete}
+      >
         <Trash2 />
         Delete
       </Button>

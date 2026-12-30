@@ -67,3 +67,28 @@ export const rejection = (promise: Promise<unknown>): Promise<unknown> =>
     },
     (error: unknown) => error
   )
+
+/** Shell snippet that blocks until `markerPath` exists while exiting cleanly on SIGTERM/SIGINT. */
+export const waitForMarkerScript = (markerPath: string): string =>
+  `trap 'exit 143' TERM INT\nuntil [ -f "${markerPath}" ]; do sleep 0.01; done`
+
+/** Shell snippet that signals start via `startedMarker` and then blocks until `releaseMarker` appears. */
+export const touchAndWaitScript = (startedMarker: string, releaseMarker: string): string =>
+  `mkdir -p "$(dirname "${startedMarker}")"\ntouch "${startedMarker}"\n${waitForMarkerScript(releaseMarker)}`
+
+/** Polls a deterministic condition (e.g. marker file) until true or timeout. */
+export const waitForCondition = (check: () => boolean, label: string, timeoutMs = 5_000): Promise<void> =>
+  new Promise((resolve, reject) => {
+    if (check()) return resolve()
+    const deadline = performance.now() + timeoutMs
+    const timer = setInterval(() => {
+      if (check()) {
+        clearInterval(timer)
+        return resolve()
+      }
+      if (performance.now() >= deadline) {
+        clearInterval(timer)
+        reject(new Error(`Timed out waiting for ${label}`))
+      }
+    }, 10)
+  })
