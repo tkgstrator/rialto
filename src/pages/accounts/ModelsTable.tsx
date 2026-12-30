@@ -4,6 +4,7 @@ import { type Confirmation, cellClass, DataTable, mutate, VENDOR_LABELS } from '
 import { addPendingId, removePendingId } from '@/app/ui-helpers'
 import { Badge } from '@/components/ui/badge'
 import { Switch } from '@/components/ui/switch'
+import { isCliVendor } from '@/core/vendors'
 import { writeSwitch } from '../save-conflict'
 import { RowActions } from './shared'
 
@@ -50,6 +51,14 @@ function TargetChain({ model, accounts }: { model: ModelRoute; accounts: Account
   )
 }
 
+// CLI harnesses are text only, so the route flag counts only if an API-key target can serve it.
+function ToolsSupport({ model }: { model: ModelRoute }) {
+  if (!model.supportsTools) return <Badge variant='outline'>No tools</Badge>
+  const served = model.targets.some((target) => target.enabled && !isCliVendor(target.vendor))
+  if (!served) return <span className='text-xs text-muted-foreground'>Text only</span>
+  return <Badge variant='outline'>Tools</Badge>
+}
+
 export const toggleModel = (model: ModelRoute, enabled: boolean, reload: () => Promise<void>) =>
   writeSwitch(
     () => api.models.update(model.id, { enabled, expectedVersion: model.version }),
@@ -92,7 +101,7 @@ export function ModelsTable({ models, accounts, reload, onEdit, onConfirm }: Mod
               <td className={`${cellClass} font-mono text-xs`}>{model.modelName}</td>
               <td className={cellClass}>{model.modality === 'chat' ? 'Chat' : 'Image'}</td>
               <td className={cellClass}>
-                <Badge variant='outline'>{model.supportsTools ? 'Tools' : 'No tools'}</Badge>
+                <ToolsSupport model={model} />
               </td>
               <td className={cellClass}>
                 <TargetChain model={model} accounts={accounts} />
@@ -121,7 +130,7 @@ export function ModelsTable({ models, accounts, reload, onEdit, onConfirm }: Mod
                   <div className='truncate font-mono text-xs font-medium'>{model.modelName}</div>
                   <div className='mt-1 flex flex-wrap items-center gap-1.5'>
                     <Badge variant='secondary'>{model.modality === 'chat' ? 'Chat' : 'Image'}</Badge>
-                    <Badge variant='outline'>{model.supportsTools ? 'Tools' : 'No tools'}</Badge>
+                    <ToolsSupport model={model} />
                   </div>
                 </div>
                 <div className='flex shrink-0 items-center gap-2'>

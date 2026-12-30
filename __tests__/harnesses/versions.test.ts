@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, test } from 'bun:test'
 import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { getHarnessVersions, resetHarnessVersionCache } from '@/gateway/harnesses/versions'
+import { withEnv } from '../core/env-vars'
 import { createFakeClis, type FakeClis } from './helpers'
 
 const TTL_MS = 5 * 60_000
@@ -40,6 +41,17 @@ test('requests made at the same time share one probe', async () => {
   const starts = installCounted('2.1.1')
   await Promise.all([getHarnessVersions(), getHarnessVersions(), getHarnessVersions()])
   expect(starts()).toBe(1)
+})
+
+test('agy is disabled until it is turned on, and only then missing', async () => {
+  await withEnv({ RIALTO_ENABLE_AGY_CLI: undefined }, async () => {
+    expect(await getHarnessVersions()).toEqual({ claude_cli: null, codex_cli: null, agy_cli: 'disabled' })
+  })
+  resetHarnessVersionCache()
+  expect((await getHarnessVersions()).agy_cli).toBeNull()
+  fakes.current?.install('agy', 'echo "agy 1.2.3"')
+  resetHarnessVersionCache()
+  expect((await getHarnessVersions()).agy_cli).toBe('1.2.3')
 })
 
 test('a reset asks again', async () => {

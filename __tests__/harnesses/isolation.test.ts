@@ -104,7 +104,7 @@ describe.each([undefined, 'false', '1', 'TRUE'])(`agy with ${FLAG}=%p`, (value) 
   test('neither the version check nor the quota collector starts it', async () => {
     await disabled(async () => {
       resetHarnessVersionCache()
-      expect((await getHarnessVersions()).agy_cli).toBeNull()
+      expect((await getHarnessVersions()).agy_cli).toBe('disabled')
       const collector = startQuotaCollector(60_000, {
         listAccounts: async () => [harnessAccount('agy_cli')],
         save: async () => undefined

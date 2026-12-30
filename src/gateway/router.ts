@@ -17,6 +17,7 @@ import {
   GatewayError
 } from '@/core/ir'
 import { type RateLimiter, rateLimiter } from '@/core/rate-limit'
+import { TARGET_ORDER_BY } from '@/core/target-order'
 import { isApiKeyVendor } from '@/core/vendors'
 import { getPrismaClient } from '@/db/client'
 import type { Account, ModelRoute } from '@/generated/prisma/client'
@@ -62,16 +63,22 @@ export interface GatewayDeps {
   imageExecutor: ImageExecutor
   /** Serves the CLI harness vendors. Without one, their targets are skipped. */
   cliExecutor?: ChatExecutor
+  /** The pauses between attempts to save a log entry. */
+  saveRetryDelaysMs?: readonly number[]
   now: () => number
 }
 
-const prismaStore: GatewayStore = {
+export const prismaGatewayStore: GatewayStore = {
   findRoute: (modelName) =>
-    getPrismaClient().modelRoute.findUnique({ where: { modelName }, include: { targets: true } }),
+    getPrismaClient().modelRoute.findUnique({
+      where: { modelName },
+      include: { targets: { orderBy: TARGET_ORDER_BY } }
+    }),
   listEnabledRoutes: () =>
     getPrismaClient().modelRoute.findMany({ where: { enabled: true }, orderBy: { modelName: 'asc' } }),
   saveLog: async (data) => {
-    await getPrismaClient().requestLog.create({ data })
+    // A retry finds the row there when only the answer to the first write was lost.
+    await getPrismaClient().requestLog.createMany({ data, skipDuplicates: true })
   }
 }
 
@@ -107,7 +114,7 @@ const addImages = (a: PartialImageResult, b: PartialImageResult): PartialImageRe
 
 export const createGatewayRouter = (overrides: Partial<GatewayDeps> = {}): GatewayRouter => {
   const deps: GatewayDeps = {
-    store: prismaStore,
+    store: prismaGatewayStore,
     pool: accountPool,
     limiter: rateLimiter,
     chatExecutor: executeSdkChat,

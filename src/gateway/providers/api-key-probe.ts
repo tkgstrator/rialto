@@ -47,6 +47,16 @@ const messageIn = (text: string): string => {
   }
 }
 
+// How vendors and proxies say that the key itself is wrong.
+const REFUSED_KEY = /api key not valid|api_key_invalid|invalid_api_key|(?:invalid|incorrect) (?:x-)?api[ -]key/i
+
+/**
+ * A 403 is usually about the list of models, not the key: one restricted to
+ * chat may not ask for it, and still answers requests.
+ */
+const isKeyRefused = (status: number, body: string): boolean =>
+  status === 403 ? REFUSED_KEY.test(body) : classifyAccountError({ status, body }).kind === 'auth'
+
 const judgeAnswer = async (response: Response, apiKey: string): Promise<AuthCheck> => {
   const { status } = response
   if (response.ok) {
@@ -57,9 +67,7 @@ const judgeAnswer = async (response: Response, apiKey: string): Promise<AuthChec
   // By value first: a server of the operator's own may quote any kind of key.
   const words = redactMessage(messageIn(apiKey.length === 0 ? text : text.replaceAll(apiKey, '[key]'))).trim()
   const reason = words.length === 0 ? `HTTP ${status}` : `HTTP ${status}: ${words}`
-  // Google answers a wrong key with a 400, which only its text explains.
-  const isRefused = status === 401 || status === 403 || classifyAccountError({ status, body: text }).kind === 'auth'
-  return { state: isRefused ? 'invalid' : 'unknown', reason }
+  return { state: isKeyRefused(status, text) ? 'invalid' : 'unknown', reason }
 }
 
 /** Our own refusals keep the reason in the cause, away from gateway clients. Here it is the operator who asks. */

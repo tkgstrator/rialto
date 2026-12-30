@@ -21,15 +21,18 @@
  * jose does the checking, and keeps the team's keys.
  */
 
-import { createRemoteJWKSet, jwtVerify } from 'jose'
+import { createRemoteJWKSet, customFetch, type FetchImplementation, jwtVerify } from 'jose'
 import { z } from 'zod'
+import dayjs from '@/lib/dayjs'
+
+const COOLDOWN_MS = 30_000
 
 const JWKS_OPTIONS = {
   timeoutDuration: 5000,
   // A key id that is not in the cache usually means the keys were rotated, so
   // they are fetched again. The key id comes from an unverified header,
   // though: without a limit, anyone could make every request fetch.
-  cooldownDuration: 30_000,
+  cooldownDuration: COOLDOWN_MS,
   cacheMaxAge: 60 * 60 * 1000
 }
 
@@ -78,6 +81,25 @@ export function readAccessConfig(): AccessConfig | null {
   return host.length === 0 ? null : { teamDomain: host, aud: aud.trim() }
 }
 
+/**
+ * jose's cooldown starts when keys arrive, so while the team's endpoint is
+ * down every request would try it again. Counting from the start of each
+ * attempt covers all the ways one can fail, and never outlasts jose's own
+ * cooldown after one that succeeds.
+ */
+const createLimitedFetch = (): FetchImplementation => {
+  const state: { attemptedAtMs: number | null } = { attemptedAtMs: null }
+  return async (url, options) => {
+    const nowMs = dayjs().valueOf()
+    // The distance, so that a clock set back does not prolong the wait.
+    if (state.attemptedAtMs !== null && Math.abs(nowMs - state.attemptedAtMs) < COOLDOWN_MS) {
+      throw new Error('The signing keys could not be fetched a moment ago.')
+    }
+    state.attemptedAtMs = nowMs
+    return fetch(url, options)
+  }
+}
+
 type KeySet = ReturnType<typeof createRemoteJWKSet>
 
 // One per team, as each holds its own cache. The team comes from the
@@ -87,7 +109,10 @@ const keySets = new Map<string, KeySet>()
 function keySetOf(teamDomain: string): KeySet {
   const existing = keySets.get(teamDomain)
   if (existing !== undefined) return existing
-  const created = createRemoteJWKSet(new URL(`https://${teamDomain}/cdn-cgi/access/certs`), JWKS_OPTIONS)
+  const created = createRemoteJWKSet(new URL(`https://${teamDomain}/cdn-cgi/access/certs`), {
+    ...JWKS_OPTIONS,
+    [customFetch]: createLimitedFetch()
+  })
   keySets.set(teamDomain, created)
   return created
 }

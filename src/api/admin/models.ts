@@ -8,8 +8,10 @@ import { Hono } from 'hono'
 import { z } from 'zod'
 import { GatewayError } from '@/core/ir'
 import { bareModelName } from '@/core/model-name'
+import { compareTargets, TARGET_ORDER_BY } from '@/core/target-order'
 import { VENDORS } from '@/core/vendors'
 import { getPrismaClient } from '@/db/client'
+import { getProvider } from '@/gateway/providers'
 import type { ModelRoute, ModelRouteTarget, Prisma } from '@/generated/prisma/client'
 import { PrioritySchema } from './account-schemas'
 import type { AdminAccountStore } from './accounts'
@@ -85,9 +87,7 @@ export interface ModelRouteStore {
 
 export type AccountLookup = Pick<AdminAccountStore, 'findMany'>
 
-const withTargets = {
-  targets: { orderBy: [{ priority: 'asc' }, { vendor: 'asc' }, { upstreamModel: 'asc' }] }
-} satisfies Prisma.ModelRouteInclude
+const withTargets = { targets: { orderBy: TARGET_ORDER_BY } } satisfies Prisma.ModelRouteInclude
 
 // Prisma runs a nested write in one transaction, so a route is never seen
 // with its old targets gone and the new ones not yet there.
@@ -135,16 +135,14 @@ const toRouteView = (route: RouteRecord) => ({
   inputPer1M: route.inputPer1M,
   outputPer1M: route.outputPer1M,
   version: route.version,
-  targets: [...route.targets]
-    .sort((a, b) => a.priority - b.priority)
-    .map((target) => ({
-      id: target.id,
-      vendor: target.vendor,
-      accountId: target.accountId,
-      upstreamModel: target.upstreamModel,
-      priority: target.priority,
-      enabled: target.enabled
-    }))
+  targets: [...route.targets].sort(compareTargets).map((target) => ({
+    id: target.id,
+    vendor: target.vendor,
+    accountId: target.accountId,
+    upstreamModel: target.upstreamModel,
+    priority: target.priority,
+    enabled: target.enabled
+  }))
 })
 
 /**
@@ -174,6 +172,24 @@ const assertPinsMatch = async (
   }
 }
 
+type ServedRoute = Pick<RouteRecord, 'enabled' | 'modality'> & {
+  targets: Pick<TargetData, 'vendor' | 'upstreamModel' | 'enabled'>[]
+}
+
+/** Every request to such a route would fail. A disabled one may be saved unfinished. */
+const assertImagesServable = ({ enabled, modality, targets }: ServedRoute): void => {
+  if (!enabled || modality !== 'image') return
+  const isServable = targets.some((target) => {
+    const provider = getProvider(target.vendor)
+    return target.enabled && (provider.supportsImages || provider.supportsImageChat(target.upstreamModel))
+  })
+  if (isServable) return
+  throw new GatewayError(
+    'invalid_request',
+    'targets: an image model needs at least one enabled target that can generate images. Enable or add an OpenAI, OpenAI-compatible or Gemini target, or save the model as disabled.'
+  )
+}
+
 const assertUniqueModelName = async (store: ModelRouteStore, modelName: string, excludeId?: string): Promise<void> => {
   const existing = await store.findByName(modelName)
   if (existing !== null && existing.id !== excludeId) {
@@ -188,6 +204,7 @@ export const createModelRoutes = (store: ModelRouteStore, accounts: AccountLooku
 
   app.post('/', async (c) => {
     const input = await parseBody(c, RouteCreateSchema)
+    assertImagesServable(input)
     await assertPinsMatch(accounts, input.targets, [])
     await assertUniqueModelName(store, input.modelName)
     try {
@@ -202,6 +219,7 @@ export const createModelRoutes = (store: ModelRouteStore, accounts: AccountLooku
     const { expectedVersion, ...patch } = await parseBody(c, RoutePatchSchema)
     const id = c.req.param('id')
     const existing = found(await store.find(id), 'model route')
+    assertImagesServable({ ...existing, ...patch })
     if (patch.targets !== undefined) await assertPinsMatch(accounts, patch.targets, existing.targets)
     if (patch.modelName !== undefined) await assertUniqueModelName(store, patch.modelName, id)
     try {

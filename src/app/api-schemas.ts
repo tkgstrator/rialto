@@ -191,6 +191,7 @@ const LogSchema = z.object({
   modality: z.enum(['chat', 'image']),
   status: z.number(),
   failoverCount: z.number(),
+  isTerminal: z.boolean(),
   inputTokens: z.number(),
   outputTokens: z.number(),
   cacheReadTokens: z.number(),

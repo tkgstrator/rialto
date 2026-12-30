@@ -97,3 +97,45 @@ test('the first requests share one fetch', async () => {
   await Promise.all(Array.from({ length: 5 }, () => verify(before)))
   expect(published.fetches).toBe(1)
 })
+
+describe('while the keys cannot be fetched', () => {
+  test('they are asked for once per cooldown, however many requests come', async () => {
+    const { verify } = setup('down-from-the-start')
+    published.isDown = true
+    for (const kid of ['a', 'b', 'c']) expect(await verify(before, kid)).toBeNull()
+    expect(published.fetches).toBe(1)
+
+    published.isDown = false
+    expect(await verify(before)).toBeNull()
+    expect(published.fetches).toBe(1)
+    passCooldown()
+    expect(await verify(before)).not.toBeNull()
+    expect(published.fetches).toBe(2)
+  })
+
+  test('nor do unknown key ids fetch again, and known keys go on working', async () => {
+    const { verify } = setup('down-later')
+    await verify(before)
+    published.isDown = true
+    passCooldown()
+    for (const kid of ['a', 'b', 'c']) expect(await verify(after, kid)).toBeNull()
+    expect(await verify(before)).not.toBeNull()
+    expect(published.fetches).toBe(2)
+  })
+
+  test('another team is not held back', async () => {
+    published.isDown = true
+    expect(await setup('team-down').verify(before)).toBeNull()
+    published.isDown = false
+    expect(await setup('team-up').verify(before)).not.toBeNull()
+  })
+
+  test('a clock set back does not prolong the wait', async () => {
+    const { verify } = setup('clock')
+    published.isDown = true
+    expect(await verify(before)).toBeNull()
+    published.isDown = false
+    setSystemTime(Date.now() - 60 * 60 * 1000)
+    expect(await verify(before)).not.toBeNull()
+  })
+})

@@ -1,4 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test'
+import { ModelResultSchema } from '@/app/api-client'
+import { GatewayError } from '@/core/ir'
+import { read, setup } from '../api/admin-helpers'
 import { withEnv } from '../core/env-vars'
 import { account, createGateway, route, startUpstream } from './helpers'
 import { CHAT, FINISH, failed, scripted, setupScripted, TOOLS, text } from './scripted'
@@ -53,6 +56,44 @@ describe('which targets are used', () => {
     await (await post('/v1/chat/completions', { ...CHAT, stream: true })).text()
     expect(seen).toEqual(['a', 'pinned'])
     expect(logs[0]).toMatchObject({ vendor: 'anthropic', upstreamModel: 'second', failoverCount: 1 })
+  })
+
+  test('targets of equal priority are tried in the order the admin API lists them', async () => {
+    const targets = [
+      { vendor: 'openai_compat' as const, upstreamModel: 'a' },
+      { vendor: 'openai' as const, upstreamModel: 'b' },
+      { vendor: 'openai' as const, upstreamModel: 'a' },
+      { vendor: 'openai' as const, upstreamModel: 'B' },
+      { vendor: 'gemini' as const, upstreamModel: 'a' },
+      { vendor: 'anthropic' as const, upstreamModel: 'z' }
+    ].map((target) => ({ ...target, priority: 100 }))
+    const expected = ['anthropic/z', 'openai/B', 'openai/a', 'openai/b', 'gemini/a', 'openai_compat/a']
+
+    for (const inserted of [targets, [...targets].reverse()]) {
+      const created = await setup().call('POST', '/models', { modelName: 'gpt', targets: inserted })
+      const listed = (await read(ModelResultSchema, created)).model.targets
+      expect(listed.map(({ vendor, upstreamModel }) => `${vendor}/${upstreamModel}`)).toEqual(expected)
+
+      const tried: string[] = []
+      const { post } = createGateway({
+        // An account per target: one that failed is not asked again.
+        accounts: inserted.map(({ vendor, upstreamModel }) => account(`${vendor}/${upstreamModel}`, vendor)),
+        routes: [
+          route(
+            'gpt',
+            inserted.map((target) => ({ ...target, accountId: `${target.vendor}/${target.upstreamModel}` }))
+          )
+        ],
+        deps: {
+          chatExecutor: async ({ account: { vendor }, upstreamModel }) => {
+            tried.push(`${vendor}/${upstreamModel}`)
+            throw new GatewayError('upstream_error', 'Failed')
+          }
+        }
+      })
+      expect((await post('/v1/chat/completions', CHAT)).status).toBe(502)
+      expect(tried).toEqual(expected)
+    }
   })
 
   test('a vendor prefix narrows a route, or names a model without one', async () => {

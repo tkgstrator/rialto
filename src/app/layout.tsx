@@ -127,10 +127,20 @@ export interface Column {
 export const cellClass = 'px-3 py-2 align-middle'
 export const numericClass = 'px-3 py-2 text-right align-middle tabular-nums'
 
-export function DataTable({ label, columns, children }: { label: string; columns: Column[]; children: ReactNode }) {
+// Takes only the width the other columns leave, so its text truncates before the table overflows.
+export const fluidCellClass = 'w-full min-w-[120px] max-w-0'
+
+interface DataTableProps {
+  label: string
+  columns: Column[]
+  compact?: boolean
+  children: ReactNode
+}
+
+export function DataTable({ label, columns, compact = false, children }: DataTableProps) {
   return (
     <section aria-label={label} className='overflow-x-auto rounded-lg border bg-card'>
-      <table className='w-full text-sm whitespace-nowrap'>
+      <table className={cn('w-full text-sm whitespace-nowrap', compact && '[&_td]:px-2 [&_th]:px-2')}>
         <thead className='border-b bg-muted/50 text-xs text-muted-foreground'>
           <tr>
             {columns.map((column) => (

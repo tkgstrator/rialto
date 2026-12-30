@@ -55,10 +55,14 @@ test.describe('first-launch authentication gate', () => {
     await expect(input).toBeVisible()
 
     await input.fill('definitely-wrong-admin-token')
-    await page.getByRole('button', { name: 'Sign in' }).click()
+    const submit = page.getByRole('button', { name: 'Sign in' })
+    const before = await submit.boundingBox()
+    await submit.click()
 
     await expect(input).toHaveAttribute('aria-invalid', 'true')
-    await expect(page.getByText('Invalid admin token.')).toBeVisible()
+    await expect(page.getByRole('alert')).toHaveText('Invalid admin token.')
+    await expect(input).toHaveAccessibleDescription('Invalid admin token.')
+    expect(await submit.boundingBox(), 'The error moved the Sign in button').toEqual(before)
     await expect(page.getByRole('heading', { level: 1, name: 'Sign in to Rialto' })).toBeVisible()
     await expect(page.getByRole('heading', { level: 1, name: 'Usage' })).toHaveCount(0)
     tracker.assertClean()
