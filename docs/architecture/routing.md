@@ -1,3 +1,6 @@
+> [!WARNING]
+> Archived v3 documentation — this feature was removed in Rialto v4. See [README.md](../../README.md) for current v4 documentation.
+
 # Where a request goes
 
 Rialto does not route. A request goes to the model its caller named: `provider,model`, or a bare

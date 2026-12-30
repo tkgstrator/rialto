@@ -6,438 +6,278 @@
 
 <hr>
 
-> A routing gateway for LLM traffic: it accepts four wire formats on the front door and dispatches each request to whichever vendor you configured — without changing your client's setup.
+> A self-hosted gateway for LLM traffic. It accepts the Anthropic, OpenAI and Gemini wire formats, and sends each request to the upstream accounts you configured: API keys, or a vendor's own CLI signed in to a subscription.
 
 ## ✨ Features
 
-- **Four inbound surfaces** — Anthropic Messages (`/v1/messages`), OpenAI Chat Completions, OpenAI Responses, and Gemini `generateContent`. Everything a surface needs is one descriptor, so all four get the same auth, error envelopes, streaming and request history.
-- **Passthrough-only dispatch** — the caller's `body.model` wins. A bare model name resolves to its upstream by provider priority, a `provider,model` pair picks one directly, and Rialto never rewrites the model on the caller's behalf.
-- **Plans on access tokens** — a token may carry a Plan, and a Plan names the models that token may use (`provider,model` list, with an optional default when none is sent), plus 5-hour and 7-day request / money limits. A model the Plan does not list is refused **403**, not redirected.
-- **Failover with account rotation** — a 429 rotates to a peer subscription account first, then to the next provider that hosts the same bare name. The `provider,model` form opts out of fallback by pinning a single upstream.
-- **Multi-provider support** — connect API-key providers (Anthropic, OpenAI, DeepSeek, Gemini, Groq, OpenRouter, …) or subscription-based providers (Claude Code OAuth, OpenAI Codex), with several accounts per subscription provider.
-- **Subscription monitoring** — each account's rate-limit windows, refreshed on demand from the Subscriptions list, and the exhaustion state the router reads. A refresh reaches routing at once, and a Codex account's banked rate-limit resets can be spent from its provider page.
-- **Usage & cost** — spend for today, this week and this month on Overview; per-provider cost by day or week, and per-account subscription usage, under Activity → Usage. Overview and each subscription provider's page also show, per account, what its traffic would have cost at API prices — this week and over 30 days.
-- **Request history** — browse past sessions with per-request stats and archived conversation transcripts.
-- **Issued access tokens** — individually revocable and rotatable, attributable per request, scopeable to a set of surfaces, and bound to an optional Plan that gates the models and the rate limits they may use.
-- **Web management UI** — full browser-based configuration in English, Japanese or Chinese; no manual JSON editing required.
-- **Transformer pipeline** — the chain is derived from the provider's API style and auth mode, so what the UI shows is what runs.
-- **Docker-first deployment** — single `docker compose up -d` with PostgreSQL and Redis included.
+- **Four chat formats**: Anthropic Messages, OpenAI Chat Completions, OpenAI Responses and Gemini `generateContent`, plus OpenAI-style image generation and editing.
+- **Model routes**: you choose which model names clients may ask for, and which vendors serve each one, in order.
+- **Accounts and failover**: several accounts per vendor, tried by priority and remaining quota. A failing account is rested and the next one is asked. Quota is currently measured only for `agy_cli`; `claude_cli` and `codex_cli` accounts are ordered by priority and cooldown.
+- **API keys and CLI subscriptions**: Anthropic, OpenAI, Gemini and OpenAI-compatible keys, or Claude Code, Codex CLI and agy accounts.
+- **Access tokens**: per-client tokens with a model allow list, requests-per-minute and tokens-per-minute limits, an expiry date and rotation.
+- **Usage**: tokens, estimated cost, per-account quota and recent requests.
+- **Docker Compose deployment**: Rialto and PostgreSQL. Credentials are encrypted at rest.
 
 ## 🖥️ Web UI
 
-The web UI (served on port **3456** by default) gives you full control over every aspect of the gateway. It is organised as five screens:
+Served on port **3456**, behind an admin sign-in. It has three screens, in English:
 
-| Screen | Route | Purpose |
-|--------|-------|---------|
-| **Overview** | `/overview` | Spend, subscription quota windows, and requests / errors per inbound surface at a glance |
-| **Providers** | `/providers` | Two lists — `/providers/subscriptions` and `/providers/api-keys` — plus `/providers/connect` to add one and `/providers/<name>` for models, prices, context windows, connectivity tests and the read-only derived request shape |
-| **Access tokens** | `/access-tokens` | Issue, scope, rotate and revoke the tokens clients use on `/v1/*`. Each token picks its inbound surfaces and attaches to a Plan — the Plan is what grants its models and rate limits |
-| **Activity** | `/activity` | Sessions, per-request logs (`/activity/requests`), subscription usage (`/activity/usage`), and server logs (`/activity/logs`) |
-| **Settings** | `/settings` | Server, Access (admin access: Cloudflare Access, and how to get back in if it breaks), Logging, Advanced (config document, health) |
+| Screen | Route | What you do there |
+|---|---|---|
+| **Usage** | `/` | Traffic, cost by model, account quota and recent requests |
+| **Tokens** | `/tokens` | Create, edit, rotate and delete the tokens your clients use |
+| **Accounts** (page heading "Accounts & models") | `/accounts` | Add upstream accounts, sign CLI accounts in, define model routes |
 
-First run lands on `/setup`.
+## 🚀 Quick Start
 
-> There are no screenshots of the current interface yet. The images that used to live under `docs/images/` showed the retired pre-Rialto UI and have been deleted rather than left in place as a wrong picture of the product.
+You need [Docker](https://docs.docker.com/get-docker/) with Docker Compose v2, `curl` and `openssl`.
 
-## 🚀 Quick Start with Docker (Recommended)
-
-Install [Docker](https://docs.docker.com/get-docker/) and [Docker Compose](https://docs.docker.com/compose/install/), then:
-
-**Step 1 — Create a working directory and download `compose.yaml`:**
+### 1. Get `compose.yaml` and create the secrets
 
 ```shell
-mkdir -p ~/rialto
-cd ~/rialto
+mkdir -p ~/rialto-v4
+cd ~/rialto-v4
 curl -fsSL https://raw.githubusercontent.com/tkgstrator/rialto/master/compose.yaml -o compose.yaml
+
+umask 077
+cat > .env <<EOF
+RIALTO_MASTER_KEY=$(openssl rand -base64 32)
+RIALTO_ADMIN_TOKEN=$(openssl rand -hex 32)
+POSTGRES_PASSWORD=$(openssl rand -hex 24)
+RIALTO_APP_DB_PASSWORD=$(openssl rand -hex 32)
+EOF
 ```
 
-The compose file runs `ghcr.io/tkgstrator/rialto:latest` with PostgreSQL and Redis, publishes port `3456`, and bind-mounts `./rialto-config` as the container's `~/.rialto` — that directory is where `config.json` lives on the host. It also mounts `~/.claude` and `~/.codex` for the CLI credential files; drop those two lines if you only use API-key providers.
+Run this block once. It overwrites `.env`, and a new `RIALTO_MASTER_KEY` cannot read the credentials already stored.
 
-A config file is created for you on first boot, so there is nothing to write before starting. Every envelope scalar can also be supplied as an environment variable on the `rialto` service (`PORT`, `LOG_LEVEL`, …); a set environment value wins over the file.
+| Variable | Purpose |
+|---|---|
+| `RIALTO_MASTER_KEY` | Encrypts stored account credentials. Keep a copy somewhere safe |
+| `RIALTO_ADMIN_TOKEN` | What you type to sign in to the web UI |
+| `POSTGRES_PASSWORD` | The database owner, used only to run migrations at start |
+| `RIALTO_APP_DB_PASSWORD` | The `rialto_app` database role the server runs as. Must differ from `POSTGRES_PASSWORD` |
 
-> **There is no admin key.** A browser on the machine Rialto runs on is exempt from the admin gate, and remote admin access goes through Cloudflare Access. If Access breaks, SSH to the host and forward the port — see [Public deployment](#-public-deployment).
->
-> **`/v1/*` takes access tokens only.** Clients call the proxy with an *access token* you issue under **Access tokens** — individually revocable, attributable per request, scopeable to surfaces, and gated by an optional Plan. An install with no tokens issued cannot proxy.
+Keep the database passwords URL-safe (the hex values above are): `compose.yaml` puts them into a connection URL. Variables already exported in your shell override `.env`, so unset `DATABASE_URL` if you have one.
 
-**Step 2 — Start the services:**
+### 2. Start
 
 ```shell
 docker compose up -d
+curl --retry 30 --retry-delay 2 --retry-all-errors -fsS http://localhost:3456/health
 ```
 
-The entrypoint applies pending Prisma migrations and the seed before the server starts. The server then listens at `http://127.0.0.1:3456`. Open that URL in a browser and use the **Providers** page to connect at least one upstream, then issue a token under **Access tokens** — that is what your clients authenticate with. Attach a Plan to the token if you want to restrict which models it may call.
+The second command waits for the server and prints `{"status":"ok","version":"…"}`. If it never does, read `docker compose logs rialto`.
 
-**Step 3 — Point Claude Code at the gateway:**
+> **If Docker cannot pull `ghcr.io/tkgstrator/rialto:4`** (for example, before the v4 release is published), build the image yourself, then run `docker compose up -d` again. The build reads `@qtmleap` packages from GitHub Packages, so it needs a token with `read:packages`:
+>
+> ```shell
+> git clone https://github.com/tkgstrator/rialto.git rialto-src   # check out the v4 branch or tag
+> export GH_TOKEN=$(gh auth token)
+> docker build --secret id=gh_token,env=GH_TOKEN -t ghcr.io/tkgstrator/rialto:4 rialto-src
+> ```
+
+### 3. Sign in
+
+Open <http://localhost:3456> and enter the value printed by:
 
 ```shell
-ANTHROPIC_BASE_URL=http://127.0.0.1:3456 ANTHROPIC_AUTH_TOKEN=rialto_your-access-token claude
+grep RIALTO_ADMIN_TOKEN .env
 ```
 
-Or set permanently in your shell profile:
+The sign-in lasts until you close the tab.
+
+The port is published on `127.0.0.1` only, so this works from the machine running Docker. To reach it from elsewhere, see [Exposing Rialto](#exposing-rialto).
+
+### 4. Add an account, a model and a token
+
+1. **Accounts → Accounts tab → Add account.** Give it a name, choose Type **API key** and a Vendor, paste the key, and save.
+2. **Accounts → Models tab → Add model route.** Set **Model name clients send** to `my-model`. Under **Target 1**, pick the same Vendor and enter as **Upstream model** a model ID your key can use. Save.
+3. **Tokens → Create token.** Give it a name and create it. Copy the token: it is shown only once.
+
+### 5. Send the first request
 
 ```shell
-export ANTHROPIC_BASE_URL=http://127.0.0.1:3456
-export ANTHROPIC_AUTH_TOKEN=rialto_your-access-token
+export RIALTO_TOKEN='rialto_paste-your-token-here'
+
+curl http://localhost:3456/v1/chat/completions \
+  -H "Authorization: Bearer $RIALTO_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"my-model","messages":[{"role":"user","content":"reply pong"}]}'
 ```
 
-**View logs:**
+## 🔌 Accounts
+
+| Type | Vendors | How it is served |
+|---|---|---|
+| **API key** | Anthropic, OpenAI, Gemini, OpenAI-compatible | Through the vendor's SDK. An OpenAI-compatible account needs a base URL |
+| **CLI harness** | Claude CLI, Codex CLI, agy CLI | Rialto runs the vendor's CLI, which is included in the image |
+
+A custom base URL for Anthropic, OpenAI or Gemini must be a public `https://` address. Local, private-network and `http://` servers go in an OpenAI-compatible account. Stored keys can be replaced but never read back.
+
+After adding a CLI account, open its sign-in from the Accounts table:
+
+| Vendor | Sign-in options |
+|---|---|
+| Claude CLI | A token from `claude setup-token`, or the contents of `.credentials.json` |
+| Codex CLI | Device sign-in (open the link, enter the code), or the contents of `auth.json` |
+| agy CLI | Open the link, then paste the authorization code or callback URL |
+
+CLI sign-ins are kept in the Docker volume `rialto_data`. They are live credentials: keep copies of that volume out of Git and out of shared backups.
+
+> **CLI accounts serve text chat only.** A request with tools, attachments or tool history is refused with **400** unless the model also has an API key target. Coding agents such as Claude Code and Codex CLI send tools, so give them an API key target.
+>
+> The same applies to requests a CLI cannot be held to: structured output (`response_format` JSON), stop sequences (`stop` / `stop_sequences`) and output limits (`max_tokens` / `max_completion_tokens` / `max_output_tokens`).
+>
+> **`/v1/messages` never reaches a CLI account.** Anthropic's protocol requires `max_tokens` on every request, so a model with only CLI targets answers `/v1/messages` with **400**. A model with both kinds of target sends `/v1/messages`, and any other request with an output limit, to its API key target, which is **metered billing**, not your subscription.
+
+> **Terms of service:** serving other applications from a personal subscription may violate the vendor's usage policies. Check them before you do; you use this at your own risk.
+
+## 🧭 Model routes, failover and limits
+
+- A **model route** maps the name a client sends to one or more targets (vendor, account or "any account", upstream model, priority). Lower priority is tried first.
+- A client may also send `vendor/model`, such as `openai/<model ID>`, using the vendor keys `anthropic`, `openai`, `gemini`, `openai_compat`, `claude_cli`, `codex_cli` or `agy_cli`. If a route covers that model, only its targets of that vendor are used; if none does, the request is refused with **404**, unless `RIALTO_ALLOW_PASSTHROUGH=true` is set, which sends the model ID to that vendor as written. A model name that matches no route and contains `..`, `?`, `#` or a leading `-` is refused with **400**. A disabled route stays disabled under either name.
+- On an upstream failure that another account could answer, Rialto moves on without waiting: the failed account is cooled down (or marked invalid when its credential is refused), then the next account, then the next target, is tried.
+- Each **access token** can be limited to chosen models (**403** otherwise), to requests and tokens per minute (**429** with `retry-after`), and to an expiry date. The per-minute counters are held in memory and reset on restart.
+- Cost on the Usage screen is an estimate from the prices you enter on the model route. Without prices, cost stays blank.
+
+## 🚪 API endpoints
+
+| Method and path | Format |
+|---|---|
+| `POST /v1/messages`, `POST /v1/messages/count_tokens` | Anthropic |
+| `POST /v1/chat/completions` | OpenAI Chat Completions |
+| `POST /v1/responses` | OpenAI Responses |
+| `POST /v1/images/generations`, `POST /v1/images/edits` | OpenAI Images (OpenAI, OpenAI-compatible or Gemini API key accounts) |
+| `GET /v1/models`, `GET /v1/models/{id}` | OpenAI list, or Anthropic's when `anthropic-version` is sent |
+| `POST /v1beta/models/{model}:generateContent`, `:streamGenerateContent`, `:countTokens` | Gemini |
+| `GET /v1beta/models`, `GET /v1beta/models/{id}` | Gemini |
+| `GET /health` | No authentication. Liveness: **200** while the server is running |
+| `GET /ready` | No authentication. Database readiness: **200**, or **503** while the database cannot answer |
+
+`/v1` and `/v1beta` accept only tokens issued on the Tokens screen, sent as `Authorization: Bearer`, `x-api-key`, `x-goog-api-key` or `?key=`. Errors come back in the calling SDK's own envelope.
+
+**Claude Code** (needs an API key target, and, for the models it asks for, a route, a `vendor/model` name over a route, or `RIALTO_ALLOW_PASSTHROUGH=true`):
 
 ```shell
-docker compose logs -f
+ANTHROPIC_BASE_URL=http://localhost:3456 ANTHROPIC_AUTH_TOKEN="$RIALTO_TOKEN" claude
 ```
 
-**Restart after editing `config.json` by hand:**
-
-```shell
-docker compose restart
-```
-
-Envelope values changed through the UI take effect immediately — they are mirrored onto the process environment as part of the save. There is no `rialto` CLI.
-
-## 🔌 Connecting Providers
-
-### API key providers
-
-On the **Providers** page, choose **Add provider**, pick a vendor (Anthropic, OpenAI, DeepSeek, Gemini, etc.), paste your API key, and choose which models to enable. The key is stored in the database, not in `config.json`; only the models switched on here are dispatched to, and the rest stay listed so you can enable them later.
-
-### Subscription providers (Claude Code & Codex)
-
-Rialto can route through subscription-based providers without a per-call API key. Add one under **Providers → Add provider**. The Authenticate step differs by vendor, because the two vendors' OAuth clients return to different places.
-
-**Claude**
-
-- **Sign in with Anthropic** — opens Anthropic's OAuth page in your browser, which returns to `http://localhost:3456/callback`.
-- **Paste the redirect URL** — when the browser cannot reach that callback (Rialto behind a tunnel, or a headless box), copy the URL Anthropic redirected to and paste it into the box; the code exchange runs server-side.
-- **Import from Claude** — upload `~/.claude/.credentials.json` from a machine where you have already signed in.
-
-**Codex**
-
-- **Device code** (the default) — Rialto shows a one-time code and the link `https://auth.openai.com/codex/device`. Open it in any browser, sign in to ChatGPT and enter the code; the page moves on by itself once the code is accepted. The code expires after 15 minutes. Nothing has to reach back to Rialto, so this works behind a tunnel or in a container. It is the flow `codex login --device-auth` uses (`POST /api/oauth/device/start`, then `POST /api/oauth/device/poll`).
-- **Import from Codex** — upload `~/.codex/auth.json` from a machine where you have already signed in.
-
-Codex's browser sign-in is not offered: its OAuth client only redirects to `http://localhost:1455/auth/callback` on the machine the browser runs on, which a remote or containerised install never receives. The loopback listener behind it (port `1455`, still published by `compose.yaml`) is no longer used by the UI.
-
-Rialto stores the encrypted tokens and refreshes them. A provider may hold several accounts; which one serves a request is decided per request (see [Failover and account rotation](#failover-and-account-rotation)). The Subscriptions list has a **Refresh** button (`POST /api/subscriptions/refresh`) that re-syncs every account on an enabled subscription provider and re-polls its usage past the 5-minute cache. Routing reads the fresh numbers immediately rather than at the next scheduler tick: the refresh republishes the quota snapshot and lifts the exhaustion marks an earlier 429 left on an account the vendor has since reset.
-
-A Codex account can hold *banked* rate-limit resets. Its row on the provider page shows how many it holds, and **Use reset** spends one (`POST /api/subscriptions/accounts/{id}/reset-usage`) after a confirmation that says when the next one lapses. The button is live only while the vendor would accept a reset, which is while a window is spent. The account's usage is then re-read the same way as a refresh, so routing picks it up as soon as the reset lands. Nothing spends a reset automatically.
-
-> **Terms of service notice:** Using a Claude Code subscription to serve requests from applications other than Claude Code may violate [Anthropic's usage policies](https://www.anthropic.com/legal/aup). Use this feature at your own discretion and risk.
-
-## 🚪 Inbound surfaces
-
-Rialto is not only a Claude Code proxy. Four wire formats are accepted on the front door, and each one is described by a single descriptor in `src/llms/inbound/surfaces.ts`:
-
-| Surface | Path | Typical client | Credential | Error envelope |
-|---|---|---|---|---|
-| `anthropic-messages` | `POST /v1/messages` | Claude Code | `x-api-key` or `Authorization: Bearer` | `{type:'error', error:{type,message}}` |
-| `openai-chat` | `POST /v1/chat/completions` | OpenAI SDK, Cline, OpenWebUI | `Authorization: Bearer` | `{error:{message,type,code,param}}` |
-| `openai-responses` | `POST /v1/responses` | Codex CLI | `Authorization: Bearer` | `{error:{message,type,code,param}}` |
-| `gemini-generate` | `POST /v1beta/models/<model>:<action>` | Gemini CLI | `x-goog-api-key`, `?key=` or `Authorization: Bearer` | `{error:{code,message,status}}` |
-
-`GET /v1/models` and `POST /v1/messages/count_tokens` are catalog reads rather than completion surfaces, so they are not among the four — but they answer in the calling SDK's credential convention and error envelope, and a token scoped to some surfaces may still call them.
-
-Whichever surface a request arrives on, the credential must be an **issued access token**. Nothing else is accepted.
+**OpenAI SDKs**: set the base URL to `http://localhost:3456/v1` and use the access token as the API key.
 
 ## ⚙️ Configuration
 
-### Disk envelope (`~/.rialto/config.json`)
+Rialto is configured by environment variables; accounts, routes and tokens live in PostgreSQL. There is no config file.
 
-Boot-time scalars and disk-resident objects live here. Environment-variable interpolation (`$VAR` / `${VAR}`) and JSON5 comments are supported. **There are no backups**: the file is overwritten in place on every save, and the only safety net is that an unparseable file is renamed aside (`config.json.invalid-<timestamp>`) rather than deleted. Unknown keys are preserved, not dropped.
-
-| Key | Description |
-|-----|-------------|
-| `HOST` | Listen address (default: `127.0.0.1`) |
-| `PORT` | Listen port (default: `3456`) |
-| `ACCESS_TEAM_DOMAIN` | Cloudflare Access team domain. With `ACCESS_AUD`, verifies the Access assertion on `/api/*` |
-| `ACCESS_AUD` | Access application AUD tag. Both must be set — one alone enables nothing |
-| `LOG` | `true` to write log files (default `false`) |
-| `LOG_LEVEL` | `fatal` / `error` / `warn` / `info` / `debug` / `trace` (default `info`) |
-| `LOG_MAX_MB` | Size in MB at which a log file rotates (default `10`) |
-| `PROXY_URL` | HTTP proxy for upstream API requests |
-| `API_TIMEOUT_MS` | Bun's per-request idle timeout, in ms: converted to seconds and clamped to 1–255 s (default 255 s). It is not an upstream call timeout |
-| `CLAUDE_PATH` | Declared and editable, but nothing in this build reads it — there is no CLI |
-| `NON_INTERACTIVE_MODE` | Declared and editable, but nothing in this build reads it |
-| `CAPTURE_REQUESTS` | Record a `RequestLog` row per request (default `true`) |
-| `CAPTURE_MESSAGES` | Archive conversation transcripts (default `true`) |
-| `REDACT_TOOL_ARGUMENTS` | Strip tool-call arguments from the archive (default `false` — turning it on loses information that cannot be recovered later) |
-| `ROUTING_SCHEDULER_INTERVAL_MS` | Scheduler tick, 60 000–3 600 000 (default `300000`) |
-
-The scalar keys above can also be supplied as process environment variables — a Docker `environment:` entry, for instance — and a set environment value wins over the file.
-
-Keys an older build wrote for mechanisms that no longer exist are ignored. `Router`, `CUSTOM_ROUTER_PATH`, `LiveRoutingName`, `CROSS_PROVIDER_FALLBACK` and the retired admin key `APIKEY` are stripped on every read; `POST /api/config` drops them with a warning, and the next save removes them from the file. An `APIKEY` environment variable is not read either. `ROUTER_MODE` merely survives as an unknown key and is read by nothing.
-
-### Providers and models (database)
-
-Providers and their models live in PostgreSQL and are managed through the web UI (`POST /api/config`, `POST /api/inbound-surfaces`, `/api/providers/*`). The `Providers` key **inside** `config.json` is a one-way mirror written back from the database after each save — editing it by hand has no effect and is overwritten on the next write.
-
-### Passthrough and Plans
-
-Every surface is passthrough. The caller's `body.model` goes upstream as sent: a bare model name such as `gpt-5.5`, or the `provider,model` form. When several enabled providers host the same bare name, the order set in Providers → Priorities picks one and the rest become its fallbacks; with no order set, the request is refused rather than sent to an arbitrary provider. A surface can deny specific `provider,model` pairs (Inbound surfaces → Reachable targets).
-
-**Plans gate what a token may ask for.** A token with no Plan can call any enabled model. A token with a Plan may call only the `provider,model` pairs the Plan lists. A request for a model the Plan does not list is refused **403** (in the surface's own error envelope — Anthropic `permission_error`, OpenAI `permission_error`, Google `PERMISSION_DENIED`) and is never redirected. When no model is named, the Plan's `defaultModel` is used; this is the only time a default applies. A Plan is shared across tokens — edit it once and every token using it picks up the change on its next request.
-
-**Rate limits are per Plan.** 5-hour and 7-day windows cap request count and spend; a spent window answers 429 before anything else. Limits are enforced per access token (shared Plans share their caps across every token that uses them; the limits apply to each token's own 5-hour and 7-day windows).
-
-Either way, a provider or model switched off on the Providers page is never dispatched — not from the first-picked upstream, not as a failover target, and not through a disabled subscription provider's accounts. Naming one by hand is refused rather than forwarded.
-
-The full reference is [docs/architecture/routing.md](docs/architecture/routing.md).
-
-### Failover and account rotation
-
-A bare model name's chain is the first-priority provider that hosts it followed by the others, in priority order. Within one upstream, a subscription provider's accounts are rotated first:
-
-- **Account rotation on 429** — for a subscription provider, a 429 marks that sub-account exhausted (until the reset of a binding window that is at least 90 % full, or five minutes if none is known) and retries the same target on a peer account, up to ten rotations. Only when no peer account is left does the model get marked and the walker move to the next provider. OpenAI's `insufficient_quota` marks the whole provider at once. A later success on the account lifts its mark.
-- **The `provider,model` form opts out of fallback** — pinning a single upstream means a 429 on that provider's last account is returned to the caller rather than rotated to another upstream.
-- **Multi-account balancing** — with several enabled accounts on the same provider, the account picker drops accounts whose recorded binding windows are already at 99 %, reuses the sticky session→account mapping when it still points at a survivor, and otherwise picks the account with the highest required burn rate — `remaining % ÷ hours until reset`, taken over its tightest binding weekly window — i.e. the one most at risk of leaving quota unspent. Ties go to the least recently picked account.
-
-Decisions are logged structurally — the skipped upstream and the reason, at `warn` when the answer is a 429 or a 400, and at `info` otherwise.
-
-### Transformers
-
-Transformers adapt requests to each provider's wire format. Six ship with Rialto and the set is fixed at build time — there is no plugin loader.
-
-| Transformer | Bound to | Job |
-|-------------|----------|-----|
-| `anthropic` | `/v1/messages` | Native Anthropic wire format |
-| `openai` | `/v1/chat/completions` | OpenAI Chat Completions |
-| `openai-responses` | `/v1/responses` | OpenAI Responses API — Codex-family models |
-| `gemini` | `/v1beta/models/:modelAndAction` | Google Gemini |
-| `claude-code-oauth` | subscription auth | Injects the Claude Code OAuth bearer, with auto-refresh |
-| `codex-oauth` | subscription auth | Injects the ChatGPT / Codex OAuth bearer |
-
-**The chain is derived, not configured.** Every transformer above is either endpoint-bound or auth-bound, so there is no choice left to make: Rialto reads the chain off the provider's API style and auth mode.
-
-| API style | api_key | subscription |
+| Variable | Default | Purpose |
 |---|---|---|
-| `anthropic` | *(no conversion step needed)* | `claude-code-oauth` |
-| `openai_chat` | `openai` | *not supported* |
-| `openai_responses` | `openai-responses` | `openai-responses` → `codex-oauth` |
-| `gemini` | `gemini` | *not supported* |
+| `RIALTO_MASTER_KEY` | required | 32 bytes, base64 or hex |
+| `RIALTO_ADMIN_TOKEN` | unset | Admin sign-in for the UI and `/api/*` |
+| `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD` | unset | Accept Cloudflare Access sign-in on `/api/*`. Both are needed |
+| `RIALTO_TRUST_LOCAL` | unset | `true` lets a browser on the same machine in without a credential. It has no effect through a published Docker port, proxy or tunnel |
+| `RIALTO_LOG_RETENTION_DAYS` | `90` | How long request history (`RequestLog` rows in PostgreSQL) is kept, 1 to 3650 days |
+| `LOG_RETENTION_DAYS` | `14` | How long the daily JSON-lines log files on disk (`~/.rialto/logs`) are kept, 1 to 3650 days |
+| `RIALTO_QUOTA_SNAPSHOT_RETENTION_DAYS` | `14` | Quota history retention, 1 to 3650 |
+| `RIALTO_HARNESS_CONCURRENCY` | `4` | Concurrent requests per CLI vendor |
+| `RIALTO_ENABLE_AGY_CLI` | `false` | `true` enables `agy_cli` accounts. They stay disabled until you opt in |
+| `RIALTO_ALLOW_PASSTHROUGH` | `false` | `true` lets `vendor/model` reach a model that no route covers |
+| `RIALTO_ALLOW_PRIVATE_UPSTREAMS` | `false` | `true` lets an account's base URL point to a private, loopback or LAN host (such as Ollama, or a host on Tailscale). Cloud metadata and link-local addresses stay blocked |
+| `RIALTO_SHUTDOWN_DRAIN_MS` | `4000` | How long shutdown waits for requests under way, in milliseconds (0 to 600000). If you raise it, raise the container's stop grace period too |
+| `DATABASE_URL` | bundled Postgres | Point Rialto at an external PostgreSQL |
+| `MIGRATION_DATABASE_URL` | `DATABASE_URL` if set | Optional owner role for migrations, when `DATABASE_URL` is a less privileged role. Same database, different password |
 
-An Anthropic provider needs no conversion step because the request is already in that wire format. An unsupported pair means the provider is not registered at all, rather than being called without a credential.
+With none of `RIALTO_ADMIN_TOKEN`, Cloudflare Access or `RIALTO_TRUST_LOCAL`, nobody can reach the admin API.
 
-A model whose own API style disagrees with its provider's — a Codex-family model hosted on the regular OpenAI provider — gets that conversion step appended for its own requests only.
+Only variables listed under `environment:` in `compose.yaml` reach the container. To set `RIALTO_HARNESS_CONCURRENCY`, uncomment its line there. `LOG_RETENTION_DAYS` and `RIALTO_ENABLE_AGY_CLI` are already listed, so setting them in `.env` is enough.
 
-There is no transformer setting to configure per provider. The Providers page shows the derived chain read-only under **Request shape**, which is the first thing worth checking when a request misbehaves.
+### Exposing Rialto
 
-### Subagent tag
+`compose.yaml` publishes port `3456` on `127.0.0.1` only, over plain HTTP. To reach it from other machines, put TLS in front, for example with `tailscale serve` or Cloudflare Tunnel. Set `PORT` in `.env` to use another host port. To publish on every interface instead, change the mapping to `"${PORT:-3456}:3456"`, on a trusted network only. Behind Cloudflare Access, `/v1/*` and `/v1beta/*` must bypass Access, because API clients cannot complete its sign-in; access tokens protect them.
 
-A subagent tag at the start of the second system block marks a request as subagent traffic:
-
-```
-<RIALTO-SUBAGENT-MODEL>subagent</RIALTO-SUBAGENT-MODEL>
-Please help me analyze this code...
-```
-
-Only its presence is read; its contents are ignored. The tag is recorded on the request log (`RequestLog.isSubagent`) so Activity can tell subagent traffic apart, and it is stripped before the request goes upstream so the marker never reaches the vendor. It routes the request nowhere special — the caller's `body.model` is still what wins — the tag is an audit signal.
-
-`<CCR-SUBAGENT-MODEL>` is the pre-rename spelling and is still recognised and stripped, because it lives in prompts people have already written. A tag whose body still names a `provider,model` pair is harmless; the pair is simply not read.
-
-## 🔀 OpenAI-compatible and Gemini-compatible API surfaces
-
-Any OpenAI SDK caller (Codex CLI, Cline, OpenWebUI, `openai` for Python / JS, `curl`) — and any Gemini SDK caller — can consume your **subscription quota** (Claude Max, ChatGPT Plus/Pro) as if it were a plain vendor endpoint. The caller sees a normal request/response; behind Rialto the request goes to your OAuth-authenticated account, so cost stays inside your monthly subscription instead of hitting metered API billing.
-
-### Endpoints (OpenAI wire shape)
-
-| Method | Path | Notes |
-|---|---|---|
-| `GET`  | `/v1/models`             | Returns the enabled, routable models as `{object:'list', data:[…]}`. Each `id` is the bare model name (round-trip it straight into the next call); `owned_by` is the provider Rialto will send it to. A name several providers host is listed only once Providers → Priorities orders them. Each entry also carries `provider`, the bare `model` name, `context_window` and `pricing` (USD per million tokens: input, output, cached input and both cache-write rates; `null` unless input and output are both known), so an app that bills its own users can price a call from this list. |
-| `POST` | `/v1/chat/completions`   | Standard Chat Completions — stream + non-stream. Body's `model` field takes an `id` from `/v1/models`. A `provider,model` pair is still accepted from older clients. |
-| `POST` | `/v1/responses`          | OpenAI Responses API — stream + non-stream. Same model addressing as above. |
-
-Auth on these three paths is **`Authorization: Bearer <issued access token>` only** — `x-api-key` is an Anthropic convention and is rejected here, and 401 bodies follow OpenAI's `{error:{message,type,code}}` shape. The Anthropic surface (`/v1/messages`) additionally reads `x-api-key`, but the value must still be an issued access token.
-
-### Example — OpenAI Python SDK against your Codex subscription
-
-```python
-from openai import OpenAI
-
-client = OpenAI(
-    base_url="http://localhost:3456/v1",
-    api_key="rialto_your-access-token",   # Access tokens screen
-)
-
-# 1. Discover routable models
-for m in client.models.list().data:
-    print(m.id)
-# → gpt-5.5
-# → claude-sonnet-5
-# ...
-
-# 2. Chat Completions (routed through your Codex Plus/Pro subscription)
-res = client.chat.completions.create(
-    model="gpt-5.5",
-    messages=[{"role": "user", "content": "reply pong"}],
-)
-print(res.choices[0].message.content)  # → pong
-```
-
-### Example — OpenAI JS SDK
-
-```ts
-import OpenAI from 'openai'
-
-const client = new OpenAI({
-  baseURL: 'http://localhost:3456/v1',
-  apiKey: process.env.RIALTO_ACCESS_TOKEN, // Access tokens screen
-})
-
-const stream = await client.chat.completions.create({
-  model: 'gpt-5.5',
-  messages: [{ role: 'user', content: 'reply pong' }],
-  stream: true,
-})
-for await (const chunk of stream) process.stdout.write(chunk.choices[0]?.delta?.content ?? '')
-```
-
-Any client that supports overriding `base_url` / `baseURL` works the same way.
-
-**What applies on these surfaces.** Failover, account rotation, model addressing by bare name, and Plan-gated model access all apply. The caller's `body.model` wins — Rialto does not reclassify a request to a different model.
-
-## 🧩 Codex MCP server
-
-`/codex` publishes your Codex subscription as an MCP server over Streamable HTTP, so Claude Code (CLI and Desktop) can ask Codex for a second opinion without a local `codex mcp-server`:
-
-| Tool | What it does |
-| --- | --- |
-| `ask` | Ask Codex — code review, design critique, debugging. Pass the returned `thread_id` to continue the conversation. |
-| `generate_image` | Generate an image with Codex's image models; returns the image and a 15-minute download link. |
-| `status` | Each Codex account's 5-hour and weekly usage, and the models the tools can use. |
+### Operations
 
 ```shell
-claude mcp add --transport http --scope user codex https://rialto.example.com/codex \
-  --header "Authorization: Bearer <access token>"
+docker compose logs -f rialto                  # logs
+docker compose pull && docker compose up -d    # update within v4
+docker compose down                            # stop; data is kept
 ```
 
-The token must carry the **`/codex` scope explicitly** — an unscoped ("all endpoints") token does not reach it, because `status` reads out your Codex accounts. Calls are pinned to the Codex subscription and never fall back to another provider; Codex sees only what the prompt contains. Setup, the edge configuration and the details are in [docs/guides/codex-mcp.md](docs/guides/codex-mcp.md) (Japanese).
+The container runs as the non-root user UID `10001`. Docker gives a new `rialto_data` volume to that user, so there is nothing to set up.
 
-## 📊 Logging
+If you already have sign-ins in a `./rialto-data` bind mount, the new volume starts without them. To keep using the directory, put `./rialto-data:/data` back in `compose.yaml` and run `sudo chown -R 10001:10001 ./rialto-data`.
 
-One logger (pino) writes everything — HTTP requests, routing decisions, upstream calls, server events:
-
-- **Console** — always, prettified.
-- **Files** — `~/.rialto/logs/YYYY-MM-DD.log`, only while `LOG` is `true` (it defaults to `false`). A file that outgrows `LOG_MAX_MB` (default 10) continues in `YYYY-MM-DD-N.log`. Level is controlled by `LOG_LEVEL`; secrets (`authorization`, `x-api-key`, tokens, cookies) are redacted before writing.
-
-The files are readable from **Activity → Logs** in the UI. There is no separate application log.
-
-For Claude Code auto-mode troubleshooting, set `LOG=true` and `LOG_LEVEL=info`, then search the file or Activity → Logs for `classifier_diagnostic`. On `/v1/messages`, Rialto logs the presence of inbound `safeguards`, whether they survive the upstream transformation, a **suspected** legacy permission-gate prompt signature, the dispatched provider/model, and upstream HTTP status. Upstream JSON `safeguard_results` metadata is sampled only for small responses with a declared content length; streaming responses are not inspected. These events omit prompt text, tool arguments, safeguard decisions and credentials. `suspectedClassifier` is heuristic, not a guaranteed classifier marker. A Claude Code refusal made locally before any request reaches Rialto cannot be logged here, and an upstream status is not Claude Code's final auto-mode decision. Compare events with the same `reqId` for one upstream attempt; failovers get different IDs. Regular upstream error logs may already include raw error bodies, so handle log files as sensitive data.
-
-## 🌐 Public deployment
-
-Exposing Rialto through a tunnel needs `/api/*` and `/v1/*` treated differently — the first behind Cloudflare Access, the second bypassed at the edge and guarded by issued tokens alone. The full setup, and the failure modes that make CLI clients hang on a login page, are in [docs/guides/public-deployment.md](docs/guides/public-deployment.md) (Japanese).
-
-**If you get locked out** (Access broken or misconfigured, `config.json` quarantined, Postgres down), there is no admin key to fall back on — and none is needed. SSH to the host, forward the port, and open `http://localhost:3456`:
+Back up `.env`, the database (`pg_dump`) and the `rialto_data` volume together. This copies the volume to a file:
 
 ```shell
-ssh -L 3456:localhost:3456 <host>
+docker compose exec -T rialto tar -C /data -cf - . > rialto-data.tar
 ```
 
-A request made on the host is exempt from the admin gate, and that check reads neither Access nor the database. On Docker, publish the port on the host (loopback is enough) and do the same. The one setting that closes this door is `RIALTO_TRUST_LOCAL=false`.
+`docker compose down -v` deletes both volumes: the database and the CLI sign-ins.
 
-## ⬆️ Upgrading
+## ⬆️ Upgrading from v3
 
-**v3 is a breaking change.** `routed` mode, scenarios, lanes, tiers, TierRoute, routing profiles and the Long-context tuner are gone. Every surface is passthrough, every Plan-gated token answers **403** for a model its Plan does not list (previously the request was rewritten to the Plan's `defaultModel`), and the old `routingMode` / `profileKey` columns were dropped. See [docs/guides/migration-v3.md](docs/guides/migration-v3.md) (Japanese).
+**v4 cannot upgrade a v3 database.** The schema changed completely. On start, `entrypoint.sh` runs a read-only check, and if it finds a v3 schema it exits before any migration touches it. With `restart: unless-stopped` the container then restarts in a loop, and `docker compose logs rialto` shows why.
+
+Deploy v4 **side by side**:
+
+1. Back up v3: in the v3 directory, `docker compose exec postgres pg_dump -U postgres rialto > rialto-v3.sql`.
+2. Install v4 with the Quick Start in a **different directory**, so Compose creates a separate database volume. Do not replace the v3 `compose.yaml` in place.
+3. If v3 is still running on port 3456, add `PORT=3457` to the v4 `.env` and use that port in the steps above.
+4. Re-create accounts, model routes and tokens in v4. Nothing is imported, and v3 tokens stop working there.
+5. Move clients over, then stop v3. Keep its volume until you are sure.
+
+Also gone in v4: Redis, `config.json`, Plans (use per-token model and rate limits), the `/codex` MCP server, the text-to-speech relay, the `provider,model` form (use `vendor/model` or a model route) and the browser OAuth sign-in on port 1455.
 
 ## 🛠️ Development
 
-### Prerequisites
-
-- Bun ≥ 1.1.0
-- PostgreSQL
-- Redis
-
-The devcontainer (`.devcontainer/compose.yaml`) provides `postgres` and `redis` automatically, and provisions the separate `rialto_test` database on a fresh volume.
-
-### Setup
+Requirements: Bun, PostgreSQL 17, and `GH_TOKEN` with `read:packages` for `bun install` (`export GH_TOKEN=$(gh auth token)`). The devcontainer (`.devcontainer/`) provides PostgreSQL and creates the `rialto_test` database on a fresh volume.
 
 ```shell
+git submodule update --init      # Biome's GritQL plugins
 bun install
+cp .env.example .env             # then set the database URLs, RIALTO_MASTER_KEY and RIALTO_ADMIN_TOKEN
+bun run db:migrate:deploy
+bun run dev                      # Vite on :16175, serving the UI and the API
 ```
+
+Sign in to the dev UI with that `RIALTO_ADMIN_TOKEN`, or set `RIALTO_TRUST_LOCAL=true` to skip it on the same machine.
+
+### Build and test
+
+The test database is separate, and its name must contain `test`. These commands assume the devcontainer's PostgreSQL; change the host to match yours.
 
 ```shell
-# .env
-DATABASE_URL=postgres://postgres:password@postgres:5432/rialto
-TEST_DATABASE_URL=postgres://postgres:password@postgres:5432/rialto_test
-REDIS_URL=redis://redis:6379
+export TEST_DATABASE_URL=postgres://postgres:password@postgres:5432/rialto_test
+
+bun run db:migrate:test          # once, and after every migration
+bun test                         # full suite (CI adds RIALTO_SKIP_LIVE_TESTS=1)
+
+bun run browser:install          # once: Playwright's Chromium
+bun run build                    # required before the E2E tests
+bun run test:e2e                 # starts its own server from dist/ on :16199
 ```
+
+Without `TEST_DATABASE_URL`, `bun test` skips the database tests and the E2E suite refuses to start.
 
 ```shell
-bun run db:migrate
-bun run dev         # Vite on port 16175: the SPA plus, via @hono/vite-dev-server,
-                    # the Hono app for /api/*, /v1/*, /health and /callback
+bunx tsc --noEmit
+bunx tsc -p tsconfig.test.json   # also typechecks __tests__
+bunx biome check --write src __tests__
+bunx knip
 ```
 
-### Build
+### Releasing
 
-```shell
-bun run build       # Vite production build (single-file output into dist/)
-```
+Merge to `master` with a `package.json` version newer than the latest `vX.Y.Z` tag. `.github/workflows/deployment.yaml` then:
 
-### Test
+1. verifies the commit (Biome, typecheck, tests),
+2. smoke-tests the built `linux/amd64` image against PostgreSQL,
+3. publishes `ghcr.io/tkgstrator/rialto` for `linux/amd64` and `linux/arm64` (`X.Y.Z`, `X.Y`, `X`, `latest` and the commit SHA),
+4. creates the `vX.Y.Z` tag, which is never moved, and its GitHub Release.
 
-```shell
-bun test                  # FULL suite
-bun run test              # only __tests__/lib __tests__/db __tests__/preset
-bun run test:providers    # provider contract tests (fixture replay)
-bun run test:e2e          # browser tests against the already-running dev server;
-                          # skips itself when :16175 is down or chromium is missing
-bun run browser:install   # playwright's chromium, for test:e2e
-```
+There is no tag trigger: pushing a tag by hand publishes nothing. A merge to `develop` publishes the `:develop` image after the same checks.
 
-`bun test` and `bun run test` are **not** the same command. CI (`.github/workflows/ci.yml`) runs five jobs: Commit Lint, Biome Check, Type Check, Test, Build.
-
-### Checks
-
-```shell
-bunx tsc --noEmit         # CI runs `bunx tsc -b --noEmit`
-bunx biome check --write .
-bunx knip                 # dead-code inventory
-```
-
-### Database tooling
-
-| Script | Purpose |
-|--------|---------|
-| `bun run db:generate` | Regenerate the Prisma client (also runs as `postinstall`) |
-| `bun run db:migrate` | Create and apply a migration (development) |
-| `bun run db:migrate:deploy` | Apply existing migrations (production / CI) |
-| `bun run db:migrate:test` | Apply migrations to the separate `rialto_test` database |
-| `bun run db:reset` | Drop and recreate the schema (destructive) |
-| `bun run db:seed` | Idempotent seed — baseline inbound surfaces and reference rows the server needs on first boot |
-| `bun run db:seed:demo` | Dev-only demo data for every screen; `-- --clean` removes it. See [docs/guides/demo-data.md](docs/guides/demo-data.md) |
-| `bun run db:studio` | Open Prisma Studio |
-
-Always go through Prisma migrations — never edit DDL directly. **After any migration, run `db:migrate:test` as well**, or CI will fail against the test database.
-
-### Price scraping
-
-| Script | Purpose |
-|--------|---------|
-| `bun run scrape:openai-prices` | Scrape OpenAI model pricing |
-| `bun run scrape:anthropic-prices` | Scrape Anthropic model pricing |
-| `bun run scrape:google-prices` | Scrape Google / Gemini pricing |
-| `bun run scrape:prices` | Scrape all of the above |
-| `bun run seed:prices-db` | Load the scraped prices into the database |
-
-### Release
-
-Tagging `v*.*.*` builds and publishes `ghcr.io/tkgstrator/rialto` for `linux/amd64` and `linux/arm64` (`.github/workflows/docker-publish.yml`). The scripts below are the manual path to the same image:
-
-| Script | Purpose |
-|--------|---------|
-| `bun run release` | `bun run build`, then build and push the Docker image to GHCR |
-| `bun run release:docker` | Build and push the Docker image only |
-
-### Architecture documentation
-
-- [`docs/architecture/inbound-surfaces.md`](docs/architecture/inbound-surfaces.md) — the surface registry and what derives from it
-- [`docs/architecture/inbound-parity.md`](docs/architecture/inbound-parity.md) — which feature applies on which surface
-- [`docs/architecture/routing.md`](docs/architecture/routing.md) — passthrough dispatch, Plan model check, failover and account rotation, the quota snapshot
-- [`docs/architecture/pipeline-overview.md`](docs/architecture/pipeline-overview.md) — boot → request → upstream → response, end to end
-- [`docs/architecture/request-flow.md`](docs/architecture/request-flow.md) — dispatch and 429 rotation, in detail
-- [`docs/architecture/testing-map.md`](docs/architecture/testing-map.md) — where the tests are and what they cover
-- [`docs/guides/pwa.md`](docs/guides/pwa.md) — installed-app / PWA behaviour
+See [CHANGELOG.md](CHANGELOG.md) for changes and [SECURITY.md](SECURITY.md) to report a vulnerability.
 
 ## License
 
-MIT — see `LICENSE`.
+MIT. See `LICENSE`.
