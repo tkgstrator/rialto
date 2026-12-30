@@ -26,7 +26,7 @@ ARG CODEX_VERSION=0.180.0
 # is the version expected, and the build fails when it gets another: a CLI
 # nobody has tried must not reach an image by itself. After a release, check
 # the flags and output parsers against it, then change this.
-ARG AGY_VERSION=1.6.5
+ARG AGY_VERSION=1.6.6
 WORKDIR /harnesses
 COPY <<'EOF' /tmp/fetch.ts
 import { createHash } from 'node:crypto'
