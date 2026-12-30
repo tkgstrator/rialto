@@ -13,7 +13,7 @@ import { pendingWrites } from './core/pending-writes'
 import { disconnectPrisma } from './db/client'
 import { readRetentionConfig, startRetentionPruner } from './db/retention'
 import { startQuotaCollector, stopHarnessProcesses } from './gateway/harnesses'
-import { logger } from './logger'
+import { flushLogs, logger } from './logger'
 import { createServer, mountSpaFallback } from './server'
 import { createRequestGate, createShutdown, readDrainMs } from './shutdown'
 
@@ -70,6 +70,7 @@ const serve = () => {
     stopChildren: stopHarnessProcesses,
     writes: pendingWrites,
     disconnect: disconnectPrisma,
+    flushLogs,
     exit: (code) => process.exit(code),
     drainMs
   })

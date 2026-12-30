@@ -1,25 +1,16 @@
 /** What the /accounts endpoints accept, and which vendors take what. */
 import { z } from 'zod'
-import type { HarnessVendor, HeadlessLoginVendor } from '@/gateway/harnesses'
-import type { Vendor } from '@/generated/prisma/client'
+import { API_KEY_VENDORS, CLI_VENDORS, isCliVendor, type Vendor } from '@/core/vendors'
+import type { HeadlessLoginVendor } from '@/gateway/harnesses'
 import { NameSchema } from './tokens'
-import type { ApiKeyVendor } from './url-policy'
 
-const API_KEY_VENDORS = ['anthropic', 'openai', 'gemini', 'openai_compat'] as const
-const CLI_VENDORS = ['claude_cli', 'codex_cli', 'agy_cli'] as const
 export const CREDENTIAL_FILE_NAMES: Record<'claude_cli' | 'codex_cli', string> = {
   claude_cli: '.credentials.json',
   codex_cli: 'auth.json'
 }
 
-export const isApiKeyVendor = (vendor: Vendor): vendor is ApiKeyVendor =>
-  API_KEY_VENDORS.some((candidate) => candidate === vendor)
-
-export const isCliVendor = (vendor: Vendor): vendor is HarnessVendor =>
-  CLI_VENDORS.some((candidate) => candidate === vendor)
-
 export const isHeadlessLoginVendor = (vendor: Vendor): vendor is HeadlessLoginVendor =>
-  vendor === 'codex_cli' || vendor === 'agy_cli'
+  isCliVendor(vendor) && vendor !== 'claude_cli'
 
 export const PrioritySchema = z.number().int().min(0).max(10_000)
 const BaseUrlSchema = z.url({ protocol: /^https?$/ })

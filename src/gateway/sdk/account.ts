@@ -1,12 +1,7 @@
 /** What an API key account needs before an SDK client can be made for it. */
 import { decryptSecret } from '@/core/crypto'
 import { GatewayError } from '@/core/ir'
-import type { Account, Vendor } from '@/generated/prisma/client'
-
-export const SDK_VENDORS = ['anthropic', 'openai', 'gemini', 'openai_compat'] as const
-export type SdkVendor = (typeof SDK_VENDORS)[number]
-
-export const isSdkVendor = (vendor: Vendor): vendor is SdkVendor => SDK_VENDORS.some((known) => known === vendor)
+import type { Account } from '@/generated/prisma/client'
 
 /** Refuses the account without blaming it: the router moves on to the next. */
 const misconfigured = (cause: unknown): GatewayError =>

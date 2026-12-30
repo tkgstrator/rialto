@@ -1,19 +1,16 @@
 import { cn } from 'cn'
 import { Pencil, Trash2 } from 'lucide-react'
 import { type ReactNode, useId } from 'react'
-import { type Account, VENDORS, type Vendor } from '@/app/api-client'
+import type { Account } from '@/app/api-client'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
+import { isCliVendor, VENDORS } from '@/core/vendors'
 
 export type Kind = Account['kind']
 
 export const KIND_LABELS = { api_key: 'API key', cli_harness: 'CLI harness' } as const
-export const CLI_VENDORS = ['claude_cli', 'codex_cli', 'agy_cli'] as const
-
-export const isCliVendor = (vendor: Vendor): vendor is (typeof CLI_VENDORS)[number] =>
-  CLI_VENDORS.some((cli) => cli === vendor)
 
 // The vendor decides the kind, so the two cannot disagree.
 export const vendorsOf = (kind: Kind) => VENDORS.filter((vendor) => isCliVendor(vendor) === (kind === 'cli_harness'))

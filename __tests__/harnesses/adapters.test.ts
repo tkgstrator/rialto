@@ -6,6 +6,7 @@ import { codexAdapter } from '@/gateway/harnesses/codex'
 import { harnessError, parseRetryAfterSeconds } from '@/gateway/harnesses/events'
 import { judgeFailure } from '@/gateway/sdk/errors'
 import dayjs from '@/lib/dayjs'
+import { googleToken, sk } from '../synthetic-secrets'
 import {
   AGY_SESSION_ID,
   AGY_SUCCESS,
@@ -160,7 +161,7 @@ describe('codex', () => {
   test('gives up on the first reconnect of a refused account, not of a dropped line', () => {
     const error = errorOf(parseAll(codexAdapter.createParser(), [CODEX_RECONNECTING_401]))
     expect(error.code).toBe('upstream_auth_failed')
-    expect(String(error.cause)).not.toContain('sk-abcdef')
+    expect(String(error.cause)).not.toContain(sk('abcdef'))
     expect(
       parseAll(codexAdapter.createParser(), [{ type: 'error', message: 'Reconnecting... 1/5 (stream closed)' }])
     ).toEqual([])
@@ -287,7 +288,7 @@ describe('shared', () => {
   })
 
   test('keeps what the CLI said out of the client-facing message', () => {
-    const error = harnessError({ message: 'boom at https://internal.example Bearer abc123 ya29.zzz' })
+    const error = harnessError({ message: `boom at https://internal.example Bearer abc123 ${googleToken('zzz')}` })
     expect(error.message).not.toContain('internal.example')
     expect(String(error.cause)).toContain('boom')
     expect(String(error.cause)).not.toMatch(/abc123|ya29/)

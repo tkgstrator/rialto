@@ -6,25 +6,16 @@
  */
 import { Hono } from 'hono'
 import { z } from 'zod'
-import { bareModelName } from '@/core/auth'
 import { GatewayError } from '@/core/ir'
+import { bareModelName } from '@/core/model-name'
+import { VENDORS } from '@/core/vendors'
 import { getPrismaClient } from '@/db/client'
-import type { ModelRoute, ModelRouteTarget, Prisma, Vendor } from '@/generated/prisma/client'
+import type { ModelRoute, ModelRouteTarget, Prisma } from '@/generated/prisma/client'
 import { PrioritySchema } from './account-schemas'
 import type { AdminAccountStore } from './accounts'
 import { found, isUniqueViolation, parseBody } from './tokens'
 
 // --------------------------------------------------------------- schemas
-
-const VENDORS = [
-  'anthropic',
-  'openai',
-  'gemini',
-  'openai_compat',
-  'claude_cli',
-  'codex_cli',
-  'agy_cli'
-] as const satisfies readonly Vendor[]
 
 const ModelNameSchema = z.string().trim().nonempty().max(200)
 const CanonicalModelNameSchema = ModelNameSchema.transform(bareModelName)

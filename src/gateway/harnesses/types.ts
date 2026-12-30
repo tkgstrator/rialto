@@ -7,18 +7,17 @@
  */
 import type { CanonicalChatRequest, CanonicalStreamEvent } from '@/core/ir'
 import { GatewayError } from '@/core/ir'
+import { type CliVendor, isCliVendor } from '@/core/vendors'
 import type { Account, Vendor } from '@/generated/prisma/client'
 
-export const HARNESS_VENDORS = ['claude_cli', 'codex_cli', 'agy_cli'] as const
-export type HarnessVendor = (typeof HARNESS_VENDORS)[number]
+export type HarnessVendor = CliVendor
 
 /** The part of an account a harness needs. */
 export type HarnessAccount = Pick<Account, 'id' | 'vendor' | 'secretEnc'>
 
 export const harnessVendorOf = (vendor: Vendor): HarnessVendor => {
-  const known = HARNESS_VENDORS.find((candidate) => candidate === vendor)
-  if (known === undefined) throw new GatewayError('internal_error', `${vendor} is not served by a CLI harness`)
-  return known
+  if (!isCliVendor(vendor)) throw new GatewayError('internal_error', `${vendor} is not served by a CLI harness`)
+  return vendor
 }
 
 export interface HarnessInput {

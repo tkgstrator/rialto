@@ -19,6 +19,7 @@ const SETTLE_MS = 3_500
 // Whatever settling leaves unused goes to the log writes, at least a second.
 const SETTLE_AND_FLUSH_MS = 4_500
 const DISCONNECT_MS = 500
+const FLUSH_LOGS_MS = 200
 
 const DrainSchema = z.coerce.number().int().min(0).max(600_000)
 
@@ -78,6 +79,8 @@ export interface ShutdownDeps {
   stopChildren: () => Promise<void>
   writes: Pick<PendingWrites, 'flush'>
   disconnect: () => Promise<void>
+  /** The log on disk, unlike `writes`, which are rows in the database. */
+  flushLogs: () => Promise<void>
   exit: (code: number) => void
   drainMs: number
 }
@@ -111,7 +114,12 @@ export const createShutdown = (deps: ShutdownDeps): (() => Promise<void>) => {
     if (state.running !== null) return state.running
     state.running = run()
       .catch((err: unknown) => logger.error({ err }, 'shutdown did not complete cleanly'))
-      .then(() => deps.exit(0))
+      // After the last thing that could be logged.
+      .then(() => settlesWithin(deps.flushLogs(), FLUSH_LOGS_MS))
+      .then(
+        () => deps.exit(0),
+        () => deps.exit(0)
+      )
     return state.running
   }
 }

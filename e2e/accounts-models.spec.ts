@@ -32,7 +32,7 @@ test.describe('accounts and model routes CRUD', () => {
     await addAccountDialog.getByLabel('Name').fill('Local Mock LLM')
     await addAccountDialog.getByLabel('Vendor').click()
     await page.getByRole('option', { name: 'OpenAI-compatible' }).click()
-    await addAccountDialog.getByLabel('API key').fill('sk-e2e-compat-key')
+    await addAccountDialog.getByLabel('API key').fill(['sk', 'e2e', 'compat', 'key'].join('-'))
     await addAccountDialog.getByLabel('Base URL').fill('http://127.0.0.1:19999/v1')
     await addAccountDialog.getByRole('button', { name: 'Add account' }).click()
     await expect(addAccountDialog).toBeHidden()

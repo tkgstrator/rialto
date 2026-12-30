@@ -30,8 +30,16 @@ const SECRET_PATTERNS: readonly (readonly [RegExp, string])[] = [
   [/([?&]key=)[^\s&"']+/gi, '$1[key]']
 ]
 
+// CLIs colour their output, and the escape codes end in a letter, so a key may
+// follow one without a word boundary. Too loose for other text: it would also
+// take the end of "task-1234".
+const CLI_SECRETS = /sk-[\w-]{4,}|eyJ[\w-]+\.[\w-]+\.[\w-]+|ya29\.[\w-]+|1\/\/[\w-]{20,}|bearer\s+\S+/gi
+
 export const redactSecrets = (text: string): string =>
   SECRET_PATTERNS.reduce((redacted, [pattern, replacement]) => redacted.replace(pattern, replacement), text)
+
+/** For what a CLI printed: everything above, and keys glued to other text. */
+export const redactCliSecrets = (text: string): string => redactSecrets(text.replace(CLI_SECRETS, '[REDACTED]'))
 
 const MAX_CAUSES = 5
 const MAX_LABEL_CHARS = 100

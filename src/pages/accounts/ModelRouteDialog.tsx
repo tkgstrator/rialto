@@ -1,10 +1,11 @@
 import { Plus, Trash2 } from 'lucide-react'
 import { type FormEvent, useId, useRef, useState } from 'react'
 import { toast } from 'sonner'
-import { type Account, api, type ModelRoute, VENDORS, type Vendor, VendorSchema } from '@/app/api-client'
+import { type Account, api, type ModelRoute, type Vendor, VendorSchema } from '@/app/api-client'
 import { FormField, mutate, VENDOR_LABELS } from '@/app/layout'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { VENDORS } from '@/core/vendors'
 import { type Choice, ChoiceSelect, dialogTitle, EditorDialog, FormFooter, isWholeNumber, Toggle } from './shared'
 
 type Modality = ModelRoute['modality']

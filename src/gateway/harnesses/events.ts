@@ -3,6 +3,7 @@
  */
 import type { CanonicalFinishReason, CanonicalStreamEvent } from '@/core/ir'
 import { GatewayError, type GatewayErrorCode } from '@/core/ir'
+import { redactCliSecrets } from '@/core/redact'
 
 /** CLIs mix log lines into their JSON output; those come back undefined. */
 export const parseJsonLine = (line: string): unknown => {
@@ -118,12 +119,10 @@ export const parseRetryAfterSeconds = (message: string): number | undefined => {
   return seconds > 0 ? Math.ceil(seconds) : undefined
 }
 
-const SECRETS = /sk-[\w-]{4,}|eyJ[\w-]+\.[\w-]+\.[\w-]+|ya29\.[\w-]+|1\/\/[\w-]{20,}|bearer\s+\S+/gi
 const MAX_DETAIL_CHARS = 500
 
 /** For logs and Account.authError, which must not hold credentials. */
-export const redactDetail = (text: string): string =>
-  text.replace(SECRETS, '[REDACTED]').trim().slice(0, MAX_DETAIL_CHARS)
+export const redactDetail = (text: string): string => redactCliSecrets(text).trim().slice(0, MAX_DETAIL_CHARS)
 
 export interface HarnessFailure {
   /** What the CLI said. Kept as the logged cause, never sent to the client. */

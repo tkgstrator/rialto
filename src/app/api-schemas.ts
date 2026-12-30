@@ -2,13 +2,12 @@
  * Zod schemas and shared view types for the browser's /api client.
  */
 import { z } from 'zod'
+import { VENDORS } from '@/core/vendors'
 
 // May be empty: an upstream's error message is stored as it came.
 const text = z.string().max(1_000_000)
 const id = z.string().nonempty()
 const timestamp = z.iso.datetime({ offset: true })
-
-export const VENDORS = ['anthropic', 'openai', 'gemini', 'openai_compat', 'claude_cli', 'codex_cli', 'agy_cli'] as const
 
 export const VendorSchema = z.enum(VENDORS)
 export type Vendor = z.infer<typeof VendorSchema>

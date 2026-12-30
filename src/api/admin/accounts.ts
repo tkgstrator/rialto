@@ -10,8 +10,10 @@ import type { z } from 'zod'
 import { AccountQuotaSchema } from '@/core/account-pool'
 import { encryptSecret } from '@/core/crypto'
 import { GatewayError } from '@/core/ir'
+import { isApiKeyVendor, isCliVendor } from '@/core/vendors'
 import { getPrismaClient } from '@/db/client'
 import {
+  assertCredentialFile,
   assertNotClosing,
   deleteUnderLock,
   endLoginSession,
@@ -25,8 +27,6 @@ import {
   AccountPatchSchema,
   CREDENTIAL_FILE_NAMES,
   CredentialsInputSchema,
-  isApiKeyVendor,
-  isCliVendor,
   isHeadlessLoginVendor,
   LoginCodeSchema
 } from './account-schemas'
@@ -175,6 +175,8 @@ const saveCliCredentials = async (
     throw new GatewayError('invalid_request', `filename: expected ${expectedFile} for ${account.vendor}`)
   }
   assertValidJson(input.content)
+  // Before the sign-in is ended: an upload that is refused must not cost it.
+  assertCredentialFile(account.vendor, filename, input.content)
   // A sign-in under way would replace the file again when it completes.
   await endLoginSession(account.id)
   await harnesses.saveCredentialFile(account.vendor, account.id, filename, input.content)

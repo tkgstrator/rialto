@@ -19,6 +19,7 @@ import {
   GatewayError
 } from '@/core/ir'
 import { type RateLimiter, rateLimiter } from '@/core/rate-limit'
+import { isApiKeyVendor } from '@/core/vendors'
 import { getPrismaClient } from '@/db/client'
 import type { Account, ModelRoute } from '@/generated/prisma/client'
 import dayjs from '@/lib/dayjs'
@@ -44,7 +45,6 @@ import {
   executeSdkImage,
   type ImageExecutor,
   isFailedFinish,
-  isSdkVendor,
   isStream,
   openStream,
   PartialImageError
@@ -114,7 +114,7 @@ export const createGatewayRouter = (overrides: Partial<GatewayDeps> = {}): Gatew
   const { store, pool, cliExecutor } = deps
 
   const send = (target: Target, account: Account, request: CanonicalChatRequest, signal: AbortSignal) => {
-    const execute = isSdkVendor(target.vendor) ? deps.chatExecutor : cliExecutor
+    const execute = isApiKeyVendor(target.vendor) ? deps.chatExecutor : cliExecutor
     if (execute === undefined) throw new GatewayError('not_implemented', 'CLI harness targets are not available.')
     return execute({ account, upstreamModel: target.upstreamModel, request, signal })
   }

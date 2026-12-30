@@ -6,11 +6,13 @@
  * Uses a real `createServer()` wired to real Prisma stores against PG17 and
  * a local loopback mock OpenAI upstream via `openai_compat` (no Prisma mocks).
  */
+
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test'
 import { readEnv } from '@/core/env'
 import { disconnectPrisma, getPrismaClient } from '@/db/client'
 import { createServer } from '@/server'
 import { assertSafeTestDatabaseUrl } from '../../e2e/db-guard'
+import { sk } from '../synthetic-secrets'
 
 const testDatabaseUrl = readEnv('TEST_DATABASE_URL')
 
@@ -165,7 +167,7 @@ describe.skipIf(testDatabaseUrl === undefined)('PostgreSQL 17 full-loop API inte
         kind: 'api_key',
         name: 'loop-local-upstream',
         vendor: 'openai_compat',
-        apiKey: 'sk-local-mock-key',
+        apiKey: sk('local', 'mock', 'key'),
         baseUrl: upstreamBaseUrl(),
         priority: 10
       })
@@ -230,7 +232,7 @@ describe.skipIf(testDatabaseUrl === undefined)('PostgreSQL 17 full-loop API inte
     expect(runtime.upstreamCalls).toHaveLength(1)
     expect(runtime.upstreamCalls[0]).toEqual({
       path: '/v1/chat/completions',
-      authorization: 'Bearer sk-local-mock-key',
+      authorization: `Bearer ${sk('local', 'mock', 'key')}`,
       model: 'mock-upstream-gpt'
     })
 

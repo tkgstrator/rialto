@@ -10,6 +10,7 @@ import type { SharedV4Warning } from '@ai-sdk/provider'
 import type { CanonicalChatRequest, CanonicalChatResponse, CanonicalStreamEvent } from '@/core/ir'
 import { GatewayError, NotDispatchedError } from '@/core/ir'
 import { pendingWrites } from '@/core/pending-writes'
+import { CLI_VENDORS } from '@/core/vendors'
 import dayjs from '@/lib/dayjs'
 import { logger } from '@/logger'
 import { agyAdapter } from './agy'
@@ -29,7 +30,6 @@ import {
   type Workspace
 } from './runner'
 import {
-  HARNESS_VENDORS,
   type HarnessAccount,
   type HarnessAdapter,
   type HarnessParser,
@@ -38,7 +38,7 @@ import {
 } from './types'
 
 export { assertNotClosing, deleteUnderLock, withAccountLock } from './account-lock'
-export { saveClaudeToken, saveCredentialFile } from './credentials'
+export { assertCredentialFile, saveClaudeToken, saveCredentialFile } from './credentials'
 export {
   cancelLoginSession,
   endLoginSession,
@@ -344,6 +344,6 @@ export const getHarnessVersions = async (): Promise<Record<HarnessVendor, string
     const version = /\d+\.\d+\.\d+[\w.-]*/.exec(stdout)
     return exitCode === 0 && version !== null ? version[0] : null
   }
-  const [claude, codex, agy] = await Promise.all(HARNESS_VENDORS.map(versionOf))
+  const [claude, codex, agy] = await Promise.all(CLI_VENDORS.map(versionOf))
   return { claude_cli: claude, codex_cli: codex, agy_cli: agy }
 }

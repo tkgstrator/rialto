@@ -10,18 +10,13 @@ import {
   type InboundSurfaceId,
   totalTokens
 } from '@/core/ir'
+import { bareModelName } from '@/core/model-name'
 import { pendingWrites } from '@/core/pending-writes'
 import type { RateLimiter } from '@/core/rate-limit'
-import {
-  type Account,
-  type Modality,
-  type ModelRoute,
-  type ModelRouteTarget,
-  type Prisma,
-  Vendor
-} from '@/generated/prisma/client'
+import { isApiKeyVendor, VENDORS } from '@/core/vendors'
+import type { Account, Modality, ModelRoute, ModelRouteTarget, Prisma } from '@/generated/prisma/client'
 import { logger } from '@/logger'
-import { IMAGE_VENDORS, isSdkVendor } from './sdk'
+import { IMAGE_VENDORS } from './sdk'
 
 export type RouteWithTargets = ModelRoute & { targets: ModelRouteTarget[] }
 export type RequestLogEntry = Prisma.RequestLogCreateManyInput
@@ -39,8 +34,6 @@ export interface Plan {
   route: ModelRoute | null
   targets: Target[]
 }
-
-const VENDORS: readonly Vendor[] = Object.values(Vendor)
 
 const enabledTargets = (route: RouteWithTargets): Target[] =>
   route.targets.filter(({ enabled }) => enabled).sort((a, b) => a.priority - b.priority)
@@ -63,9 +56,9 @@ const CONTROL = /[\u0000-\u001f\u007f-\u009f]/
 const invalidModel = (): GatewayError =>
   new GatewayError('invalid_request', 'model: this is not a valid model identifier.')
 
-/** Gemini SDKs write "models/<name>" where the others write the bare name. */
+/** The bare name, once it is known to be safe to look up. */
 export const canonicalModelName = (model: string): string => {
-  const canonical = model.replace(/^models\//, '')
+  const canonical = bareModelName(model)
   // Postgres refuses some of these with an error of its own.
   if (CONTROL.test(canonical)) throw invalidModel()
   return canonical
@@ -134,10 +127,10 @@ export const chatTargets = ({ route, targets }: Plan, request: CanonicalChatRequ
   // Gemini's own clients make images through generateContent, which only
   // Gemini chat/image models (never OpenAI image models or Imagen) can serve.
   if (route?.modality === 'image') return imageChatTargets(route, targets, request)
-  const usable = targets.filter(({ vendor }) => hasCli || isSdkVendor(vendor))
+  const usable = targets.filter(({ vendor }) => hasCli || isApiKeyVendor(vendor))
   const needsTools = hasTools(request)
   if (!needsTools && !hasMultimodalOrToolHistory(request)) return usable
-  const sdkOnly = targets.filter(({ vendor }) => isSdkVendor(vendor))
+  const sdkOnly = targets.filter(({ vendor }) => isApiKeyVendor(vendor))
   if (sdkOnly.length === 0 && targets.length > 0) {
     throw new GatewayError(
       'invalid_request',

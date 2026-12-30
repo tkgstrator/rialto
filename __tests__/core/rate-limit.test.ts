@@ -93,3 +93,69 @@ describe('tokens per minute', () => {
     expect(limiter.checkTpm('b', 1)).toEqual(allowed)
   })
 })
+
+/** The definition the limiter has to agree with: look at every use, each time. */
+const createReference = (now: () => number) => {
+  const requests: number[] = []
+  const uses: { at: number; tokens: number }[] = []
+  const refuse = (ms: number) => refused(Math.max(1, Math.ceil(ms / 1000)))
+  return {
+    checkAndConsumeRpm: (_: string, limit: number) => {
+      const at = now()
+      const recent = requests.filter((time) => time > at - 60_000)
+      requests.splice(0, requests.length, ...recent)
+      if (recent.length < limit) {
+        requests.push(at)
+        return allowed
+      }
+      return limit <= 0 ? refuse(60_000) : refuse(recent[recent.length - limit] + 60_000 - at)
+    },
+    checkTpm: (_: string, limit: number) => {
+      const at = now()
+      const recent = uses.filter((use) => use.at > at - 60_000)
+      const spentAfter = (count: number): number => recent.slice(count).reduce((total, use) => total + use.tokens, 0)
+      if (spentAfter(0) < limit) return allowed
+      const releasing = recent.find((_use, index) => spentAfter(index + 1) < limit)
+      return refuse(releasing === undefined ? 60_000 : releasing.at + 60_000 - at)
+    },
+    recordTokens: (_: string, tokens: number) => {
+      const at = now()
+      uses.splice(0, uses.length, ...uses.filter((use) => use.at > at - 60_000), { at, tokens })
+    }
+  }
+}
+
+/** The same numbers on every run. */
+const createRandom = () => {
+  const seed = { value: 42 }
+  const random = (): number => {
+    seed.value = (seed.value * 16_807) % 2_147_483_647
+    return seed.value / 2_147_483_647
+  }
+  return { random, pick: (max: number): number => Math.floor(random() * max) }
+}
+
+describe('against the definition', () => {
+  test.each([
+    ['a clock that only goes forward', 0],
+    ['a clock that is set back now and then', 0.02]
+  ])('decides the same with %s', (_, setBack) => {
+    const { clock, limiter } = setup()
+    const reference = createReference(() => clock.ms)
+    const { random, pick } = createRandom()
+    const advance = (): number => (random() < setBack ? -pick(90_000) : pick(random() < 0.01 ? 90_000 : 2_000))
+    const counts = { allowed: 0, refused: 0 }
+    for (const step of Array.from({ length: 5_000 }).keys()) {
+      clock.ms += advance()
+      const limits = { rpm: pick(50), tpm: pick(30_000) }
+      const tokens = 1 + pick(1_000)
+      const actual = [limiter.checkAndConsumeRpm('a', limits.rpm), limiter.checkTpm('a', limits.tpm)]
+      const expected = [reference.checkAndConsumeRpm('a', limits.rpm), reference.checkTpm('a', limits.tpm)]
+      expect({ step, decisions: actual }).toEqual({ step, decisions: expected })
+      limiter.recordTokens('a', tokens)
+      reference.recordTokens('a', tokens)
+      for (const decision of actual) counts[decision.allowed ? 'allowed' : 'refused'] += 1
+    }
+    expect(Math.min(counts.allowed, counts.refused)).toBeGreaterThan(500)
+  })
+})

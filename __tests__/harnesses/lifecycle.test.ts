@@ -236,6 +236,7 @@ describe('once the server is stopping, no CLI is started', () => {
       stopChildren: stopHarnessProcesses,
       writes: { flush: async () => true },
       disconnect: async () => undefined,
+      flushLogs: async () => undefined,
       exit: (code) => exits.push(code),
       drainMs: 100
     })()

@@ -4,12 +4,13 @@
  */
 import { z } from 'zod'
 import type { AccountQuota } from '@/core/account-pool'
+import { CLI_VENDORS } from '@/core/vendors'
 import { getPrismaClient } from '@/db/client'
 import dayjs from '@/lib/dayjs'
 import { logger } from '@/logger'
 import { harnessError, parseJsonLine, redactDetail } from './events'
 import { type HarnessCommandResult, prepareAccount, runHarnessCommand } from './runner'
-import { HARNESS_VENDORS, type HarnessAccount, type HarnessVendor, harnessVendorOf } from './types'
+import { type HarnessAccount, type HarnessVendor, harnessVendorOf } from './types'
 
 const PROBE_TIMEOUT_MS = 30_000
 const DEFAULT_INTERVAL_MS = 5 * 60_000
@@ -153,7 +154,7 @@ const authUpdate = (auth: AuthCheck, now: Date) => {
 export const prismaProbeStore: ProbeStore = {
   listAccounts: () =>
     getPrismaClient().account.findMany({
-      where: { kind: 'cli_harness', enabled: true, vendor: { in: [...HARNESS_VENDORS] } },
+      where: { kind: 'cli_harness', enabled: true, vendor: { in: [...CLI_VENDORS] } },
       select: { id: true, vendor: true, secretEnc: true }
     }),
   save: async (accountId, { auth, quota }, startedAtMs) => {

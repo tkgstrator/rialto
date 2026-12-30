@@ -19,10 +19,11 @@ import {
   GatewayError,
   toCallOptions
 } from '@/core/ir'
+import { type ApiKeyVendor, isApiKeyVendor } from '@/core/vendors'
 import type { Account } from '@/generated/prisma/client'
 import dayjs from '@/lib/dayjs'
 import { logger } from '@/logger'
-import { apiKeyOf, baseUrlOf, isSdkVendor, type SdkVendor } from './account'
+import { apiKeyOf, baseUrlOf } from './account'
 import { toUpstreamError } from './errors'
 import { prepareRequest, withoutEncryptedReasoning } from './prepare'
 import { asFetch, type Fetch, fetchFor } from './upstream-fetch'
@@ -68,7 +69,7 @@ const keepMaxTokens =
     return send(input, { ...init, body: JSON.stringify({ ...body, max_tokens }) })
   }
 
-const FACTORIES: Record<SdkVendor, LanguageModelFactory> = {
+const FACTORIES: Record<ApiKeyVendor, LanguageModelFactory> = {
   anthropic: ({ account, upstreamModel, request }) =>
     createAnthropic({
       apiKey: apiKeyOf(account),
@@ -105,7 +106,7 @@ const FACTORIES: Record<SdkVendor, LanguageModelFactory> = {
 
 export const createLanguageModel: LanguageModelFactory = (args) => {
   const { vendor } = args.account
-  if (!isSdkVendor(vendor)) throw new GatewayError('internal_error', `${vendor} is not an API key vendor`)
+  if (!isApiKeyVendor(vendor)) throw new GatewayError('internal_error', `${vendor} is not an API key vendor`)
   return FACTORIES[vendor](args)
 }
 

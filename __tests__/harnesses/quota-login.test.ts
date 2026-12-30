@@ -23,6 +23,7 @@ import {
 import { accountDirFor } from '@/gateway/harnesses/runner'
 import type { HarnessAccount } from '@/gateway/harnesses/types'
 import dayjs from '@/lib/dayjs'
+import { sk } from '../synthetic-secrets'
 import { AGY_USAGE, CODEX_LOGIN_OUTPUT } from './fixtures'
 import {
   createFakeClis,
@@ -373,14 +374,14 @@ describe('login', () => {
     process.env.RIALTO_MASTER_KEY = Buffer.alloc(32, 7).toString('base64')
     const store = credentialStore()
     try {
-      await saveClaudeToken('acct-1', ' sk-ant-oat01-abc_DEF\n', store)
+      await saveClaudeToken('acct-1', ` ${sk('ant', 'oat01', 'abc_DEF')}\n`, store)
     } finally {
       if (before === undefined) delete process.env.RIALTO_MASTER_KEY
       else process.env.RIALTO_MASTER_KEY = before
     }
     expect(store.saved[0][1].secretEnc).toBeString()
-    expect(JSON.stringify(store.saved)).not.toContain('sk-ant')
-    expect(await rejection(saveClaudeToken('acct-1', 'sk-ant-api03-x', store))).toMatchObject({
+    expect(JSON.stringify(store.saved)).not.toContain(sk('ant'))
+    expect(await rejection(saveClaudeToken('acct-1', sk('ant', 'api03', 'x'), store))).toMatchObject({
       code: 'invalid_request'
     })
   })

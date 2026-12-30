@@ -4,8 +4,7 @@
  * vendors while still allowing local and Tailscale endpoints for openai_compat.
  */
 import { GatewayError } from '@/core/ir'
-
-export type ApiKeyVendor = 'anthropic' | 'openai' | 'gemini' | 'openai_compat'
+import type { ApiKeyVendor } from '@/core/vendors'
 
 const METADATA_HOSTS: ReadonlySet<string> = new Set([
   'metadata.google.internal',

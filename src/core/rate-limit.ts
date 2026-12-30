@@ -12,11 +12,6 @@ const WINDOW_MS = 60_000
 
 export type RateLimitDecision = { allowed: true } | { allowed: false; retryAfterSeconds: number }
 
-interface TokenUse {
-  at: number
-  tokens: number
-}
-
 export interface RateLimiter {
   /** Counts the request when it is allowed. A refused one costs nothing. */
   checkAndConsumeRpm: (tokenId: string, rpmLimit: number | null) => RateLimitDecision
@@ -38,31 +33,102 @@ const refuseFor = (ms: number): RateLimitDecision => ({
   retryAfterSeconds: Math.max(1, Math.ceil(ms / 1000))
 })
 
+interface Use {
+  at: number
+  tokens: number
+}
+
+/**
+ * The uses of one token within the last minute, oldest first. Expired ones
+ * are skipped by moving `head`, and dropped once they are half of the array:
+ * every use is then moved at most once on average, however high the limit.
+ */
+const createWindow = () => {
+  const state: { uses: Use[]; head: number; tokens: number; isOrdered: boolean } = {
+    uses: [],
+    head: 0,
+    tokens: 0,
+    isOrdered: true
+  }
+
+  const refill = (uses: Use[]): void => {
+    state.uses = uses
+    state.head = 0
+    state.tokens = uses.reduce((total, use) => total + use.tokens, 0)
+    state.isOrdered = uses.every((use, index) => index === 0 || uses[index - 1].at <= use.at)
+  }
+
+  return {
+    size: () => state.uses.length - state.head,
+    tokens: () => state.tokens,
+    at: (index: number): number => state.uses[state.head + index].at,
+
+    add: (use: Use): void => {
+      const { uses } = state
+      if (uses.length > state.head && uses[uses.length - 1].at > use.at) state.isOrdered = false
+      uses.push(use)
+      state.tokens += use.tokens
+    },
+
+    expire: (at: number): void => {
+      const cutoff = at - WINDOW_MS
+      // The wall clock was set back in between, so the oldest use is not
+      // necessarily the first. Looks at each until they are in order again.
+      if (!state.isOrdered) {
+        refill(state.uses.slice(state.head).filter((use) => use.at > cutoff))
+        return
+      }
+      for (; state.head < state.uses.length && state.uses[state.head].at <= cutoff; ) {
+        state.tokens -= state.uses[state.head].tokens
+        state.head += 1
+      }
+      if (state.head > 0 && state.head * 2 >= state.uses.length) {
+        state.uses = state.uses.slice(state.head)
+        state.head = 0
+      }
+    },
+
+    /** When enough has expired for the total to be below `limit`. */
+    belowAt: (limit: number): number | undefined => {
+      const scan = { index: state.head, tokens: state.tokens }
+      for (; scan.index < state.uses.length; scan.index += 1) {
+        const use = state.uses[scan.index]
+        scan.tokens -= use.tokens
+        if (scan.tokens < limit) return use.at + WINDOW_MS
+      }
+      return undefined
+    }
+  }
+}
+
+type SlidingWindow = ReturnType<typeof createWindow>
+
 export const createRateLimiter = (now: () => number = () => dayjs().valueOf()): RateLimiter => {
-  const requests = new Map<string, number[]>()
-  const tokenUses = new Map<string, TokenUse[]>()
+  const requests = new Map<string, SlidingWindow>()
+  const tokenUses = new Map<string, SlidingWindow>()
   const sweep = { lastAt: now() }
 
   // Without this, a token that stops calling would keep its entries forever.
   const sweepIdle = (at: number): void => {
     if (at - sweep.lastAt < WINDOW_MS) return
     sweep.lastAt = at
-    for (const [id, times] of requests) {
-      if (times.every((time) => time <= at - WINDOW_MS)) requests.delete(id)
-    }
-    for (const [id, uses] of tokenUses) {
-      if (uses.every((use) => use.at <= at - WINDOW_MS)) tokenUses.delete(id)
+    for (const windows of [requests, tokenUses]) {
+      for (const [id, window] of windows) {
+        window.expire(at)
+        if (window.size() === 0) windows.delete(id)
+      }
     }
   }
 
-  const recentRequests = (tokenId: string, at: number): number[] => {
-    const times = requests.get(tokenId)
-    return times === undefined ? [] : times.filter((time) => time > at - WINDOW_MS)
-  }
-
-  const recentUses = (tokenId: string, at: number): TokenUse[] => {
-    const uses = tokenUses.get(tokenId)
-    return uses === undefined ? [] : uses.filter((use) => use.at > at - WINDOW_MS)
+  const windowOf = (windows: Map<string, SlidingWindow>, tokenId: string, at: number): SlidingWindow => {
+    const known = windows.get(tokenId)
+    if (known !== undefined) {
+      known.expire(at)
+      return known
+    }
+    const created = createWindow()
+    windows.set(tokenId, created)
+    return created
   }
 
   return {
@@ -70,40 +136,33 @@ export const createRateLimiter = (now: () => number = () => dayjs().valueOf()): 
       if (rpmLimit === null) return ALLOWED
       const at = now()
       sweepIdle(at)
-      const recent = recentRequests(tokenId, at)
-      if (recent.length < rpmLimit) {
-        requests.set(tokenId, [...recent, at])
+      const recent = windowOf(requests, tokenId, at)
+      if (recent.size() < rpmLimit) {
+        recent.add({ at, tokens: 0 })
         return ALLOWED
       }
-      requests.set(tokenId, recent)
       // There is room again once only `rpmLimit - 1` entries remain. The
       // limit may have been lowered since they were counted, so that is not
       // always the oldest one. A limit of 0 never has room.
       if (rpmLimit <= 0) return refuseFor(WINDOW_MS)
-      return refuseFor(recent[recent.length - rpmLimit] + WINDOW_MS - at)
+      return refuseFor(recent.at(recent.size() - rpmLimit) + WINDOW_MS - at)
     },
 
     checkTpm: (tokenId, tpmLimit) => {
       if (tpmLimit === null) return ALLOWED
       const at = now()
       sweepIdle(at)
-      const recent = recentUses(tokenId, at)
-      const spent = recent.reduce((total, use) => total + use.tokens, 0)
-      if (spent < tpmLimit) return ALLOWED
-      // Walk forward to the entry whose expiry brings the total back under.
-      const remaining = { tokens: spent }
-      const releasing = recent.find((use) => {
-        remaining.tokens -= use.tokens
-        return remaining.tokens < tpmLimit
-      })
-      return refuseFor(releasing === undefined ? WINDOW_MS : releasing.at + WINDOW_MS - at)
+      const recent = windowOf(tokenUses, tokenId, at)
+      if (recent.tokens() < tpmLimit) return ALLOWED
+      const belowAt = recent.belowAt(tpmLimit)
+      return refuseFor(belowAt === undefined ? WINDOW_MS : belowAt - at)
     },
 
     recordTokens: (tokenId, tokens) => {
       if (!Number.isFinite(tokens) || tokens <= 0) return
       const at = now()
       sweepIdle(at)
-      tokenUses.set(tokenId, [...recentUses(tokenId, at), { at, tokens }])
+      windowOf(tokenUses, tokenId, at).add({ at, tokens })
     },
 
     reset: () => {

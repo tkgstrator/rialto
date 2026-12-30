@@ -30,6 +30,7 @@ const setup = (overrides: Partial<ShutdownDeps> = {}) => {
       }
     },
     disconnect: note('disconnect'),
+    flushLogs: async () => undefined,
     exit: (code) => void steps.push(`exit ${code}`),
     drainMs: 50,
     ...overrides
@@ -57,6 +58,18 @@ describe('the order of a shutdown', () => {
     expect(steps.indexOf('settle')).toBeGreaterThan(steps.indexOf('stop'))
     expect(steps.filter((step) => step === 'flush')).toHaveLength(1)
     expect(steps.slice(-3)).toEqual(['flush', 'disconnect', 'exit 0'])
+  })
+
+  test('the log on disk is written last, and cannot hold up the exit', async () => {
+    const { steps, shutdown } = setup({
+      disconnect: () => Promise.reject(new Error('no')),
+      flushLogs: () => {
+        steps.push('logs')
+        return never()
+      }
+    })
+    await shutdown()
+    expect(steps.slice(-3)).toEqual(['flush', 'logs', 'exit 0'])
   })
 
   test('a second signal does not start it again', async () => {
@@ -93,6 +106,7 @@ describe('the order of a shutdown', () => {
       stopChildren: never,
       writes,
       disconnect: never,
+      flushLogs: never,
       drainMs: 0
     })
     const startedAt = performance.now()

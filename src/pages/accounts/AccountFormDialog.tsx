@@ -3,12 +3,12 @@ import { toast } from 'sonner'
 import { type Account, api, type Vendor, VendorSchema } from '@/app/api-client'
 import { FormField, mutate, VENDOR_LABELS } from '@/app/layout'
 import { Input } from '@/components/ui/input'
+import { isCliVendor } from '@/core/vendors'
 import {
   ChoiceSelect,
   dialogTitle,
   EditorDialog,
   FormFooter,
-  isCliVendor,
   isWholeNumber,
   KIND_LABELS,
   type Kind,

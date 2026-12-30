@@ -16,7 +16,8 @@ import { addPendingId, recordAccountProbeState, removePendingId } from '@/app/ui
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
-import { CLI_VENDORS, KIND_LABELS, RowActions } from './shared'
+import { CLI_VENDORS } from '@/core/vendors'
+import { KIND_LABELS, RowActions } from './shared'
 
 const ACCOUNT_COLUMNS = [
   { label: 'Name' },

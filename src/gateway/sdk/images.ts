@@ -14,6 +14,7 @@ import {
   GatewayError,
   totalTokens
 } from '@/core/ir'
+import type { ApiKeyVendor } from '@/core/vendors'
 import type { Account } from '@/generated/prisma/client'
 import dayjs from '@/lib/dayjs'
 import { apiKeyOf, baseUrlOf } from './account'
@@ -48,7 +49,7 @@ export class PartialImageError extends BilledError {
   }
 }
 
-export const IMAGE_VENDORS = ['openai', 'openai_compat', 'gemini'] as const
+export const IMAGE_VENDORS = ['openai', 'openai_compat', 'gemini'] as const satisfies ApiKeyVendor[]
 
 const TIMEOUT_MS = 10 * 60_000
 const NO_USAGE: CanonicalUsage = {

@@ -19,6 +19,7 @@ import { hashToken, looksLikeAccessToken, secretsMatch } from './crypto'
 import { readEnv } from './env'
 import { GatewayError } from './ir'
 import { isLocalRequest } from './local-request'
+import { bareModelName } from './model-name'
 import { pendingWrites } from './pending-writes'
 import { type RateLimitDecision, type RateLimiter, rateLimiter } from './rate-limit'
 
@@ -85,12 +86,6 @@ const resolveToken = async (c: Context, store: AccessTokenStore, nowMs: number):
   if (token === null) throw refusal
   if (token.expiresAt !== null && token.expiresAt.getTime() <= nowMs) throw refusal
   return token
-}
-
-/** Gemini SDKs write "models/<name>" where the others write the bare name. */
-export const bareModelName = (model: string): string => {
-  const stripped = model.replace(/^models\//, '')
-  return stripped.length === 0 ? model : stripped
 }
 
 export const isModelAllowed = (token: Pick<ClientToken, 'restrictModels' | 'allowedModels'>, model: string): boolean =>

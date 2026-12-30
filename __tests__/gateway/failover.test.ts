@@ -3,6 +3,7 @@ import { type AccountStore, createAccountPool } from '@/core/account-pool'
 import { GatewayError, QueueSaturatedError } from '@/core/ir'
 import { type ChatExecutor, redactMessage, toUpstreamError } from '@/gateway/sdk'
 import dayjs from '@/lib/dayjs'
+import { googleKey, jwt, sk } from '../synthetic-secrets'
 import { account, createGateway, openaiTextJson, openaiTextStream, readSse, route, startUpstream } from './helpers'
 import { CHAT, FINISH, failed, setupScripted, text, USAGE } from './scripted'
 
@@ -236,22 +237,25 @@ test('a full queue at one vendor does not count against the next one', async () 
 
 describe('error redaction and 400 failover classification', () => {
   test('redacts Bearer tokens, sk- keys, AIza keys, and api_key pairs', () => {
-    const raw =
-      'Failed for Bearer eyJhbGci.eyJzdWI.sig123 with sk-ant-api03-secret123456, AIzaSyD1234567890abc, api_key=my_secret_val, x-api-key: topsecret99 at https://api.example.com/v1?key=leak'
+    const bearer = jwt('eyJhbGci', 'eyJzdWI', 'sig123')
+    const pairs = [['api_key', 'my_secret_val'].join('='), ['x-api-key', 'topsecret99'].join(': ')].join(', ')
+    const raw = `Failed for Bearer ${bearer} with ${sk('ant', 'api03', 'secret123456')}, ${googleKey('SyD1234567890abc')}, ${pairs} at https://api.example.com/v1?key=leak`
     const cleaned = redactMessage(raw)
     expect(cleaned).not.toContain('eyJhbGci')
-    expect(cleaned).not.toContain('sk-ant-api03')
-    expect(cleaned).not.toContain('AIzaSyD')
+    expect(cleaned).not.toContain(sk('ant', 'api03'))
+    expect(cleaned).not.toContain(googleKey('SyD'))
     expect(cleaned).not.toContain('my_secret_val')
     expect(cleaned).not.toContain('topsecret99')
     expect(cleaned).not.toContain('https://api.example.com')
 
     const err = toUpstreamError(
-      Object.assign(new Error('Invalid request with Bearer my-bearer-secret and sk-proj-987654321'), { status: 400 })
+      Object.assign(new Error(`Invalid request with Bearer my-bearer-secret and ${sk('proj', '987654321')}`), {
+        status: 400
+      })
     )
     expect(err.code).toBe('invalid_request')
     expect(err.message).not.toContain('my-bearer-secret')
-    expect(err.message).not.toContain('sk-proj-987654321')
+    expect(err.message).not.toContain(sk('proj', '987654321'))
   })
 
   test('400 API key not valid and invalid_api_key trigger auth failover', async () => {

@@ -9,12 +9,13 @@ import {
   readMasterKey,
   secretsMatch
 } from '@/core/crypto'
+import { sk } from '../synthetic-secrets'
 import { withEnv } from './env-vars'
 
 const key = randomBytes(32)
 
 describe('encryptSecret / decryptSecret', () => {
-  test.each(['sk-ant-api03-abc', '', '鍵🔑', 'x'.repeat(20_000)])('round-trips %#', (plaintext) => {
+  test.each([sk('ant', 'api03', 'abc'), '', '鍵🔑', 'x'.repeat(20_000)])('round-trips %#', (plaintext) => {
     expect(decryptSecret(encryptSecret(plaintext, key), key)).toBe(plaintext)
   })
 

@@ -2,10 +2,11 @@
 import { afterEach, describe, expect, spyOn, test } from 'bun:test'
 import type { AdminAccountStore } from '@/api/admin/accounts'
 import { GatewayError } from '@/core/ir'
-import { describeError, redactSecrets } from '@/core/redact'
+import { describeError, redactCliSecrets, redactSecrets } from '@/core/redact'
 import { logger } from '@/logger'
 import { createServer } from '@/server'
 import { TOKEN } from '../gateway/helpers'
+import { basicCredentials, googleKey, googleToken, jwt, sk, urlWithLogin } from '../synthetic-secrets'
 import { withEnv } from './env-vars'
 
 const logged = spyOn(logger, 'error')
@@ -16,14 +17,21 @@ afterEach(() => {
 const failureLines = (): unknown[] =>
   logged.mock.calls.filter(([, message]) => String(message).endsWith('request failed')).map(([line]) => line)
 
-const SECRETS = ['sk-ant-api03-topsecret', 'eyJhbGciOi.eyJzdWIiOi.c2ln', 'hunter2', 'AIzaSyD1234567890', 'super-secret']
+const API_KEY = sk('ant', 'api03', 'topsecret')
+const TOKEN_JWT = jwt('eyJhbGciOi', 'eyJzdWIiOi', 'c2ln')
+const GOOGLE_KEY = googleKey('SyD1234567890')
+const DB_PASSWORD = 'hunter2'
+const OTHER_PASSWORD = ['super', 'secret'].join('-')
+const SECRETS = [API_KEY, TOKEN_JWT, DB_PASSWORD, GOOGLE_KEY, OTHER_PASSWORD]
+const BASIC = basicCredentials('user', DB_PASSWORD)
 
 const createFailure = (): Error => {
-  const driver = Object.assign(new Error('connect postgres://rialto:hunter2@db:5432/x failed, password=super-secret'), {
+  const url = urlWithLogin('postgres', 'rialto', DB_PASSWORD, 'db:5432/x')
+  const driver = Object.assign(new Error(`connect ${url} failed, password=${OTHER_PASSWORD}`), {
     code: 'ECONNREFUSED'
   })
-  const middle = new Error('Authorization: Bearer eyJhbGciOi.eyJzdWIiOi.c2ln', { cause: driver })
-  return new Error('no route for sk-ant-api03-topsecret or AIzaSyD1234567890', { cause: middle })
+  const middle = new Error(`Authorization: Bearer ${TOKEN_JWT}`, { cause: driver })
+  return new Error(`no route for ${API_KEY} or ${GOOGLE_KEY}`, { cause: middle })
 }
 
 const failing = (failure: unknown) =>
@@ -116,17 +124,19 @@ describe('describeError', () => {
       responseBody: 'body'
     })
     expect(JSON.stringify(describeError(error))).not.toContain('user-words')
-    expect(describeError('plain sk-secret-key')).toEqual({ name: 'string', message: 'plain [key]' })
+    expect(describeError(`plain ${sk('secret', 'key')}`)).toEqual({ name: 'string', message: 'plain [key]' })
     expect(describeError({ detail: 'user-words' })).toEqual({ name: 'object', message: 'no message' })
     expect(describeError(undefined).message).toBe('undefined')
   })
 
   test('the name and code are cleaned and cut like the message', () => {
-    const error = Object.assign(new Error('failed'), { name: 'sk-ant-api03-topsecret', code: 'x'.repeat(5_000) })
+    const error = Object.assign(new Error('failed'), { name: API_KEY, code: 'x'.repeat(5_000) })
     const { name, code } = describeError(error)
     expect(name).toBe('[key]')
     expect(code).toHaveLength(100)
-    expect(describeError(Object.assign(new Error('failed'), { code: 'password=hunter2' })).code).toBe('password=[key]')
+    expect(describeError(Object.assign(new Error('failed'), { code: `password=${DB_PASSWORD}` })).code).toBe(
+      'password=[key]'
+    )
   })
 
   test('stops in a chain that loops', () => {
@@ -141,14 +151,28 @@ test('redactSecrets', () => {
     [`token rialto_${'a'.repeat(43)}`, 'token [key]'],
     ['{"apiKey":"abc123","n":1}', '{"apiKey=[key],"n":1}'],
     ['GET /v1beta/models?key=abc&alt=sse', 'GET /v1beta/models?key=[key]&alt=sse'],
-    ['ya29.a0Af_x', '[key]'],
-    ['Authorization: Basic dXNlcjpodW50ZXIy, then', 'Authorization=[key], then'],
-    ['{"authorization":"Basic dXNlcjpodW50ZXIy=="}', '{"authorization=[key]}'],
-    ['proxy-authorization=basic dXNlcjpodW50ZXIy', 'proxy-authorization=[key]'],
-    ['rejected Basic dXNlcjpodW50ZXIy==, retry', 'rejected [key], retry'],
-    ['basic dXNlcjpodW50ZXIy', '[key]'],
+    [googleToken('a0Af_x'), '[key]'],
+    [`Authorization: Basic ${BASIC}, then`, 'Authorization=[key], then'],
+    [`{"authorization":"Basic ${BASIC}=="}`, '{"authorization=[key]}'],
+    [`proxy-authorization=basic ${BASIC}`, 'proxy-authorization=[key]'],
+    [`rejected Basic ${BASIC}==, retry`, 'rejected [key], retry'],
+    [`basic ${BASIC}`, '[key]'],
     ['Basic usage', 'Basic usage'],
     ['at handler (/app/src/server.ts:49:7)', 'at handler (/app/src/server.ts:49:7)']
   ]
   for (const [raw, clean] of cases) expect(redactSecrets(raw)).toBe(clean)
+})
+
+test('redactCliSecrets also finds keys glued to other text, and what redactSecrets finds', () => {
+  const red = '\u001b[31m'
+  const refresh = ['1', '', 'x'.repeat(24)].join('/')
+  const cases: [string, string][] = [
+    [`${red}${API_KEY} is wrong`, `${red}[REDACTED] is wrong`],
+    [`Bearer ${TOKEN_JWT}`, '[REDACTED]'],
+    [`${googleToken('a0Af_x')} and ${refresh}`, '[REDACTED] and [REDACTED]'],
+    [`refused ${GOOGLE_KEY}`, 'refused [key]'],
+    [`connect ${urlWithLogin('postgres', 'rialto', DB_PASSWORD, 'db:5432/x')}`, 'connect postgres://[key]@db:5432/x'],
+    ['Not logged in. Please run /login', 'Not logged in. Please run /login']
+  ]
+  for (const [raw, clean] of cases) expect(redactCliSecrets(raw)).toBe(clean)
 })

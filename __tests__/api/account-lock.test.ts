@@ -181,10 +181,20 @@ describe('a credential upload during a sign-in', () => {
     expect(readToken(dir)).toEqual(UPLOADED)
   })
 
-  test('that is refused leaves the sign-in alone', async () => {
-    const { call, statusOf } = await setupSignIn()
-    expect(await call('POST', '/credentials', JSON.stringify({ content: 'not json' }))).toBe(400)
+  test.each([
+    ['not JSON', { content: 'not json' }],
+    ['an empty object', { content: '{}' }],
+    ['the credential of another vendor', { content: '{"claudeAiOauth":{"accessToken":"live"}}' }],
+    ['another file', { filename: 'config.toml', content: JSON.stringify(UPLOADED) }]
+  ])('that is refused as %s leaves the sign-in alone', async (_, upload) => {
+    const { call, dir, saved, statusOf } = await setupSignIn()
+    expect(await call('POST', '/credentials', JSON.stringify(upload))).toBe(400)
     expect(statusOf()).toBe('pending')
+    // Not merely unmarked: it can still be completed.
+    writeFileSync(path.join(dir, 'approved'), '')
+    await waitForCondition(() => statusOf() !== 'pending', 'the sign-in to end')
+    expect(statusOf()).toBe('succeeded')
+    expect(saved).toEqual(['signed in'])
   })
 })
 

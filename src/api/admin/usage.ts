@@ -70,13 +70,6 @@ export interface UsageStore {
   listLogs: (filter: LogsFilter) => Promise<RequestLog[]>
 }
 
-/**
- * A request counts as an error when it ended in HTTP >= 400 or recorded a
- * midstream `errorCode`, excluding client cancellations (499).
- */
-export const isErrorLog = (log: Pick<RequestLog, 'status' | 'errorCode'>): boolean =>
-  (log.status >= 400 && log.status !== 499) || (log.errorCode !== null && log.status !== 499)
-
 export const prismaUsageStore: UsageStore = {
   aggregate: async (since) => {
     // ::int and ::float8 keep Postgres from answering with bigint.

@@ -73,15 +73,7 @@ const parseJsonContent = (content: string): unknown => {
   }
 }
 
-/** A `.credentials.json` or `auth.json` copied from a signed-in machine. */
-export const saveCredentialFile = async (
-  vendor: HarnessVendor,
-  accountId: string,
-  filename: string,
-  content: string,
-  store: CredentialStore = prismaCredentialStore
-): Promise<void> => {
-  const validVendor = harnessVendorOf(vendor)
+const readCredentialFile = (validVendor: HarnessVendor, filename: string, content: string) => {
   const spec = CREDENTIAL_FILES[validVendor]
   if (spec === null) {
     throw new GatewayError('invalid_request', `${validVendor} accounts sign in with headless login, not a file upload`)
@@ -91,11 +83,29 @@ export const saveCredentialFile = async (
   }
   const parsed = spec.schema.safeParse(parseJsonContent(content))
   if (!parsed.success) throw new GatewayError('invalid_request', `That is not the content of a ${spec.name} file`)
-  const target = path.join(await ensureAccountDir(validVendor, accountId), spec.name)
+  return { name: spec.name, data: parsed.data }
+}
+
+/** Refuses what `saveCredentialFile` would refuse, without touching anything. */
+export const assertCredentialFile = (vendor: HarnessVendor, filename: string, content: string): void => {
+  readCredentialFile(harnessVendorOf(vendor), filename, content)
+}
+
+/** A `.credentials.json` or `auth.json` copied from a signed-in machine. */
+export const saveCredentialFile = async (
+  vendor: HarnessVendor,
+  accountId: string,
+  filename: string,
+  content: string,
+  store: CredentialStore = prismaCredentialStore
+): Promise<void> => {
+  const validVendor = harnessVendorOf(vendor)
+  const { name, data } = readCredentialFile(validVendor, filename, content)
+  const target = path.join(await ensureAccountDir(validVendor, accountId), name)
   // Renamed into place: a CLI may be reading the old file right now.
   const draft = `${target}.${randomUUID()}.tmp`
   try {
-    await writeFile(draft, JSON.stringify(parsed.data, null, 2), { mode: 0o600, flag: 'wx' })
+    await writeFile(draft, JSON.stringify(data, null, 2), { mode: 0o600, flag: 'wx' })
     await rename(draft, target)
   } finally {
     await rm(draft, { force: true })

@@ -3,6 +3,7 @@ import { Info, Repeat } from 'lucide-react'
 import type { RequestLogRow, Token } from '@/app/api-client'
 import { cellClass, formatCost, formatNumber, formatTime, numericClass, StatusDetailPopover } from '@/app/layout'
 import { Badge } from '@/components/ui/badge'
+import { isErrorLog } from '@/core/request-outcome'
 
 export type TokensLoadStatus = 'loading' | 'error' | 'ready'
 
@@ -14,13 +15,10 @@ export interface TokenLabel {
 
 export const formatDuration = (ms: number): string => (ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`)
 
-const isServerError = (log: Pick<RequestLogRow, 'status' | 'errorCode'>): boolean =>
-  (log.status >= 400 && log.status !== 499) || (log.errorCode !== null && log.status !== 499)
-
 export const statusBadgeVariant = (
   log: Pick<RequestLogRow, 'status' | 'errorCode'>
 ): 'destructive' | 'secondary' | 'outline' => {
-  if (isServerError(log)) return 'destructive'
+  if (isErrorLog(log)) return 'destructive'
   return log.status === 499 ? 'secondary' : 'outline'
 }
 

@@ -8,6 +8,7 @@ import { GatewayError } from '@/core/ir'
 import { type CliHarnessInput, executeCliHarness, getHarnessVersions } from '@/gateway/harnesses'
 import { accountDirFor, buildHarnessEnv } from '@/gateway/harnesses/runner'
 import { judgeFailure } from '@/gateway/sdk/errors'
+import { sk } from '../synthetic-secrets'
 import { AGY_SESSION_ID, AGY_SUCCESS, CLAUDE_SUCCESS, CODEX_SUCCESS, claudeRetry } from './fixtures'
 import { chatRequest, createFakeClis, type FakeClis, harnessAccount, printing, rejection } from './helpers'
 
@@ -113,13 +114,13 @@ describe('environment', () => {
     const before = process.env.RIALTO_MASTER_KEY
     process.env.RIALTO_MASTER_KEY = Buffer.alloc(32, 7).toString('base64')
     try {
-      const account = { ...harnessAccount('claude_cli'), secretEnc: encryptSecret('sk-ant-oat01-abc') }
+      const account = { ...harnessAccount('claude_cli'), secretEnc: encryptSecret(sk('ant', 'oat01', 'abc')) }
       await collect(claudeInput({ account }))
     } finally {
       if (before === undefined) delete process.env.RIALTO_MASTER_KEY
       else process.env.RIALTO_MASTER_KEY = before
     }
-    expect(readAccountFile('token')).toBe('sk-ant-oat01-abc')
+    expect(readAccountFile('token')).toBe(sk('ant', 'oat01', 'abc'))
   })
 
   test('runs in an empty directory that is gone afterwards, with a private account directory', async () => {

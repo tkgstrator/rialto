@@ -18,7 +18,7 @@ import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
 import dayjs from '@/lib/dayjs'
-import { messageOf } from './api-client'
+import { messageOf, type Vendor } from './api-client'
 import { executeConfirmation, routeTitle } from './ui-helpers'
 
 export { AccountStatus, StatusDetailPopover } from './account-status'
@@ -306,7 +306,7 @@ export const VENDOR_LABELS = {
   claude_cli: 'Claude CLI',
   codex_cli: 'Codex CLI',
   agy_cli: 'agy CLI'
-} as const
+} as const satisfies Record<Vendor, string>
 
 const compact = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 })
 const full = new Intl.NumberFormat('en')

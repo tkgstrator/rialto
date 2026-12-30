@@ -40,32 +40,6 @@ const bodyOf = (error: unknown): string => {
   return error instanceof Error ? error.message : ''
 }
 
-/** Full searchable text for 400 sub-classification, across wrapped causes. */
-const errorText = (error: unknown, depth = 3): string => {
-  if (depth === 0 || error === null || error === undefined) return ''
-  const parts: string[] = []
-  const body = bodyOf(error)
-  if (body.length > 0) parts.push(body)
-  const msg = readableMessage(error)
-  if (msg.length > 0) parts.push(msg)
-  if (typeof error === 'object' && 'cause' in error && error.cause !== undefined) {
-    parts.push(errorText(error.cause, depth - 1))
-  }
-  return parts.join(' ')
-}
-
-const AUTH_400 = /api key not valid|api_key_invalid|invalid_api_key|invalid api key/i
-const CREDIT_400 = /credit balance is too low|insufficient_quota|insufficient credit/i
-
-/** Some vendors report bad keys or exhausted credit as HTTP 400. */
-const effectiveKind = (error: unknown, info: AccountErrorInfo): AccountErrorInfo['kind'] => {
-  if (info.kind !== 'request' || info.status !== 400) return info.kind
-  const text = errorText(error)
-  if (AUTH_400.test(text)) return 'auth'
-  if (CREDIT_400.test(text)) return 'rate_limit'
-  return info.kind
-}
-
 /** Google names the wait in the body only: `"retryDelay": "37s"`. */
 const retryAfterMsOf = (error: unknown, info: AccountErrorInfo): number | undefined => {
   if (info.retryAfterMs !== undefined) return info.retryAfterMs
@@ -96,7 +70,7 @@ const requestError = (error: unknown, status: number | undefined): GatewayError 
 export const toUpstreamError = (error: unknown): GatewayError => {
   if (error instanceof GatewayError) return error
   const info = classifyAccountError(error)
-  switch (effectiveKind(error, info)) {
+  switch (info.kind) {
     case 'rate_limit': {
       const retryAfterMs = retryAfterMsOf(error, info)
       return new GatewayError('upstream_rate_limited', 'The upstream account is over its limit.', {
@@ -165,7 +139,7 @@ export const judgeFailure = (error: unknown): FailureVerdict => {
   const reason = readableMessage(original)
   if (original instanceof GatewayError) return judgeByCode(original, reason)
   const info = classifyAccountError(original)
-  switch (effectiveKind(original, info)) {
+  switch (info.kind) {
     case 'rate_limit':
     case 'upstream':
       return { action: 'cooldown', reason, retryAfterMs: retryAfterMsOf(original, info) }
