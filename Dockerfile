@@ -23,8 +23,9 @@ ARG TARGETARCH
 ARG CLAUDE_VERSION=2.1.358
 ARG CODEX_VERSION=0.180.0
 # Google publishes only its current version, so this cannot select one. It
-# is the version expected; the build warns when it gets another. Change it to
-# make the build download again.
+# is the version expected, and the build fails when it gets another: a CLI
+# nobody has tried must not reach an image by itself. After a release, check
+# the flags and output parsers against it, then change this.
 ARG AGY_VERSION=1.6.5
 WORKDIR /harnesses
 COPY <<'EOF' /tmp/fetch.ts
@@ -73,7 +74,10 @@ const codex = async () => {
 const agy = async () => {
   const manifests = 'https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests'
   const { version, url, sha512 } = await (await get(`${manifests}/linux_${TARGETARCH}.json`)).json()
-  if (version !== AGY_VERSION) console.warn(`WARNING: expected agy ${AGY_VERSION}, got ${version}`)
+  if (version !== AGY_VERSION) {
+    console.error(`expected agy ${AGY_VERSION}, but Google now publishes ${version}; update AGY_VERSION`)
+    process.exit(1)
+  }
   await extract(await download(url, 'sha512', 'hex', sha512), 'agy', 'antigravity')
 }
 
@@ -136,7 +140,7 @@ ENV AGY_CLI_DISABLE_AUTO_UPDATE=true \
     RIALTO_DATA_DIR=/data
 
 # Sources needed to resolve + run.
-COPY package.json bun.lock ./
+COPY LICENSE package.json bun.lock ./
 COPY tsconfig.json tsconfig.base.json tsconfig.runtime.json biome.json ./
 COPY prisma.config.ts ./
 COPY src ./src
@@ -159,9 +163,24 @@ COPY --from=builder /app/src/generated ./src/generated
 COPY entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 RUN chmod +x /usr/local/bin/docker-entrypoint.sh
 
+# Installed without scripts, Prisma would download its schema engine into
+# node_modules on the first start, where the user below may not write.
+RUN bunx prisma version
+
+# The server handles requests from the network and starts CLIs on behalf of
+# clients, neither of which needs root. A new named volume takes its owner
+# from /data below. A fixed id, so that a bind mount can be given to it from
+# the host: chown -R 10001:10001 <directory>
+RUN groupadd --gid 10001 rialto \
+    && useradd --uid 10001 --gid rialto --create-home --shell /usr/sbin/nologin rialto \
+    && install -d -o rialto -g rialto -m 0700 /data
+
 # Holds the CLIs' sign-ins (accounts/<vendor>/<account id>). Without a volume
-# here every account has to sign in again after each update.
+# here every account has to sign in again after each update. Declared after
+# the chown above, or a new volume would belong to root.
 VOLUME /data
+
+USER rialto
 
 EXPOSE 3456
 

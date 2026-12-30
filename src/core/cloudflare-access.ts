@@ -18,31 +18,22 @@
  * without it, anyone your team lets into any Access application can
  * reach this one.
  *
- * RS256 is verified through node:crypto, which imports a JWK directly —
- * no JWT dependency, and nothing to keep patched.
+ * jose does the checking, and keeps the team's keys.
  */
 
-import { createPublicKey, createVerify } from 'node:crypto'
-import { LRUCache } from 'lru-cache'
+import { createRemoteJWKSet, jwtVerify } from 'jose'
 import { z } from 'zod'
 
-const JWKS_TTL_MS = 60 * 60 * 1000
+const JWKS_OPTIONS = {
+  timeoutDuration: 5000,
+  // A key id that is not in the cache usually means the keys were rotated, so
+  // they are fetched again. The key id comes from an unverified header,
+  // though: without a limit, anyone could make every request fetch.
+  cooldownDuration: 30_000,
+  cacheMaxAge: 60 * 60 * 1000
+}
 
-const JwkSchema = z.object({
-  kid: z.string().nonempty(),
-  kty: z.literal('RSA'),
-  n: z.string().nonempty(),
-  e: z.string().nonempty(),
-  alg: z.string().nonempty().optional()
-})
-
-const JwksSchema = z.object({ keys: z.array(JwkSchema) })
-
-const ClaimsSchema = z.object({
-  iss: z.string().nonempty(),
-  // Cloudflare sends `aud` as an array of AUD tags.
-  aud: z.union([z.string().nonempty(), z.array(z.string().nonempty())]),
-  exp: z.number(),
+const IdentitySchema = z.object({
   email: z.string().nonempty().optional(),
   sub: z.string().nonempty().optional()
 })
@@ -87,51 +78,19 @@ export function readAccessConfig(): AccessConfig | null {
   return host.length === 0 ? null : { teamDomain: host, aud: aud.trim() }
 }
 
-const jwksCache = new LRUCache<string, Map<string, string>>({ max: 4, ttl: JWKS_TTL_MS })
+type KeySet = ReturnType<typeof createRemoteJWKSet>
 
-// kid -> PEM. Cached for an hour: Cloudflare rotates signing keys, and
-// re-fetching per request would put an outbound call in front of every
-// admin API call.
-async function loadKeys(teamDomain: string): Promise<Map<string, string>> {
-  const cached = jwksCache.get(teamDomain)
-  if (cached !== undefined) return cached
+// One per team, as each holds its own cache. The team comes from the
+// environment, so there is no more than a handful.
+const keySets = new Map<string, KeySet>()
 
-  const res = await fetch(`https://${teamDomain}/cdn-cgi/access/certs`, {
-    signal: AbortSignal.timeout(5000)
-  })
-  if (!res.ok) throw new Error(`JWKS fetch failed: ${res.status}`)
-  const parsed = JwksSchema.safeParse(await res.json())
-  if (!parsed.success) throw new Error('JWKS response did not match the expected shape')
-
-  const keys = new Map<string, string>()
-  for (const jwk of parsed.data.keys) {
-    // `format: 'pem'` always yields a string; the overload is shared with
-    // the DER form, which is why the return type is widened.
-    const pem = createPublicKey({ key: { kty: jwk.kty, n: jwk.n, e: jwk.e }, format: 'jwk' }).export({
-      type: 'spki',
-      format: 'pem'
-    })
-    if (typeof pem === 'string') keys.set(jwk.kid, pem)
-  }
-  jwksCache.set(teamDomain, keys)
-  return keys
+function keySetOf(teamDomain: string): KeySet {
+  const existing = keySets.get(teamDomain)
+  if (existing !== undefined) return existing
+  const created = createRemoteJWKSet(new URL(`https://${teamDomain}/cdn-cgi/access/certs`), JWKS_OPTIONS)
+  keySets.set(teamDomain, created)
+  return created
 }
-
-const b64urlToBuffer = (value: string): Buffer => Buffer.from(value, 'base64url')
-
-// Decode a base64url JSON segment. Attacker-controlled input, so a
-// segment that is not base64, not UTF-8, or not JSON has to come back as
-// "no claims" — throwing here would turn a malformed assertion into a
-// 500 instead of the 401 it is.
-const decodeSegment = (segment: string): unknown => {
-  try {
-    return JSON.parse(b64urlToBuffer(segment).toString('utf8'))
-  } catch {
-    return null
-  }
-}
-
-const HeaderSchema = z.object({ alg: z.literal('RS256'), kid: z.string().nonempty() })
 
 /**
  * Verify an assertion and return who it says is calling.
@@ -143,34 +102,19 @@ const HeaderSchema = z.object({ alg: z.literal('RS256'), kid: z.string().nonempt
  * verified signature.
  */
 export async function verifyAccessJwt(assertion: string, config: AccessConfig): Promise<AccessIdentity | null> {
-  const parts = assertion.split('.')
-  if (parts.length !== 3) return null
-  const [encodedHeader, encodedPayload, encodedSignature] = parts
-
-  const header = HeaderSchema.safeParse(decodeSegment(encodedHeader))
-  if (!header.success) return null
-
-  const keys = await loadKeys(config.teamDomain).catch(() => null)
-  if (keys === null) return null
-  const pem = keys.get(header.data.kid)
-  if (pem === undefined) return null
-
-  const verifier = createVerify('RSA-SHA256')
-  verifier.update(`${encodedHeader}.${encodedPayload}`)
-  verifier.end()
-  if (!verifier.verify(pem, b64urlToBuffer(encodedSignature))) return null
-
-  const claims = ClaimsSchema.safeParse(decodeSegment(encodedPayload))
-  if (!claims.success) return null
-
-  if (claims.data.exp * 1000 <= Date.now()) return null
-  if (claims.data.iss !== `https://${config.teamDomain}`) return null
-
-  const audiences = Array.isArray(claims.data.aud) ? claims.data.aud : [claims.data.aud]
-  if (!audiences.includes(config.aud)) return null
-
-  return {
-    email: claims.data.email === undefined ? null : claims.data.email,
-    subject: claims.data.sub === undefined ? null : claims.data.sub
+  try {
+    const { payload } = await jwtVerify(assertion, keySetOf(config.teamDomain), {
+      algorithms: ['RS256'],
+      issuer: `https://${config.teamDomain}`,
+      audience: config.aud,
+      // jose checks an expiry that is there, but does not ask for one.
+      requiredClaims: ['exp']
+    })
+    const identity = IdentitySchema.safeParse(payload)
+    if (!identity.success) return null
+    const { email, sub } = identity.data
+    return { email: email === undefined ? null : email, subject: sub === undefined ? null : sub }
+  } catch {
+    return null
   }
 }

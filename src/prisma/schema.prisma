@@ -5,7 +5,8 @@
 //   - ModelRoute / Target:  the model names clients may ask for, and which
 //                           vendors serve each one, in order
 //   - AccessToken:          credentials issued to clients of the gateway
-//   - RequestLog:           one row per finished request
+//   - RequestLog:           one row per finished request, and one per failed
+//                           attempt before it that was billed
 //   - AccountQuotaSnapshot: quota readings over time, for charts
 //
 // Prisma 7: the datasource URL lives in prisma.config.ts (passed via a
@@ -84,6 +85,8 @@ model Account {
   // src/core/account-pool.ts. Null when the vendor reports none.
   quotaJson           Json?
   quotaUpdatedAt      DateTime?
+  // Monotonic counter incremented on every admin update for optimistic concurrency.
+  version             Int         @default(0)
   createdAt           DateTime    @default(now())
   updatedAt           DateTime    @updatedAt
 
@@ -103,6 +106,9 @@ model ModelRoute {
   // the same as free: RequestLog.costUsd stays null too.
   inputPer1M    Float?
   outputPer1M   Float?
+  // Incremented by every admin update, targets included, for optimistic
+  // concurrency.
+  version       Int      @default(0)
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
 
@@ -147,6 +153,10 @@ model AccessToken {
   // When the secret was last replaced. Null: still the one from createdAt.
   rotatedAt      DateTime?
   expiresAt      DateTime?
+  // Incremented by every admin update and rotation, for optimistic
+  // concurrency. Not by use: lastUsedAt and requestCount change with every
+  // request and would make each open edit stale.
+  version        Int       @default(0)
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
 }
@@ -169,6 +179,10 @@ model RequestLog {
   status           Int
   // Attempts that failed before the one recorded here.
   failoverCount    Int      @default(0)
+  // False for a billed attempt that another one followed. Requests, errors
+  // and failovers are counted from terminal rows only; tokens and cost are
+  // summed over all of them.
+  isTerminal       Boolean  @default(true)
   // Uncached input only; the total is input + cacheRead + cacheWrite.
   inputTokens      Int      @default(0)
   outputTokens     Int      @default(0)
@@ -198,4 +212,5 @@ model AccountQuotaSnapshot {
   capturedAt     DateTime  @default(now())
 
   @@index([accountId, windowKey, capturedAt])
+  @@index([capturedAt])
 }

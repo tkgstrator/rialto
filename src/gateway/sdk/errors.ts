@@ -5,22 +5,14 @@
 import { AISDKError, APICallError } from '@ai-sdk/provider'
 import { z } from 'zod'
 import { type AccountErrorInfo, classifyAccountError } from '@/core/account-errors'
-import { GatewayError, type GatewayErrorCode } from '@/core/ir'
+import { GatewayError, type GatewayErrorCode, QueueSaturatedError } from '@/core/ir'
+import { redactSecrets } from '@/core/redact'
 
 const MAX_MESSAGE_CHARS = 500
 
 /** An upstream's words, without the addresses and keys that are not the client's. */
 export const redactMessage = (message: string): string =>
-  message
-    .replace(/https?:\/\/[^\s"']+/gi, '[url]')
-    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, '[key]')
-    .replace(/\b(?:sk|rk|pk|gsk|rlt|key)[-_][A-Za-z0-9_*+/=-]+(?:\.[A-Za-z0-9_*+/=-]+)*/gi, '[key]')
-    .replace(/\bAIza[A-Za-z0-9_-]+/g, '[key]')
-    .replace(
-      /\b(x-api-key|x-goog-api-key|api[_-]?key|access[_-]?token|authorization)\s*[:=]\s*["']?[A-Za-z0-9._~+/=-]+["']?/gi,
-      '$1=[key]'
-    )
-    .slice(0, MAX_MESSAGE_CHARS)
+  redactSecrets(message.replace(/https?:\/\/[^\s"']+/gi, '[url]')).slice(0, MAX_MESSAGE_CHARS)
 
 // Errors inside a stream are plain objects, not Error instances.
 const ThrownSchema = z.looseObject({ message: z.string().min(0) })
@@ -46,32 +38,6 @@ const readableMessage = (error: unknown): string => {
 const bodyOf = (error: unknown): string => {
   if (APICallError.isInstance(error)) return error.responseBody === undefined ? '' : error.responseBody
   return error instanceof Error ? error.message : ''
-}
-
-/** Full searchable text for 400 sub-classification, across wrapped causes. */
-const errorText = (error: unknown, depth = 3): string => {
-  if (depth === 0 || error === null || error === undefined) return ''
-  const parts: string[] = []
-  const body = bodyOf(error)
-  if (body.length > 0) parts.push(body)
-  const msg = readableMessage(error)
-  if (msg.length > 0) parts.push(msg)
-  if (typeof error === 'object' && 'cause' in error && error.cause !== undefined) {
-    parts.push(errorText(error.cause, depth - 1))
-  }
-  return parts.join(' ')
-}
-
-const AUTH_400 = /api key not valid|api_key_invalid|invalid_api_key|invalid api key/i
-const CREDIT_400 = /credit balance is too low|insufficient_quota|insufficient credit/i
-
-/** Some vendors report bad keys or exhausted credit as HTTP 400. */
-const effectiveKind = (error: unknown, info: AccountErrorInfo): AccountErrorInfo['kind'] => {
-  if (info.kind !== 'request' || info.status !== 400) return info.kind
-  const text = errorText(error)
-  if (AUTH_400.test(text)) return 'auth'
-  if (CREDIT_400.test(text)) return 'rate_limit'
-  return info.kind
 }
 
 /** Google names the wait in the body only: `"retryDelay": "37s"`. */
@@ -104,7 +70,7 @@ const requestError = (error: unknown, status: number | undefined): GatewayError 
 export const toUpstreamError = (error: unknown): GatewayError => {
   if (error instanceof GatewayError) return error
   const info = classifyAccountError(error)
-  switch (effectiveKind(error, info)) {
+  switch (info.kind) {
     case 'rate_limit': {
       const retryAfterMs = retryAfterMsOf(error, info)
       return new GatewayError('upstream_rate_limited', 'The upstream account is over its limit.', {
@@ -158,6 +124,7 @@ const ACTION_BY_CODE: Partial<Record<GatewayErrorCode, 'cooldown' | 'invalid' | 
 
 /** CLI harnesses have no HTTP status to read; what they found is the code. */
 const judgeByCode = (error: GatewayError, reason: string): FailureVerdict => {
+  if (error instanceof QueueSaturatedError) return { action: 'skip_target' }
   const action = ACTION_BY_CODE[error.code]
   if (action === undefined) return { action: 'stop' }
   if (action === 'skip' || action === 'skip_target') return { action }
@@ -172,7 +139,7 @@ export const judgeFailure = (error: unknown): FailureVerdict => {
   const reason = readableMessage(original)
   if (original instanceof GatewayError) return judgeByCode(original, reason)
   const info = classifyAccountError(original)
-  switch (effectiveKind(original, info)) {
+  switch (info.kind) {
     case 'rate_limit':
     case 'upstream':
       return { action: 'cooldown', reason, retryAfterMs: retryAfterMsOf(original, info) }

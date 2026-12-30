@@ -10,8 +10,10 @@ import path from 'node:path'
 import { z } from 'zod'
 import { decryptSecret } from '@/core/crypto'
 import { HOME_DIR, readEnv } from '@/core/env'
-import { GatewayError } from '@/core/ir'
+import { GatewayError, NotDispatchedError, QueueSaturatedError } from '@/core/ir'
+import { assertAccountUsable, trackAccountUse } from './account-lock'
 import { type HarnessAccount, type HarnessVendor, harnessVendorOf } from './types'
+import { assertVendorEnabled } from './vendor-gate'
 
 const CWD_ROOT = '/tmp/rialto-cwd'
 const KILL_GRACE_MS = 3_000
@@ -96,7 +98,11 @@ export const prepareAccount = async (
   account: HarnessAccount
 ): Promise<{ accountDir: string; env: Record<string, string> }> => {
   const vendor = harnessVendorOf(account.vendor)
-  const accountDir = await ensureAccountDir(vendor, account.id)
+  assertVendorEnabled(vendor)
+  assertAccountUsable(account.id)
+  const created = ensureAccountDir(vendor, account.id)
+  trackAccountUse(account.id, { stop: () => undefined, ended: created.catch(() => undefined) })
+  const accountDir = await created
   return { accountDir, env: buildHarnessEnv(vendor, accountDir, claudeTokenOf(account)) }
 }
 
@@ -173,9 +179,7 @@ export const acquireSlot = async (
   signal?: AbortSignal,
   waitTimeoutMs: number = queueTimeoutMs()
 ): Promise<() => void> => {
-  if (signal?.aborted === true) {
-    throw new DOMException('The client closed the request', 'AbortError')
-  }
+  if (signal?.aborted === true) throw new NotDispatchedError()
   const slots = slotsOf(vendor)
   if (slots.active < concurrencyLimit()) {
     slots.active += 1
@@ -193,11 +197,11 @@ export const acquireSlot = async (
     }
     const onAbort = (): void => {
       leave()
-      reject(new DOMException('The client closed the request', 'AbortError'))
+      reject(new NotDispatchedError())
     }
     const onTimeout = (): void => {
       leave()
-      reject(new GatewayError('service_unavailable', 'CLI harness concurrency queue saturated'))
+      reject(new QueueSaturatedError())
     }
     const timer = setTimeout(onTimeout, waitTimeoutMs)
     slots.waiting.add(grant)
@@ -228,6 +232,8 @@ export interface HarnessProcess {
 
 export interface HarnessProcessOptions {
   vendor: HarnessVendor
+  /** Whose directory it uses, so that deleting the account ends it. */
+  accountId?: string
   args: string[]
   env: Record<string, string>
   cwd: string
@@ -265,8 +271,37 @@ const readLines = async function* (child: ChildProcessWithoutNullStreams): Async
   if (last.length > 0) yield last
 }
 
+// Each leads a process group of its own, so none ends with the server.
+const running = new Set<HarnessProcess>()
+
+const admission = { closed: false }
+
+/** Call with no await between it and the start of a CLI. */
+export const assertAdmitting = (): void => {
+  if (admission.closed) throw new GatewayError('service_unavailable', 'The server is shutting down.')
+}
+
+/** For tests, which stop the CLIs more than once in one process. */
+export const resetHarnessAdmission = (): void => {
+  admission.closed = false
+}
+
+/** Ends every CLI, sign-ins included, for good. For when the server stops. */
+export const stopHarnessProcesses = async (): Promise<void> => {
+  // Before looking at what runs: a CLI started after that would be missed,
+  // and outlive the server.
+  admission.closed = true
+  const processes = [...running]
+  for (const { terminate } of processes) terminate()
+  await Promise.all(processes.map(({ exited }) => exited))
+}
+
 export const startHarnessProcess = (options: HarnessProcessOptions): HarnessProcess => {
-  const { vendor, args, env, cwd, signal, stdin } = options
+  const { vendor, accountId, args, env, cwd, signal, stdin } = options
+  // Here as well, because every CLI there is starts on the line below.
+  assertVendorEnabled(vendor)
+  if (accountId !== undefined) assertAccountUsable(accountId)
+  assertAdmitting()
   const child = spawn(CLIS[vendor].binary, args, { cwd, env, stdio: 'pipe', detached: true })
   child.stdout.setEncoding('utf8')
   child.stderr.setEncoding('utf8')
@@ -308,7 +343,7 @@ export const startHarnessProcess = (options: HarnessProcessOptions): HarnessProc
   if (signal.aborted) terminate()
   else signal.addEventListener('abort', terminate, { once: true })
 
-  return {
+  const harness: HarnessProcess = {
     lines: () => readLines(child),
     write: (text) => {
       child.stdin.write(text)
@@ -321,6 +356,10 @@ export const startHarnessProcess = (options: HarnessProcessOptions): HarnessProc
     },
     exited
   }
+  running.add(harness)
+  exited.then(() => running.delete(harness))
+  if (accountId !== undefined) trackAccountUse(accountId, { stop: terminate, ended: exited })
+  return harness
 }
 
 export interface HarnessCommandResult extends HarnessExit {

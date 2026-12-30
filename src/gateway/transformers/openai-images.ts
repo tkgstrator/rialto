@@ -8,7 +8,6 @@ import {
   type CanonicalImageFile,
   type CanonicalImageRequest,
   type CanonicalImageResponse,
-  type CanonicalUsage,
   GatewayError
 } from '@/core/ir'
 import { NameSchema, optional, parseBody, type SseFrame, toSeconds } from './shared'
@@ -80,9 +79,12 @@ export const decodeImageEditRequest = async (form: FormData): Promise<CanonicalI
   }
 }
 
-const usageFields = (usage: CanonicalUsage): Record<string, unknown> => {
+/** Left out unless the vendor counted everything: a 0 or a part would read as the whole bill. */
+const usageFields = ({ usage, isUsageComplete }: CanonicalImageResponse): Record<string, unknown> => {
+  if (!isUsageComplete) return {}
   const input = usage.inputTokens + usage.cacheReadTokens + usage.cacheWriteTokens
-  return { input_tokens: input, output_tokens: usage.outputTokens, total_tokens: input + usage.outputTokens }
+  const { outputTokens } = usage
+  return { usage: { input_tokens: input, output_tokens: outputTokens, total_tokens: input + outputTokens } }
 }
 
 const imageFields = (image: CanonicalImage): Record<string, unknown> => ({
@@ -93,7 +95,7 @@ const imageFields = (image: CanonicalImage): Record<string, unknown> => ({
 export const encodeImageResponse = (response: CanonicalImageResponse): Record<string, unknown> => ({
   created: toSeconds(response.createdAtMs),
   data: response.images.map(imageFields),
-  usage: usageFields(response.usage)
+  ...usageFields(response)
 })
 
 /**
@@ -109,7 +111,7 @@ export const encodeImageStream = (response: CanonicalImageResponse, request: Can
       created_at: toSeconds(response.createdAtMs),
       ...imageFields(image),
       output_format: image.mediaType.replace('image/', ''),
-      usage: usageFields(response.usage)
+      ...usageFields(response)
     }
   }))
 }

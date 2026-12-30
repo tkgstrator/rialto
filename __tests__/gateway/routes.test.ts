@@ -67,6 +67,32 @@ describe('GET models', () => {
     expect((await app.request('/v1beta/models/a')).status).toBe(404)
     expect((await app.request('/v1beta/models/off')).status).toBe(404)
   })
+
+  test('single-model lookup uses findRoute without scanning listEnabledRoutes', async () => {
+    const calls = { find: 0, list: 0 }
+    const { app } = createGateway({
+      accounts: [],
+      routes,
+      deps: {
+        store: {
+          findRoute: async (name) => {
+            calls.find += 1
+            const found = routes.find(({ modelName }) => modelName === name)
+            return found === undefined ? null : found
+          },
+          listEnabledRoutes: async () => {
+            calls.list += 1
+            return routes.filter(({ enabled }) => enabled)
+          },
+          saveLog: async () => undefined
+        }
+      }
+    })
+    expect((await app.request('/v1/models/b')).status).toBe(200)
+    expect((await app.request('/v1beta/models/b')).status).toBe(200)
+    expect(calls.find).toBe(2)
+    expect(calls.list).toBe(0)
+  })
 })
 
 test('a token’s restriction holds for the model that is really used', async () => {
@@ -230,4 +256,27 @@ test('Responses to an OpenAI-compatible server, streaming', async () => {
     path: '/v1/chat/completions',
     body: { stream_options: { include_usage: true } }
   })
+})
+
+test('a model id with control characters is refused before the database sees it', async () => {
+  const looked: string[] = []
+  const { app } = createGateway({
+    accounts: [],
+    routes: [],
+    deps: {
+      store: {
+        findRoute: async (name) => {
+          looked.push(name)
+          return null
+        },
+        listEnabledRoutes: async () => [],
+        saveLog: async () => undefined
+      }
+    }
+  })
+  for (const path of ['/v1/models/gpt%00', '/v1/models/a%0Ab', '/v1beta/models/gpt%00']) {
+    expect((await app.request(path)).status).toBe(400)
+  }
+  expect(looked).toEqual([])
+  expect((await app.request('/v1/models/gpt')).status).toBe(404)
 })

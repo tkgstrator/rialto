@@ -5,134 +5,27 @@
  * (`claude setup-token`) and pasted in. Codex and agy print a link: Codex
  * then waits for the browser, agy wants the resulting code back.
  */
-import { randomUUID } from 'node:crypto'
-import { rename, rm, writeFile } from 'node:fs/promises'
-import path from 'node:path'
-import { z } from 'zod'
-import { encryptSecret } from '@/core/crypto'
+import { rm } from 'node:fs/promises'
 import { GatewayError } from '@/core/ir'
-import { getPrismaClient } from '@/db/client'
 import dayjs from '@/lib/dayjs'
+import { endAccountUses } from './account-lock'
+import { type CredentialStore, prismaCredentialStore } from './credentials'
 import { redactDetail } from './events'
+import { type HeadlessLoginVendor, type LoginInstructions, readInstructions } from './login-output'
 import {
   accountDirFor,
+  assertAdmitting,
   buildHarnessEnv,
   createWorkspace,
   ensureAccountDir,
   type HarnessProcess,
-  startHarnessProcess
+  startHarnessProcess,
+  type Workspace
 } from './runner'
 import { type HarnessVendor, harnessVendorOf } from './types'
+import { assertVendorEnabled } from './vendor-gate'
 
-// ---------------------------------------------------------------- saving
-
-export interface CredentialUpdate {
-  authStatus: 'live' | 'unknown'
-  /** Set for a Claude token, or cleared to null when switching to file credentials. */
-  secretEnc?: string | null
-}
-
-export interface CredentialStore {
-  save: (accountId: string, update: CredentialUpdate) => Promise<void>
-}
-
-const prismaCredentialStore: CredentialStore = {
-  save: async (accountId, update) => {
-    // authCheckedAt is what tells the account pool to forget that the
-    // previous credential was refused.
-    const data = { ...update, authError: null, authCheckedAt: dayjs().toDate() }
-    const { count } = await getPrismaClient().account.updateMany({ where: { id: accountId }, data })
-    if (count === 0) throw new GatewayError('not_found', 'No such account')
-  }
-}
-
-const ClaudeTokenSchema = z.string().regex(/^sk-ant-oat\d+-[\w-]+$/)
-
-/** The output of `claude setup-token`. */
-export const saveClaudeToken = async (
-  accountId: string,
-  token: string,
-  store: CredentialStore = prismaCredentialStore
-): Promise<void> => {
-  const parsed = ClaudeTokenSchema.safeParse(token.trim())
-  if (!parsed.success) {
-    throw new GatewayError('invalid_request', 'That is not a Claude Code token. Create one with `claude setup-token`.')
-  }
-  await store.save(accountId, { authStatus: 'unknown', secretEnc: encryptSecret(parsed.data) })
-}
-
-interface CredentialFileSpec {
-  name: string
-  schema: z.ZodType<Record<string, unknown>>
-}
-
-const CREDENTIAL_FILES: Record<HarnessVendor, CredentialFileSpec | null> = {
-  claude_cli: {
-    name: '.credentials.json',
-    schema: z.looseObject({ claudeAiOauth: z.looseObject({ accessToken: z.string().nonempty() }) })
-  },
-  codex_cli: {
-    name: 'auth.json',
-    schema: z.union([
-      z.looseObject({ tokens: z.looseObject({ access_token: z.string().nonempty() }) }),
-      z.looseObject({ OPENAI_API_KEY: z.string().nonempty() })
-    ])
-  },
-  agy_cli: null
-}
-
-const parseJsonContent = (content: string): unknown => {
-  try {
-    return JSON.parse(content)
-  } catch {
-    return undefined
-  }
-}
-
-/** A `.credentials.json` or `auth.json` copied from a signed-in machine. */
-export const saveCredentialFile = async (
-  vendor: HarnessVendor,
-  accountId: string,
-  filename: string,
-  content: string,
-  store: CredentialStore = prismaCredentialStore
-): Promise<void> => {
-  const validVendor = harnessVendorOf(vendor)
-  const spec = CREDENTIAL_FILES[validVendor]
-  if (spec === null) {
-    throw new GatewayError('invalid_request', `${validVendor} accounts sign in with headless login, not a file upload`)
-  }
-  if (filename.trim() !== spec.name) {
-    throw new GatewayError('invalid_request', `Expected credential file ${spec.name} for ${validVendor}`)
-  }
-  const parsed = spec.schema.safeParse(parseJsonContent(content))
-  if (!parsed.success) throw new GatewayError('invalid_request', `That is not the content of a ${spec.name} file`)
-  const target = path.join(await ensureAccountDir(validVendor, accountId), spec.name)
-  // Renamed into place: a CLI may be reading the old file right now.
-  const draft = `${target}.${randomUUID()}.tmp`
-  try {
-    await writeFile(draft, JSON.stringify(parsed.data, null, 2), { mode: 0o600, flag: 'wx' })
-    await rename(draft, target)
-  } finally {
-    await rm(draft, { force: true })
-  }
-  await store.save(
-    accountId,
-    validVendor === 'claude_cli' ? { authStatus: 'unknown', secretEnc: null } : { authStatus: 'unknown' }
-  )
-}
-
-// ------------------------------------------------------------- signing in
-
-export type HeadlessLoginVendor = Exclude<HarnessVendor, 'claude_cli'>
-
-export interface LoginInstructions {
-  url: string
-  /** Codex: to be typed in at `url`. */
-  userCode?: string
-  /** agy: whether `submitLoginCode` has to be called with what `url` gives. */
-  needsCode: boolean
-}
+export { type HeadlessLoginVendor, type LoginInstructions, parseLoginOutput } from './login-output'
 
 export type LoginSessionStatus = 'pending' | 'succeeded' | 'failed' | 'cancelled'
 
@@ -200,49 +93,8 @@ const LOGIN_ARGS: Record<HeadlessLoginVendor, string[]> = {
 
 // As long as Codex's device code is valid.
 const LOGIN_TIMEOUT_MS = 15 * 60_000
-const INSTRUCTIONS_TIMEOUT_MS = 30_000
 // Retained after exit so polling UIs can distinguish success from failure.
 const LOGIN_RETENTION_MS = 5 * 60_000
-
-// biome-ignore lint/suspicious/noControlCharactersInRegex: matching terminal colour codes is the point
-const ANSI = /\u001b\[[0-9;]*m/g
-
-/** Undefined until the output has everything the user needs. */
-export const parseLoginOutput = (vendor: HeadlessLoginVendor, output: string): LoginInstructions | undefined => {
-  const text = output.replace(ANSI, '')
-  const url = /https:\/\/\S+/.exec(text)
-  if (url === null) return undefined
-  if (vendor === 'agy_cli') return { url: url[0], needsCode: true }
-  const userCode = /^\s*([A-Z0-9]{4,}-[A-Z0-9]{4,})\s*$/m.exec(text)
-  return userCode === null ? undefined : { url: url[0], userCode: userCode[1], needsCode: false }
-}
-
-const readInstructions = (vendor: HeadlessLoginVendor, child: HarnessProcess): Promise<LoginInstructions> =>
-  new Promise((resolve, reject) => {
-    const fail = (): void => {
-      child.terminate()
-      reject(new GatewayError('upstream_error', 'The CLI did not offer a way to sign in.'))
-    }
-    const timer = setTimeout(fail, INSTRUCTIONS_TIMEOUT_MS)
-    const read = async (): Promise<void> => {
-      const lines: string[] = []
-      // Read to the end, not just to the link: a full pipe would block it.
-      for await (const line of child.lines()) {
-        lines.push(line)
-        const instructions = parseLoginOutput(vendor, lines.join('\n'))
-        if (instructions === undefined) continue
-        clearTimeout(timer)
-        resolve(instructions)
-      }
-    }
-    // Without instructions by now there will be none. Otherwise the promise
-    // is settled already and this changes nothing.
-    const finish = (): void => {
-      clearTimeout(timer)
-      fail()
-    }
-    read().then(finish, finish)
-  })
 
 const sessions = new Map<string, InternalLoginSession>()
 
@@ -352,6 +204,7 @@ export const startHeadlessLogin = async (
   accountId: string,
   store: CredentialStore = prismaCredentialStore
 ): Promise<LoginSession> => {
+  assertVendorEnabled(vendor)
   // Validate the account id synchronously before touching the session map.
   accountDirFor(vendor, accountId)
 
@@ -391,27 +244,36 @@ export const startHeadlessLogin = async (
   }
   sessions.set(accountId, entry)
 
+  const assertWanted = (): void => {
+    if (state.cancelled) throw new GatewayError('invalid_request', 'The sign-in was cancelled')
+    assertAdmitting()
+  }
+
+  const startChild = async (accountDir: string, { cwd, remove }: Workspace): Promise<HarnessProcess> => {
+    try {
+      const env = buildHarnessEnv(vendor, accountDir)
+      const signal = AbortSignal.timeout(LOGIN_TIMEOUT_MS)
+      // Last, as either may have changed during any of the awaits so far.
+      assertWanted()
+      const child = startHarnessProcess({ vendor, accountId, args: LOGIN_ARGS[vendor], env, cwd, signal })
+      // At once, so that there is no moment in which a cancel would miss it.
+      state.child = child
+      return child
+    } catch (error) {
+      // Without a process there is no exit to clean up after.
+      await remove()
+      throw error
+    }
+  }
+
+  // What it throws before there is a child is settled where it is called.
   const start = async (): Promise<LoginSession> => {
+    // A cancelled CLI takes a moment to end, and uses the same directory.
+    await existing?.settled
     const accountDir = await ensureAccountDir(vendor, accountId)
-    if (state.cancelled) {
-      settled.resolve()
-      throw new GatewayError('invalid_request', 'The sign-in was cancelled')
-    }
+    assertWanted()
     const workspace = await createWorkspace()
-    if (state.cancelled) {
-      await workspace.remove()
-      settled.resolve()
-      throw new GatewayError('invalid_request', 'The sign-in was cancelled')
-    }
-    const env = buildHarnessEnv(vendor, accountDir)
-    const child = startHarnessProcess({
-      vendor,
-      args: LOGIN_ARGS[vendor],
-      env,
-      cwd: workspace.cwd,
-      signal: AbortSignal.timeout(LOGIN_TIMEOUT_MS)
-    })
-    state.child = child
+    const child = await startChild(accountDir, workspace)
 
     const outcome = settleLoginProcess({
       accountId,
@@ -489,14 +351,30 @@ export const submitLoginCode = async (accountId: string, code: string): Promise<
   return entry.outcome
 }
 
-/** Cancels any active login for `accountId` and deletes its isolated account directory. */
+/**
+ * Cancels the account's sign-in and waits until its CLI has let go of the
+ * directory. Whatever the status: a cancelled CLI is still running until it
+ * has exited, and may write its credential on the way out.
+ */
+export const endLoginSession = async (accountId: string): Promise<void> => {
+  cancelLoginSession(accountId)
+  await sessions.get(accountId)?.settled
+}
+
+/**
+ * Ends every CLI that uses the account, sign-ins included, and deletes its
+ * isolated directory. Rejects when that fails: what stays behind is a live
+ * credential.
+ */
 export const removeAccountDirectory = async (vendor: HarnessVendor, accountId: string): Promise<void> => {
   const validVendor = harnessVendorOf(vendor)
   const dir = accountDirFor(validVendor, accountId)
   const entry = sessions.get(accountId)
-  if (entry !== undefined && entry.status === 'pending') {
-    entry.cancel()
-    await entry.settled
+  if (entry !== undefined) {
+    await endLoginSession(accountId)
+    clearTimeout(entry.cleanupTimer)
+    if (sessions.get(accountId) === entry) sessions.delete(accountId)
   }
+  await endAccountUses(accountId)
   await rm(dir, { recursive: true, force: true })
 }

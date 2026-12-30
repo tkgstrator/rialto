@@ -37,7 +37,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> => typeof va
 const isBunServer = (env: unknown): env is { requestIP: (request: Request) => { address: string } | null } =>
   isRecord(env) && typeof env.requestIP === 'function'
 
-const peerAddress = (c: Context): string | null => {
+export const peerAddress = (c: Context): string | null => {
   const env: unknown = c.env
   if (isBunServer(env)) {
     const peer = env.requestIP(c.req.raw)

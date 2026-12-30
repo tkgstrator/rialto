@@ -36,6 +36,10 @@ export const parseBody = async <T extends z.ZodType>(c: Context, schema: T): Pro
   return parseInput(schema, body)
 }
 
+/** For actions a client may send without a body: it is then told what is missing, not that JSON is. */
+const parseOptionalBody = async <T extends z.ZodType>(c: Context, schema: T): Promise<z.output<T>> =>
+  (await c.req.text()).trim().length === 0 ? parseInput(schema, {}) : parseBody(c, schema)
+
 export const found = <T>(record: T | null, what: string): T => {
   if (record === null) throw new GatewayError('not_found', `No such ${what}.`)
   return record
@@ -43,7 +47,22 @@ export const found = <T>(record: T | null, what: string): T => {
 
 export const isoOrNull = (date: Date | null): string | null => (date === null ? null : date.toISOString())
 
+export const isUniqueViolation = (error: unknown): boolean =>
+  typeof error === 'object' && error !== null && 'code' in error && error.code === 'P2002'
+
 export const NameSchema = z.string().trim().nonempty().max(100)
+
+/**
+ * The version an edit was based on; the edit is refused when it is outdated.
+ * Required of every edit, and 0 is one: a row that was never edited has it.
+ */
+export const ExpectedVersionSchema = z.number().int().min(0)
+
+/** The updated record, unless somebody else changed it first. */
+export const unlessStale = <T>(record: T | null, what: string): T => {
+  if (record === null) throw new GatewayError('conflict', `${what} was modified concurrently; reload and retry.`)
+  return record
+}
 
 // --------------------------------------------------------------- schemas
 
@@ -66,7 +85,9 @@ const TokenCreateSchema = TokenFieldsSchema.extend({
   expiresAt: TokenFieldsSchema.shape.expiresAt.default(null)
 })
 
-const TokenPatchSchema = TokenFieldsSchema.partial()
+const TokenPatchSchema = TokenFieldsSchema.partial().extend({ expectedVersion: ExpectedVersionSchema })
+
+const TokenRotateSchema = z.strictObject({ expectedVersion: ExpectedVersionSchema })
 
 export type TokenCreateInput = z.input<typeof TokenCreateSchema>
 export type TokenPatchInput = z.input<typeof TokenPatchSchema>
@@ -85,6 +106,7 @@ export type TokenRecord = Pick<
   | 'expiresAt'
   | 'lastUsedAt'
   | 'requestCount'
+  | 'version'
   | 'createdAt'
 >
 
@@ -95,11 +117,14 @@ type TokenSettings = Pick<
 
 type TokenSecret = Pick<AccessToken, 'tokenHash' | 'prefix'>
 
+type TokenChanges = Partial<TokenSettings & TokenSecret & { rotatedAt: Date }>
+
 export interface TokenStore {
   list: () => Promise<TokenRecord[]>
   find: (id: string) => Promise<TokenRecord | null>
   create: (data: TokenSettings & TokenSecret) => Promise<TokenRecord>
-  update: (id: string, data: Partial<TokenSettings & TokenSecret & { rotatedAt: Date }>) => Promise<TokenRecord>
+  /** Null when the token is no longer at `expectedVersion`. */
+  update: (id: string, data: TokenChanges, expectedVersion: number) => Promise<TokenRecord | null>
   /** False when there was nothing to delete. */
   remove: (id: string) => Promise<boolean>
 }
@@ -108,7 +133,14 @@ export const prismaTokenStore: TokenStore = {
   list: () => getPrismaClient().accessToken.findMany({ orderBy: [{ createdAt: 'desc' }, { id: 'asc' }] }),
   find: (id) => getPrismaClient().accessToken.findUnique({ where: { id } }),
   create: (data) => getPrismaClient().accessToken.create({ data }),
-  update: (id, data) => getPrismaClient().accessToken.update({ where: { id }, data }),
+  update: (id, data, expectedVersion) =>
+    getPrismaClient().$transaction(async (tx) => {
+      const { count } = await tx.accessToken.updateMany({
+        where: { id, version: expectedVersion },
+        data: { ...data, version: { increment: 1 } }
+      })
+      return count === 0 ? null : tx.accessToken.findUnique({ where: { id } })
+    }),
   remove: async (id) => (await getPrismaClient().accessToken.deleteMany({ where: { id } })).count > 0
 }
 
@@ -125,6 +157,7 @@ const toTokenView = (token: TokenRecord) => ({
   expiresAt: isoOrNull(token.expiresAt),
   lastUsedAt: isoOrNull(token.lastUsedAt),
   requestCount: token.requestCount,
+  version: token.version,
   createdAt: token.createdAt.toISOString()
 })
 
@@ -152,28 +185,29 @@ export const createTokenRoutes = (store: TokenStore, now: () => number): Hono =>
       tokenHash,
       prefix
     })
-    c.header('cache-control', 'no-store')
     return c.json({ token: plaintext, accessToken: toTokenView(record) }, 201)
   })
 
   app.patch('/:id', async (c) => {
-    const { allowedModels, expiresAt, ...fields } = await parseBody(c, TokenPatchSchema)
+    const { allowedModels, expiresAt, expectedVersion, ...fields } = await parseBody(c, TokenPatchSchema)
     const id = c.req.param('id')
     found(await store.find(id), 'access token')
-    const record = await store.update(id, {
+    const changes = {
       ...fields,
       ...(allowedModels === undefined ? {} : { allowedModels: unique(allowedModels) }),
       ...(expiresAt === undefined ? {} : { expiresAt: toExpiry(expiresAt, now()) })
-    })
+    }
+    const record = unlessStale(await store.update(id, changes, expectedVersion), 'Access token')
     return c.json({ accessToken: toTokenView(record) })
   })
 
   app.post('/:id/rotate', async (c) => {
+    const { expectedVersion } = await parseOptionalBody(c, TokenRotateSchema)
     const id = c.req.param('id')
     found(await store.find(id), 'access token')
     const { plaintext, tokenHash, prefix } = generateAccessToken()
-    const record = await store.update(id, { tokenHash, prefix, rotatedAt: dayjs(now()).toDate() })
-    c.header('cache-control', 'no-store')
+    const changes = { tokenHash, prefix, rotatedAt: dayjs(now()).toDate() }
+    const record = unlessStale(await store.update(id, changes, expectedVersion), 'Access token')
     return c.json({ token: plaintext, accessToken: toTokenView(record) })
   })
 

@@ -8,12 +8,14 @@ import type { ModelRoute } from '@/generated/prisma/client'
 import dayjs from '@/lib/dayjs'
 import { createServer } from '@/server'
 import { withEnv } from './core/env-vars'
+import { sk } from './synthetic-secrets'
 
 const NOW = dayjs('2026-12-29T00:00:00Z').valueOf()
 
 const emptyAdminAccountStore = (): AdminAccountStore => ({
   list: async () => [],
   find: async () => null,
+  findMany: async () => [],
   create: async () => {
     throw new Error('not implemented in test')
   },
@@ -85,6 +87,7 @@ describe('server integration', () => {
       enabled: true,
       modality: 'chat',
       supportsTools: true,
+      version: 0,
       inputPer1M: null,
       outputPer1M: null,
       createdAt: dayjs(NOW).toDate(),
@@ -159,7 +162,7 @@ describe('server integration', () => {
         store: {
           findRoute: async () => null,
           listEnabledRoutes: async () => {
-            throw new Error('upstream Authorization: Bearer sk-secret-token-123 failed')
+            throw new Error(`upstream Authorization: Bearer ${sk('secret', 'token', '123')} failed`)
           },
           saveLog: async () => undefined
         }
@@ -170,7 +173,7 @@ describe('server integration', () => {
     })
     expect(response.status).toBe(500)
     const body = await response.text()
-    expect(body).not.toContain('sk-secret-token-123')
+    expect(body).not.toContain(sk('secret', 'token', '123'))
     expect(app).toBeDefined()
   })
 })

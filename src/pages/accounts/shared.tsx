@@ -1,19 +1,16 @@
 import { cn } from 'cn'
 import { Pencil, Trash2 } from 'lucide-react'
-import { type ReactNode, useId } from 'react'
-import { type Account, VENDORS, type Vendor } from '@/app/api-client'
+import { type ReactNode, useId, useRef } from 'react'
+import type { Account } from '@/app/api-client'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
+import { isCliVendor, VENDORS } from '@/core/vendors'
 
 export type Kind = Account['kind']
 
 export const KIND_LABELS = { api_key: 'API key', cli_harness: 'CLI harness' } as const
-export const CLI_VENDORS = ['claude_cli', 'codex_cli', 'agy_cli'] as const
-
-export const isCliVendor = (vendor: Vendor): vendor is (typeof CLI_VENDORS)[number] =>
-  CLI_VENDORS.some((cli) => cli === vendor)
 
 // The vendor decides the kind, so the two cannot disagree.
 export const vendorsOf = (kind: Kind) => VENDORS.filter((vendor) => isCliVendor(vendor) === (kind === 'cli_harness'))
@@ -68,25 +65,48 @@ export function Toggle({
   )
 }
 
+export const destructiveOutlineClass =
+  'shrink-0 border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive'
+
 export function RowActions({
   name,
   onEdit,
   onDelete,
+  wrap = false,
+  disabled = false,
   children
 }: {
   name: string
   onEdit: () => void
   onDelete: () => void
+  wrap?: boolean
+  disabled?: boolean
   children?: ReactNode
 }) {
   return (
-    <div className='flex flex-wrap gap-1.5'>
+    <div className={cn('flex items-center gap-1.5', wrap ? 'flex-wrap' : 'flex-nowrap whitespace-nowrap')}>
       {children}
-      <Button type='button' variant='outline' size='sm' aria-label={`Edit ${name}`} onClick={onEdit}>
+      <Button
+        type='button'
+        variant='outline'
+        size='sm'
+        className='shrink-0'
+        aria-label={`Edit ${name}`}
+        disabled={disabled}
+        onClick={onEdit}
+      >
         <Pencil />
         Edit
       </Button>
-      <Button type='button' variant='destructive' size='sm' aria-label={`Delete ${name}`} onClick={onDelete}>
+      <Button
+        type='button'
+        variant='outline'
+        size='sm'
+        className={destructiveOutlineClass}
+        aria-label={`Delete ${name}`}
+        disabled={disabled}
+        onClick={onDelete}
+      >
         <Trash2 />
         Delete
       </Button>
@@ -131,6 +151,20 @@ export function EditorDialog({ title, wide, onClose, children }: EditorDialogPro
       )}
     </Dialog>
   )
+}
+
+/** After a conflict the list behind the dialog is stale, so closing has to refresh it just as saving does. */
+export const useRefreshAfterConflict = (onDone: (refresh: boolean) => void) => {
+  const stale = useRef(false)
+  const markStale = () => {
+    stale.current = true
+  }
+  const done = (saved: boolean) => {
+    const refresh = saved || stale.current
+    stale.current = false
+    onDone(refresh)
+  }
+  return { done, markStale }
 }
 
 export const dialogTitle = (editing: { mode: 'create' | 'edit' } | undefined, what: string): string | undefined => {

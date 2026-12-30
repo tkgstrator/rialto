@@ -9,13 +9,18 @@ import 'dotenv/config'
 import { isAdminAccessConfigured } from './core/auth'
 import { readMasterKey } from './core/crypto'
 import { readEnv, readPort } from './core/env'
-import { startQuotaCollector } from './gateway/harnesses/quota'
-import { logger } from './logger'
-import { createServer } from './server'
+import { pendingWrites } from './core/pending-writes'
+import { disconnectPrisma } from './db/client'
+import { readRetentionConfig, startRetentionPruner } from './db/retention'
+import { startQuotaCollector, stopHarnessProcesses } from './gateway/harnesses'
+import { flushLogs, logger } from './logger'
+import { createServer, mountSpaFallback } from './server'
+import { createRequestGate, createShutdown, readDrainMs } from './shutdown'
 
-// Stops the boot when the key is missing or malformed, rather than failing
-// on the first account someone adds or uses.
+// Stops the boot when the key or retention configuration is missing or
+// malformed, rather than failing later on the first account or prune cycle.
 readMasterKey()
+readRetentionConfig()
 if (readEnv('RIALTO_MASTER_KEY') === undefined) {
   logger.warn('RIALTO_MASTER_KEY is not set; using the insecure development key')
 }
@@ -36,22 +41,13 @@ if (typeof Bun !== 'undefined') {
     const { serveStatic } = await import('hono/bun')
     app.use('/*', serveStatic({ root: './dist' }))
     const indexHtml = await indexHtmlFile.text()
-    app.get('/*', (c) => c.html(indexHtml))
-  }
-  if (import.meta.main) {
-    const collector = startQuotaCollector()
-    const state = { stopping: false }
-    const shutdown = (): void => {
-      if (state.stopping) return
-      state.stopping = true
-      void collector.stop().finally(() => process.exit(0))
-    }
-    process.once('SIGTERM', shutdown)
-    process.once('SIGINT', shutdown)
+    mountSpaFallback(app, indexHtml)
   }
 }
 
-export default {
+const gate = createRequestGate(app.fetch)
+
+const options = {
   port: readPort(),
   // Seconds, and Bun's maximum. The default of 10 cuts off models that
   // think for longer than that before their first token.
@@ -60,5 +56,30 @@ export default {
   maxRequestBodySize: 64 * 1024 * 1024,
   // Bun passes its server as the second argument, which is how
   // core/local-request.ts learns the peer address.
-  fetch: app.fetch
+  fetch: gate.fetch
 }
+
+const serve = () => {
+  const drainMs = readDrainMs()
+  const server = Bun.serve(options)
+  logger.info({ port: server.port }, 'listening')
+  const shutdown = createShutdown({
+    server,
+    gate,
+    background: [startQuotaCollector(), startRetentionPruner()],
+    stopChildren: stopHarnessProcesses,
+    writes: pendingWrites,
+    disconnect: disconnectPrisma,
+    flushLogs,
+    exit: (code) => process.exit(code),
+    drainMs
+  })
+  process.once('SIGTERM', shutdown)
+  process.once('SIGINT', shutdown)
+  return server
+}
+
+// Started here rather than by Bun, which would serve a default export with a
+// `fetch` by itself but keep the server, and with it the way to stop it. Bun
+// leaves an export that is a running server alone.
+export default typeof Bun !== 'undefined' && import.meta.main ? serve() : options

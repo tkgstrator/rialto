@@ -7,7 +7,12 @@ afterEach(() => {
   for (const upstream of running.splice(0)) upstream.stop()
 })
 
-const setup = (vendor: Vendor, model: string, handler: Parameters<typeof startUpstream>[0]) => {
+const setup = (
+  vendor: Vendor,
+  model: string,
+  handler: Parameters<typeof startUpstream>[0],
+  timing: { graceMs?: number; keepAliveMs?: number } = {}
+) => {
   const upstream = startUpstream(handler)
   running.push(upstream)
   const baseUrl = vendor === 'gemini' ? `${upstream.url}/v1beta` : `${upstream.url}/v1`
@@ -16,7 +21,8 @@ const setup = (vendor: Vendor, model: string, handler: Parameters<typeof startUp
     routes: [
       route('image', [{ vendor, upstreamModel: model }], { modality: 'image' }),
       route('chat', [{ vendor, upstreamModel: 'm' }])
-    ]
+    ],
+    ...timing
   })
   return { ...gateway, upstream }
 }
@@ -97,6 +103,91 @@ describe('OpenAI', () => {
   })
 })
 
+describe('a stream whose image takes long', () => {
+  const KEEP_ALIVE = ': keepalive\n\n'
+  const setupSlow = (answer: () => Response | Promise<Response>) => {
+    const state = { release: (): void => undefined }
+    const released = new Promise<void>((resolve) => {
+      state.release = resolve
+    })
+    const gateway = setup(
+      'openai',
+      'gpt-image-2',
+      async () => {
+        await released
+        return answer()
+      },
+      { graceMs: 10, keepAliveMs: 10 }
+    )
+    return { ...gateway, state }
+  }
+  const readText = async (reader: ReadableStreamDefaultReader<Uint8Array>): Promise<string> => {
+    const { done, value } = await reader.read()
+    return done ? '' : `${new TextDecoder().decode(value)}${await readText(reader)}`
+  }
+
+  test('is kept alive until the image is there', async () => {
+    const { post, state, logs } = setupSlow(openaiImage)
+    const response = await post('/v1/images/generations', { ...PROMPT, stream: true })
+    expect(response.status).toBe(200)
+    expect(response.headers.get('content-type')).toBe('text/event-stream')
+    const reader = response.body?.getReader()
+    if (reader === undefined) throw new Error('the response has no body')
+    const decoder = new TextDecoder()
+    for (const _ of [1, 2, 3]) expect(decoder.decode((await reader.read()).value)).toBe(KEEP_ALIVE)
+    expect(logs).toHaveLength(0)
+    state.release()
+    const frames = (await readText(reader)).split('\n\n').filter((frame) => frame.startsWith('event:'))
+    expect(frames).toHaveLength(1)
+    expect(frames[0]).toStartWith('event: image_generation.completed\ndata: {')
+    expect(frames[0]).toContain('"b64_json":"QUJD"')
+    expect(logs[0]).toMatchObject({ status: 200 })
+  })
+
+  test('a failure is an event by then, in the shape the SDK throws on', async () => {
+    const { post, state } = setupSlow(() => Response.json({ error: { message: 'Bad size' } }, { status: 400 }))
+    const response = await post('/v1/images/generations', { ...PROMPT, stream: true })
+    state.release()
+    const frames = (await readSse(response)).filter(({ event }) => event !== null)
+    expect(frames).toEqual([
+      {
+        event: 'error',
+        data: {
+          type: 'error',
+          error: {
+            message: expect.stringContaining('Bad size'),
+            type: 'invalid_request_error',
+            param: null,
+            code: 'invalid_request'
+          }
+        }
+      }
+    ])
+  })
+
+  test('a quick failure still has its status, and a client that does not stream waits', async () => {
+    const quick = setup('openai', 'gpt-image-2', () => Response.json({ error: { message: 'No' } }, { status: 400 }))
+    expect((await quick.post('/v1/images/generations', { ...PROMPT, stream: true })).status).toBe(400)
+
+    const { post, state } = setupSlow(openaiImage)
+    const pending = post('/v1/images/generations', PROMPT)
+    await Bun.sleep(30)
+    state.release()
+    expect((await (await pending).json()).data).toHaveLength(1)
+  })
+
+  test('a client that leaves ends the request', async () => {
+    const { post, state, logs, rows } = setupSlow(openaiImage)
+    const response = await post('/v1/images/generations', { ...PROMPT, stream: true })
+    await response.body?.cancel()
+    await Bun.sleep(20)
+    expect(logs).toHaveLength(1)
+    expect(logs[0]).toMatchObject({ status: 499 })
+    expect(rows.get('one')?.cooldownUntil).toBeNull()
+    state.release()
+  })
+})
+
 describe('Gemini', () => {
   test('an image model answers through generateContent, once per image', async () => {
     const { post, upstream } = setup('gemini', 'gemini-3-pro-image', geminiImage)
@@ -149,7 +240,7 @@ describe('Gemini', () => {
 
   test('n > 1 partial 429 preserves completed images and only retries the missing count on failover', async () => {
     const counts = { one: 0, two: 0 }
-    const { post, rows, logs } = setup('gemini', 'gemini-3-pro-image', ({ headers }) => {
+    const { post, rows, logs, recorded } = setup('gemini', 'gemini-3-pro-image', ({ headers }) => {
       if (headers.get('x-goog-api-key') === 'secret-of-one') {
         counts.one += 1
         if (counts.one === 3) {
@@ -170,8 +261,48 @@ describe('Gemini', () => {
     expect(body.usage).toEqual({ input_tokens: 15, output_tokens: 300, total_tokens: 315 })
     expect(counts).toEqual({ one: 3, two: 1 })
     expect(rows.get('one')?.cooldownUntil).not.toBeNull()
-    expect(logs[0]).toMatchObject({ accountId: 'two', failoverCount: 1, outputTokens: 300, status: 200 })
+    // Each account's entry holds what was spent on it; together they are the total.
+    expect(logs).toHaveLength(2)
+    expect(logs[0]).toMatchObject({
+      accountId: 'one',
+      failoverCount: 0,
+      inputTokens: 10,
+      outputTokens: 200,
+      status: 429,
+      errorCode: 'upstream_rate_limited'
+    })
+    expect(logs[1]).toMatchObject({ accountId: 'two', failoverCount: 1, outputTokens: 100, status: 200 })
+    expect(recorded.map(({ tokens }) => tokens)).toEqual([210, 105])
   })
+})
+
+test('images made before every account failed are still accounted for', async () => {
+  const count = { calls: 0 }
+  const { post, logs, recorded } = setup('gemini', 'gemini-3-pro-image', () => {
+    count.calls += 1
+    return count.calls === 1
+      ? geminiImage()
+      : Response.json({ error: { code: 429, message: 'Quota' } }, { status: 429 })
+  })
+  expect((await post('/v1/images/generations', { ...PROMPT, n: 2 })).status).toBe(429)
+  expect(logs.map(({ accountId, status, outputTokens }) => ({ accountId, status, outputTokens }))).toEqual([
+    { accountId: 'one', status: 429, outputTokens: 100 },
+    { accountId: 'two', status: 429, outputTokens: undefined }
+  ])
+  expect(recorded).toEqual([{ tokenId: 'token-1', tokens: 105 }])
+})
+
+test('a refusal in words costs what it cost', async () => {
+  const { post, logs, recorded } = setup('gemini', 'gemini-3-pro-image', () =>
+    Response.json({
+      candidates: [{ content: { parts: [{ text: 'I cannot draw that.' }] } }],
+      usageMetadata: { promptTokenCount: 5, candidatesTokenCount: 8 }
+    })
+  )
+  expect((await post('/v1/images/generations', PROMPT)).status).toBe(400)
+  expect(logs).toHaveLength(1)
+  expect(logs[0]).toMatchObject({ status: 400, errorCode: 'invalid_request', outputTokens: 8 })
+  expect(recorded).toEqual([{ tokenId: 'token-1', tokens: 13 }])
 })
 
 test('chat and image models are not mixed up, including Gemini generateContent on OpenAI image routes', async () => {

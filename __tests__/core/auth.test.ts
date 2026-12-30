@@ -1,10 +1,12 @@
 import { beforeEach, describe, expect, test } from 'bun:test'
-import { type AccessTokenStore, bareModelName, type ClientToken, createClientAuth, isModelAllowed } from '@/core/auth'
+import { type AccessTokenStore, type ClientToken, createClientAuth, isModelAllowed } from '@/core/auth'
 import { generateAccessToken } from '@/core/crypto'
+import { bareModelName } from '@/core/model-name'
 import { createRateLimiter } from '@/core/rate-limit'
 import type { GatewayStore } from '@/gateway/router'
 import dayjs from '@/lib/dayjs'
 import { createServer } from '@/server'
+import { sk } from '../synthetic-secrets'
 import { withEnv } from './env-vars'
 
 // With an empty route store, a POST that passes clientAuth reaches the router
@@ -69,7 +71,7 @@ describe('client tokens', () => {
     ['nothing', {}],
     ['an unknown token', { authorization: `Bearer ${generateAccessToken().plaintext}` }],
     ['another scheme', { authorization: `Basic ${plaintext}` }],
-    ['a vendor key', { 'x-api-key': 'sk-ant-api03-something' }]
+    ['a vendor key', { 'x-api-key': sk('ant', 'api03', 'something') }]
   ])('%s is refused with 401', async (_name, headers) => {
     const { app, uses } = setup()
     expect((await app.request('/v1/models', { headers: { ...headers } })).status).toBe(401)

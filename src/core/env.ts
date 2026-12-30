@@ -36,10 +36,16 @@ export const LOG_DIR = path.join(HOME_DIR, 'logs')
 const LoggerEnvSchema = z.object({
   LOG: z.stringbool().catch(true).describe('Whether lines are also written to LOG_DIR'),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace']).catch('info'),
-  LOG_MAX_MB: z.coerce.number().positive().catch(10)
+  LOG_MAX_MB: z.coerce.number().positive().catch(10),
+  LOG_RETENTION_DAYS: z.coerce.number().int().min(1).max(3650).catch(14)
 })
 
-const DEFAULT_LOGGER_ENV: z.infer<typeof LoggerEnvSchema> = { LOG: true, LOG_LEVEL: 'info', LOG_MAX_MB: 10 }
+const DEFAULT_LOGGER_ENV: z.infer<typeof LoggerEnvSchema> = {
+  LOG: true,
+  LOG_LEVEL: 'info',
+  LOG_MAX_MB: 10,
+  LOG_RETENTION_DAYS: 14
+}
 
 export const readLoggerEnv = (): z.infer<typeof LoggerEnvSchema> => {
   const parsed = LoggerEnvSchema.safeParse(process.env)

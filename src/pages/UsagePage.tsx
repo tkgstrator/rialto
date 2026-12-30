@@ -1,6 +1,6 @@
 import { cn } from 'cn'
-import { RefreshCw } from 'lucide-react'
-import { useCallback, useState } from 'react'
+import { ArrowUpRight, RefreshCw } from 'lucide-react'
+import { useCallback, useState, useSyncExternalStore } from 'react'
 import { Link } from 'react-router-dom'
 import { type Account, api, type Overview, type UsageRange, useResource } from '@/app/api-client'
 import {
@@ -12,12 +12,14 @@ import {
   formatTime,
   PageHeader,
   Pending,
+  useReloadErrorToast,
   VENDOR_LABELS
 } from '@/app/layout'
+import { readAccountProbeState, resolveAccountStatus, subscribeProbeCache } from '@/app/ui-helpers'
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import dayjs from '@/lib/dayjs'
-import { RecentRequests } from './usage/RequestLogsTable'
+import { RecentRequests, type TokensLoadStatus } from './usage/RequestLogsTable'
 import { ModelBreakdown, Traffic } from './usage/UsageCharts'
 
 const RANGE_LABELS = { '24h': '24 hours', '7d': '7 days', '30d': '30 days' } as const
@@ -78,6 +80,45 @@ function QuotaMeter({ window }: { window: QuotaWindow }) {
   )
 }
 
+export function AccountHealthCard({ account }: { account: Account }) {
+  const probeState = useSyncExternalStore(
+    subscribeProbeCache,
+    () => readAccountProbeState(account),
+    () => readAccountProbeState(account)
+  )
+  const status = resolveAccountStatus(account, probeState)
+
+  return (
+    <li className='flex min-w-0 flex-col gap-3 rounded-lg border bg-card p-4'>
+      <div className='flex items-start justify-between gap-2'>
+        <div className='flex min-w-0 flex-col items-start gap-1.5'>
+          {/* Wraps rather than truncates: names often differ only at the end. */}
+          <div className='flex max-w-full flex-wrap items-baseline gap-x-2 gap-y-0.5'>
+            <span className='min-w-0 font-medium break-words' title={account.name}>
+              {account.name}
+            </span>
+            <span className='shrink-0 text-xs text-muted-foreground'>{VENDOR_LABELS[account.vendor]}</span>
+          </div>
+          <AccountStatus account={account} probeState={probeState} />
+        </div>
+        {status.needsAttention ? (
+          <Button asChild variant='outline' size='sm' className='shrink-0'>
+            <Link to='/accounts' aria-label={`Manage ${account.name} in Accounts`}>
+              Accounts
+              <ArrowUpRight aria-hidden />
+            </Link>
+          </Button>
+        ) : null}
+      </div>
+      {account.quotaJson === null || account.quotaJson.windows.length === 0 ? (
+        <p className='text-xs text-muted-foreground'>No quota reported</p>
+      ) : (
+        account.quotaJson.windows.map((window) => <QuotaMeter key={window.key} window={window} />)
+      )}
+    </li>
+  )
+}
+
 function AccountHealth({ accounts }: { accounts: Account[] }) {
   if (accounts.length === 0) {
     return (
@@ -91,22 +132,7 @@ function AccountHealth({ accounts }: { accounts: Account[] }) {
   return (
     <ul className='grid gap-3 sm:grid-cols-2 xl:grid-cols-3'>
       {accounts.map((account) => (
-        <li key={account.id} className='flex min-w-0 flex-col gap-3 rounded-lg border p-4'>
-          <div className='flex flex-col items-start gap-1.5'>
-            <div className='flex max-w-full items-baseline gap-2'>
-              <span className='truncate font-medium' title={account.name}>
-                {account.name}
-              </span>
-              <span className='shrink-0 text-xs text-muted-foreground'>{VENDOR_LABELS[account.vendor]}</span>
-            </div>
-            <AccountStatus account={account} />
-          </div>
-          {account.quotaJson === null || account.quotaJson.windows.length === 0 ? (
-            <p className='text-xs text-muted-foreground'>No quota reported</p>
-          ) : (
-            account.quotaJson.windows.map((window) => <QuotaMeter key={window.key} window={window} />)
-          )}
-        </li>
+        <AccountHealthCard key={account.id} account={account} />
       ))}
     </ul>
   )
@@ -128,7 +154,7 @@ function Totals({ totals }: { totals: Overview['totals'] }) {
     <div className='flex flex-col gap-1'>
       <dl className='grid grid-cols-2 gap-px overflow-hidden rounded-lg border bg-border sm:grid-cols-4 lg:grid-cols-7'>
         {items.map((item) => (
-          <div key={item.label} className='bg-background p-3 last:max-lg:col-span-2'>
+          <div key={item.label} className='bg-card p-3 last:max-lg:col-span-2'>
             <dt className='text-xs text-muted-foreground'>{item.label}</dt>
             <dd className='text-lg font-medium tabular-nums'>{item.value}</dd>
           </div>
@@ -145,17 +171,34 @@ function Totals({ totals }: { totals: Overview['totals'] }) {
 
 // ----------------------------------------------------------------- page
 
+export const resolveTokensStatus = (tokens: {
+  data: unknown
+  error: string | undefined
+  loading: boolean
+}): TokensLoadStatus => {
+  if (tokens.error !== undefined) return 'error'
+  if (tokens.loading) return 'loading'
+  if (tokens.data !== undefined) return 'ready'
+  return 'loading'
+}
+
 export function UsagePage() {
   const [range, setRange] = useState<UsageRange>('24h')
-  // Remounting the log table is what reloads it.
   const [generation, setGeneration] = useState(0)
   const load = useCallback((signal: AbortSignal) => api.usage.overview(range, dayjs().utcOffset(), signal), [range])
-  const overview = useResource(load)
+  const overview = useResource(load, `usage/overview?range=${range}`)
+  const tokens = useResource(api.tokens.list, 'tokens')
   const { data, error } = overview
+
+  const tokensStatus = resolveTokensStatus(tokens)
+
+  useReloadErrorToast(data !== undefined, error, overview.errorSeq, overview.reload)
+  useReloadErrorToast(true, tokens.error, tokens.errorSeq, tokens.reload, 'Could not load tokens')
 
   const refresh = () => {
     setGeneration((value) => value + 1)
-    overview.reload()
+    void overview.reload()
+    void tokens.reload()
   }
 
   return (
@@ -170,7 +213,7 @@ export function UsagePage() {
             ))}
           </TabsList>
         </Tabs>
-        <Button variant='outline' onClick={refresh} disabled={overview.loading}>
+        <Button type='button' variant='outline' onClick={refresh} disabled={overview.loading}>
           <RefreshCw className={cn(overview.loading && 'animate-spin')} />
           Refresh
         </Button>
@@ -179,12 +222,6 @@ export function UsagePage() {
         <Pending error={error} onRetry={overview.reload} />
       ) : (
         <>
-          {/* Old figures stay up after a failed refresh, but not unannounced. */}
-          {error === undefined ? null : (
-            <p role='alert' className='text-sm text-destructive'>
-              Showing earlier figures. {error}
-            </p>
-          )}
           <div className='flex flex-col gap-3'>
             <h2 className='text-base font-medium'>Accounts</h2>
             <AccountHealth accounts={data.accounts} />
@@ -198,7 +235,14 @@ export function UsagePage() {
               <ModelBreakdown models={data.models} />
             </>
           )}
-          <RecentRequests key={generation} accounts={data.accounts} />
+          <RecentRequests
+            since={data.from}
+            accounts={data.accounts}
+            tokens={tokens.data}
+            tokensStatus={tokensStatus}
+            models={data.models.map((row) => row.model)}
+            refreshGeneration={generation}
+          />
         </>
       )}
     </>

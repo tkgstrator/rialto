@@ -78,6 +78,11 @@ export interface CanonicalChatRequest extends SamplingOptions {
   messages: CanonicalMessage[]
   tools?: CanonicalTool[]
   toolChoice?: CanonicalToolChoice
+  /**
+   * How many calls the vendor's own tools may make, all of them together. The
+   * SDK has no such option; each vendor's equivalent is set in sdk/prepare.ts.
+   */
+  maxToolCalls?: number
   /** Vendor-only settings with no canonical field, keyed by SDK provider. */
   providerOptions?: SharedV4ProviderOptions
 }
@@ -87,7 +92,7 @@ export const toCallOptions = (
   request: CanonicalChatRequest,
   transport: Pick<LanguageModelV4CallOptions, 'abortSignal' | 'headers'>
 ): LanguageModelV4CallOptions => {
-  const { surface: _surface, model: _model, stream: _stream, messages, ...options } = request
+  const { surface: _surface, model: _model, stream: _stream, maxToolCalls: _limit, messages, ...options } = request
   return { ...options, ...transport, prompt: messages }
 }
 
@@ -228,6 +233,8 @@ export interface CanonicalImageResponse {
   createdAtMs: number
   images: CanonicalImage[]
   usage: CanonicalUsage
+  /** False when the vendor left some of it out, and `usage` is only a part. */
+  isUsageComplete: boolean
 }
 
 // ----------------------------------------------------------------- errors
@@ -275,5 +282,27 @@ export class GatewayError extends Error {
     this.code = code
     this.status = STATUS_BY_CODE[code]
     this.retryAfterSeconds = options.retryAfterSeconds
+  }
+}
+
+/**
+ * Every slot of a CLI vendor is taken. A class of its own because the vendor's
+ * other accounts share the queue, so waiting once more with each is useless.
+ */
+export class QueueSaturatedError extends GatewayError {
+  constructor() {
+    super('service_unavailable', 'CLI harness concurrency queue saturated')
+  }
+}
+
+/**
+ * The client left while its request was still waiting here. The upstream
+ * never had it, so it cost nothing. Named like any other cancellation, which
+ * is how the account is kept from being blamed.
+ */
+export class NotDispatchedError extends Error {
+  constructor() {
+    super('The client closed the request')
+    this.name = 'AbortError'
   }
 }

@@ -4,10 +4,10 @@
  */
 import { type ErrorHandler, Hono, type MiddlewareHandler } from 'hono'
 import { HTTPException } from 'hono/http-exception'
+import { logServerError } from '@/core/error-log'
 import { errorResponse, toGatewayError } from '@/core/error-response'
 import { GatewayError } from '@/core/ir'
 import dayjs from '@/lib/dayjs'
-import { logger } from '@/logger'
 import { type AccountRouteDeps, createAccountRoutes, prismaAdminAccountStore } from './accounts'
 import { type AdminHarnessService, defaultAdminAccountPool, defaultAdminHarnessService } from './harness-bridge'
 import { createModelRoutes, type ModelRouteStore, prismaModelRouteStore } from './models'
@@ -22,6 +22,16 @@ export interface AdminDeps {
   pool: AccountRouteDeps['pool']
   harnesses: AdminHarnessService
   now: () => number
+}
+
+/**
+ * Answers here hold account details and, once each, a token in plain text.
+ * Set afterwards, so that it covers refusals too. src/server.ts puts it in
+ * front of adminAuth as well, whose 401 and 429 never get as far as this app.
+ */
+export const noStore: MiddlewareHandler = async (c, next) => {
+  await next()
+  c.res.headers.set('cache-control', 'no-store')
 }
 
 const WRITE_METHODS: ReadonlySet<string> = new Set(['POST', 'PUT', 'PATCH'])
@@ -52,7 +62,7 @@ const fromStore = (error: unknown): unknown => {
 const onError: ErrorHandler = (error, c) => {
   if (error instanceof HTTPException) return error.getResponse()
   const gatewayError = toGatewayError(fromStore(error))
-  if (gatewayError.status >= 500) logger.error({ err: error, path: c.req.path }, 'admin request failed')
+  if (gatewayError.status >= 500) logServerError(c, error, gatewayError, 'admin request failed')
   return errorResponse(c, gatewayError)
 }
 
@@ -69,7 +79,7 @@ export const createAdminRoutes = (deps: Partial<AdminDeps> = {}): Hono => {
   }
   const app = new Hono()
   app.onError(onError)
-  app.use('*', requireJson)
+  app.use('*', noStore, requireJson)
   app.route('/tokens', createTokenRoutes(tokens, now))
   app.route('/accounts', createAccountRoutes({ store: accounts, pool, harnesses, now }))
   app.route('/models', createModelRoutes(models, accounts))

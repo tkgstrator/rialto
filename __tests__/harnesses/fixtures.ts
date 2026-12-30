@@ -1,4 +1,5 @@
 /** Output captured from the real CLIs, shortened to the fields that matter. */
+import { sk } from '../synthetic-secrets'
 
 const apiEvent = (event: Record<string, unknown>) => ({ type: 'stream_event', event, parent_tool_use_id: null })
 
@@ -80,8 +81,7 @@ export const CODEX_SUCCESS = [
 
 export const CODEX_RECONNECTING_401 = {
   type: 'error',
-  message:
-    'Reconnecting... 2/5 (unexpected status 401 Unauthorized: Incorrect API key provided: sk-abcdef. url: wss://api.openai.com/v1/responses)'
+  message: `Reconnecting... 2/5 (unexpected status 401 Unauthorized: Incorrect API key provided: ${sk('abcdef')}. url: wss://api.openai.com/v1/responses)`
 }
 
 const AGY_ID = '4b7c34b8-299a-4080-89ab-4c73440f4e1e'
@@ -146,3 +146,11 @@ export const AGY_USAGE = {
     }
   }
 }
+
+export const CODEX_LOGIN_OUTPUT = [
+  'Welcome to Codex [v\u001b[90m0.180.0\u001b[0m]',
+  '1. Open this link in your browser and sign in to your account',
+  '   \u001b[94mhttps://auth.openai.com/codex/device\u001b[0m',
+  '2. Enter this one-time code \u001b[90m(expires in 15 minutes)\u001b[0m',
+  '   \u001b[94mABCD-EF234\u001b[0m'
+]

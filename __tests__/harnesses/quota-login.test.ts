@@ -2,14 +2,12 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { AccountQuotaSchema } from '@/core/account-pool'
+import { type CredentialUpdate, saveClaudeToken, saveCredentialFile } from '@/gateway/harnesses/credentials'
 import {
-  type CredentialUpdate,
   cancelLoginSession,
   getLoginSession,
   parseLoginOutput,
   removeAccountDirectory,
-  saveClaudeToken,
-  saveCredentialFile,
   startHeadlessLogin,
   submitLoginCode
 } from '@/gateway/harnesses/login'
@@ -25,11 +23,19 @@ import {
 import { accountDirFor } from '@/gateway/harnesses/runner'
 import type { HarnessAccount } from '@/gateway/harnesses/types'
 import dayjs from '@/lib/dayjs'
-import { AGY_USAGE } from './fixtures'
-import { createFakeClis, type FakeClis, harnessAccount, rejection } from './helpers'
+import { sk } from '../synthetic-secrets'
+import { AGY_USAGE, CODEX_LOGIN_OUTPUT } from './fixtures'
+import {
+  createFakeClis,
+  type FakeClis,
+  harnessAccount,
+  rejection,
+  touchAndWaitScript,
+  waitForCondition,
+  waitForMarkerScript
+} from './helpers'
 
 const fakes: { current: FakeClis | null } = { current: null }
-
 const clis = (): FakeClis => {
   if (fakes.current === null) throw new Error('no fake CLIs')
   return fakes.current
@@ -38,7 +44,6 @@ const clis = (): FakeClis => {
 beforeEach(() => {
   fakes.current = createFakeClis()
 })
-
 afterEach(() => {
   clis().remove()
 })
@@ -66,6 +71,13 @@ const credentialStore = () => {
 
 const agyScript = (usage: string): string =>
   `case "$*" in *--status*) echo "Signed in as a@b.c";; *usage*) cat <<'FIXTURE'\n${usage}\nFIXTURE\n;; esac`
+
+const markerPath = (name: string): string => path.join(clis().dataDir, name)
+const installCodexDeviceScript = (markerName: string): string => {
+  const release = markerPath(markerName)
+  clis().install('codex', `cat <<'FIXTURE'\n${CODEX_LOGIN_OUTPUT.join('\n')}\nFIXTURE\n${waitForMarkerScript(release)}`)
+  return release
+}
 
 describe('quota', () => {
   test('parses agy usage into the stored shape', () => {
@@ -119,29 +131,50 @@ describe('quota', () => {
   test('the collector repeats, survives a bad account, and stops for good', async () => {
     clis().install('codex', 'echo "Logged in using ChatGPT"')
     const { saved, store } = probeStore([harnessAccount('codex_cli', '../bad'), harnessAccount('codex_cli', 'good')])
-    const collector = startQuotaCollector(50, store)
-    await Bun.sleep(800)
-    await collector.stop()
-    const count = saved.length
-    expect(count).toBeGreaterThan(1)
+    const scheduled = new Set<() => void>()
+    const schedule = (fn: () => void): (() => void) => {
+      scheduled.add(fn)
+      return () => scheduled.delete(fn)
+    }
+    const collector = startQuotaCollector(25, store, schedule)
+    try {
+      await waitForCondition(() => scheduled.size === 1, 'first collector round scheduled')
+      expect(saved).toHaveLength(1)
+      const [nextRound] = scheduled
+      scheduled.clear()
+      nextRound?.()
+      await waitForCondition(() => scheduled.size === 1, 'second collector round scheduled')
+      expect(saved).toHaveLength(2)
+    } finally {
+      await collector.stop()
+    }
+    expect(scheduled.size).toBe(0)
+    expect(saved).toHaveLength(2)
     expect(saved.every(([id]) => id === 'good')).toBe(true)
-    await Bun.sleep(200)
-    expect(saved).toHaveLength(count)
+    await collector.stop()
+    expect(scheduled.size).toBe(0)
+    expect(saved).toHaveLength(2)
   })
 
   test('stopping interrupts a probe and does not save it', async () => {
-    clis().install('codex', 'exec sleep 60')
+    const startedMarker = markerPath('probe-started')
+    clis().install('codex', touchAndWaitScript(startedMarker, markerPath('probe-never-released')))
     const { saved, store } = probeStore([harnessAccount('codex_cli')])
     const collector = startQuotaCollector(50, store)
-    await Bun.sleep(200)
-    const startedAt = performance.now()
-    await collector.stop()
-    expect(performance.now() - startedAt).toBeLessThan(2_500)
+    try {
+      await waitForCondition(() => existsSync(startedMarker), 'probe process start')
+    } finally {
+      const startedAt = performance.now()
+      await collector.stop()
+      expect(performance.now() - startedAt).toBeLessThan(2_500)
+    }
     expect(saved).toEqual([])
   })
 
   test('stale probe guard captures startedAtMs before probing and skips invalidation after a newer login', async () => {
-    clis().install('codex', 'sleep 0.15; echo "Not logged in" >&2; exit 1')
+    const startedMarker = markerPath('stale-probe-started')
+    const releaseMarker = markerPath('stale-probe-release')
+    clis().install('codex', `${touchAndWaitScript(startedMarker, releaseMarker)}\necho "Not logged in" >&2\nexit 1`)
     const state: { authCheckedAt: Date | null; markedInvalid: boolean } = {
       authCheckedAt: null,
       markedInvalid: false
@@ -156,44 +189,38 @@ describe('quota', () => {
     }
     const beforeMs = Date.now()
     const pending = probeAccountQuota(harnessAccount('codex_cli'), { store })
-    await Bun.sleep(50)
-    // Simulate a fresh sign-in completing while the old probe is still running.
-    state.authCheckedAt = dayjs().toDate()
-    const probe = await pending
-    expect(probe.auth.state).toBe('invalid')
+    await waitForCondition(() => existsSync(startedMarker), 'stale probe launch')
+    state.authCheckedAt = dayjs(Math.max(Date.now(), beforeMs) + 5).toDate()
+    writeFileSync(releaseMarker, 'go')
+    expect((await pending).auth.state).toBe('invalid')
     expect(state.markedInvalid).toBe(false)
 
-    // Older or null authCheckedAt is eligible to be marked invalid.
+    const guardWhere = {
+      id: 'acct-1',
+      OR: [{ authCheckedAt: null }, { authCheckedAt: { lt: dayjs(beforeMs).toDate() } }]
+    }
     expect(shouldMarkInvalid(null, beforeMs)).toBe(true)
     expect(shouldMarkInvalid(dayjs(beforeMs - 1_000).toDate(), beforeMs)).toBe(true)
     expect(shouldMarkInvalid(dayjs(beforeMs + 1).toDate(), beforeMs)).toBe(false)
-    expect(probeAccountWhere('acct-1', { state: 'invalid', reason: 'not logged in' }, beforeMs)).toEqual({
-      id: 'acct-1',
-      OR: [{ authCheckedAt: null }, { authCheckedAt: { lt: dayjs(beforeMs).toDate() } }]
-    })
+    expect(probeAccountWhere('acct-1', { state: 'invalid', reason: 'not logged in' }, beforeMs)).toEqual(guardWhere)
+    expect(probeAccountWhere('acct-1', { state: 'live' }, beforeMs)).toEqual(guardWhere)
+    expect(probeAccountWhere('acct-1', { state: 'present' }, beforeMs)).toEqual({ id: 'acct-1' })
+    expect(probeAccountWhere('acct-1', { state: 'unknown', reason: 'timeout' }, beforeMs)).toEqual({ id: 'acct-1' })
   })
 })
 
 describe('login', () => {
-  const CODEX_OUTPUT = [
-    'Welcome to Codex [v\u001b[90m0.180.0\u001b[0m]',
-    '1. Open this link in your browser and sign in to your account',
-    '   \u001b[94mhttps://auth.openai.com/codex/device\u001b[0m',
-    '2. Enter this one-time code \u001b[90m(expires in 15 minutes)\u001b[0m',
-    '   \u001b[94mABCD-EF234\u001b[0m'
-  ]
-
   test('reads the link and the code out of the coloured output', () => {
-    expect(parseLoginOutput('codex_cli', CODEX_OUTPUT.join('\n'))).toEqual({
+    expect(parseLoginOutput('codex_cli', CODEX_LOGIN_OUTPUT.join('\n'))).toEqual({
       url: 'https://auth.openai.com/codex/device',
       userCode: 'ABCD-EF234',
       needsCode: false
     })
-    expect(parseLoginOutput('codex_cli', CODEX_OUTPUT.slice(0, 3).join('\n'))).toBeUndefined()
+    expect(parseLoginOutput('codex_cli', CODEX_LOGIN_OUTPUT.slice(0, 3).join('\n'))).toBeUndefined()
   })
 
   test('codex: shows the code, then retains succeeded outcome in getLoginSession', async () => {
-    clis().install('codex', `cat <<'FIXTURE'\n${CODEX_OUTPUT.join('\n')}\nFIXTURE\nsleep 0.2`)
+    const releaseMarker = installCodexDeviceScript('codex-1-release')
     const store = credentialStore()
     expect(getLoginSession('acct-missing')).toBeNull()
     const session = await startHeadlessLogin('codex_cli', 'acct-codex-1', store)
@@ -205,14 +232,11 @@ describe('login', () => {
       instructions: { url: 'https://auth.openai.com/codex/device', userCode: 'ABCD-EF234', needsCode: false }
     })
     expect(await rejection(submitLoginCode('acct-codex-1', 'x'))).toMatchObject({ code: 'invalid_request' })
+    writeFileSync(releaseMarker, 'done')
     expect(await session.outcome).toEqual({ status: 'signed-in' })
     expect(store.saved).toEqual([['acct-codex-1', { authStatus: 'live' }]])
     const retained = getLoginSession('acct-codex-1')
-    expect(retained).toMatchObject({
-      accountId: 'acct-codex-1',
-      vendor: 'codex_cli',
-      status: 'succeeded'
-    })
+    expect(retained).toMatchObject({ accountId: 'acct-codex-1', vendor: 'codex_cli', status: 'succeeded' })
     expect(retained?.completedAtMs).toBeNumber()
     expect(retained).not.toHaveProperty('submitCode')
     expect(retained).not.toHaveProperty('cancel')
@@ -220,16 +244,26 @@ describe('login', () => {
   })
 
   test('prevents duplicate CLI spawns on concurrent startHeadlessLogin calls', async () => {
+    const startedMarker = markerPath('race-started')
+    const printMarker = markerPath('race-print')
+    const exitMarker = markerPath('race-exit')
     clis().install(
       'codex',
-      `echo $$ >> "$CODEX_HOME/spawns"\nsleep 0.1\ncat <<'FIXTURE'\n${CODEX_OUTPUT.join('\n')}\nFIXTURE\nsleep 0.2`
+      [
+        'echo $$ >> "$CODEX_HOME/spawns"',
+        touchAndWaitScript(startedMarker, printMarker),
+        `cat <<'FIXTURE'\n${CODEX_LOGIN_OUTPUT.join('\n')}\nFIXTURE`,
+        waitForMarkerScript(exitMarker)
+      ].join('\n')
     )
     const store = credentialStore()
-    const [first, second] = await Promise.all([
-      startHeadlessLogin('codex_cli', 'acct-race', store),
-      startHeadlessLogin('codex_cli', 'acct-race', store)
-    ])
+    const firstPromise = startHeadlessLogin('codex_cli', 'acct-race', store)
+    const secondPromise = startHeadlessLogin('codex_cli', 'acct-race', store)
+    await waitForCondition(() => existsSync(startedMarker), 'race CLI launch')
+    writeFileSync(printMarker, 'go')
+    const [first, second] = await Promise.all([firstPromise, secondPromise])
     expect(first).toBe(second)
+    writeFileSync(exitMarker, 'done')
     expect(await first.outcome).toEqual({ status: 'signed-in' })
     const spawns = readFileSync(path.join(accountDirFor('codex_cli', 'acct-race'), 'spawns'), 'utf8')
       .trim()
@@ -266,7 +300,7 @@ describe('login', () => {
   })
 
   test('cancelLoginSession cancels an active login and retains cancelled status', async () => {
-    clis().install('codex', `cat <<'FIXTURE'\n${CODEX_OUTPUT.join('\n')}\nFIXTURE\nexec sleep 60`)
+    installCodexDeviceScript('cancel-never-released')
     const store = credentialStore()
     const session = await startHeadlessLogin('codex_cli', 'acct-cancel', store)
     expect(cancelLoginSession('acct-cancel')).toBe(true)
@@ -296,14 +330,10 @@ describe('login', () => {
       await rejection(
         saveCredentialFile('claude_cli', 'acct-1', '.credentials.json', JSON.stringify({ nope: 1 }), store)
       )
-    ).toMatchObject({
-      code: 'invalid_request'
-    })
+    ).toMatchObject({ code: 'invalid_request' })
     expect(
       await rejection(saveCredentialFile('codex_cli', 'acct-1', '../evil.json', JSON.stringify(content), store))
-    ).toMatchObject({
-      code: 'invalid_request'
-    })
+    ).toMatchObject({ code: 'invalid_request' })
     expect(existsSync(accountDirFor('claude_cli', 'acct-1'))).toBe(false)
   })
 
@@ -325,7 +355,7 @@ describe('login', () => {
     writeFileSync(path.join(targetDir, 'auth.json'), '{}')
     writeFileSync(path.join(siblingDir, 'auth.json'), '{}')
 
-    clis().install('codex', `cat <<'FIXTURE'\n${CODEX_OUTPUT.join('\n')}\nFIXTURE\nexec sleep 60`)
+    installCodexDeviceScript('remove-never-released')
     const session = await startHeadlessLogin('codex_cli', 'acct-remove', credentialStore())
 
     await removeAccountDirectory('codex_cli', 'acct-remove')
@@ -344,14 +374,14 @@ describe('login', () => {
     process.env.RIALTO_MASTER_KEY = Buffer.alloc(32, 7).toString('base64')
     const store = credentialStore()
     try {
-      await saveClaudeToken('acct-1', ' sk-ant-oat01-abc_DEF\n', store)
+      await saveClaudeToken('acct-1', ` ${sk('ant', 'oat01', 'abc_DEF')}\n`, store)
     } finally {
       if (before === undefined) delete process.env.RIALTO_MASTER_KEY
       else process.env.RIALTO_MASTER_KEY = before
     }
     expect(store.saved[0][1].secretEnc).toBeString()
-    expect(JSON.stringify(store.saved)).not.toContain('sk-ant')
-    expect(await rejection(saveClaudeToken('acct-1', 'sk-ant-api03-x', store))).toMatchObject({
+    expect(JSON.stringify(store.saved)).not.toContain(sk('ant'))
+    expect(await rejection(saveClaudeToken('acct-1', sk('ant', 'api03', 'x'), store))).toMatchObject({
       code: 'invalid_request'
     })
   })

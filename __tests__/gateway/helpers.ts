@@ -33,6 +33,7 @@ export const account = (id: string, vendor: Vendor, overrides: Partial<Account> 
   consecutiveFailures: 0,
   quotaJson: null,
   quotaUpdatedAt: null,
+  version: 0,
   createdAt: EPOCH,
   updatedAt: EPOCH,
   ...overrides
@@ -52,6 +53,7 @@ export const route = (
   supportsTools: true,
   inputPer1M: null,
   outputPer1M: null,
+  version: 0,
   createdAt: EPOCH,
   updatedAt: EPOCH,
   ...overrides,
@@ -80,9 +82,11 @@ interface GatewayOptions {
   routes: RouteWithTargets[]
   token?: Partial<ClientToken>
   deps?: Partial<GatewayDeps>
+  keepAliveMs?: number
+  graceMs?: number
 }
 
-export const createGateway = ({ accounts, routes, token, deps }: GatewayOptions) => {
+export const createGateway = ({ accounts, routes, token, deps, keepAliveMs, graceMs }: GatewayOptions) => {
   const logs: RequestLogEntry[] = []
   const recorded: { tokenId: string; tokens: number }[] = []
   const rows = new Map(accounts.map((row) => [row.id, row]))
@@ -116,8 +120,8 @@ export const createGateway = ({ accounts, routes, token, deps }: GatewayOptions)
     c.set('accessToken', { ...TOKEN, ...token })
     await next()
   })
-  app.route('/v1', createV1Routes(all))
-  app.route('/v1beta', createV1BetaRoutes(all))
+  app.route('/v1', createV1Routes({ ...all, keepAliveMs, graceMs }))
+  app.route('/v1beta', createV1BetaRoutes({ ...all, keepAliveMs, graceMs }))
   const post = async (path: string, body: unknown, init: RequestInit = {}): Promise<Response> =>
     app.request(path, {
       method: 'POST',

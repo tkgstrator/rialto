@@ -1,3 +1,6 @@
+> [!WARNING]
+> Archived v3 documentation — this migration guide targets v3 and does not apply to Rialto v4, which cannot upgrade a v3 database. See [README.md](../../README.md) for current v4 documentation.
+
 # v3 移行ガイド（Claude Code Router → Rialto）
 
 「Claude Code Router」から **Rialto** へのリネームで、ホームディレクトリ・環境変数・

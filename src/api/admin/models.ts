@@ -6,24 +6,16 @@
  */
 import { Hono } from 'hono'
 import { z } from 'zod'
-import { bareModelName } from '@/core/auth'
 import { GatewayError } from '@/core/ir'
+import { bareModelName } from '@/core/model-name'
+import { VENDORS } from '@/core/vendors'
 import { getPrismaClient } from '@/db/client'
-import type { ModelRoute, ModelRouteTarget, Prisma, Vendor } from '@/generated/prisma/client'
-import { type AdminAccountStore, PrioritySchema } from './accounts'
-import { found, parseBody } from './tokens'
+import type { ModelRoute, ModelRouteTarget, Prisma } from '@/generated/prisma/client'
+import { PrioritySchema } from './account-schemas'
+import type { AdminAccountStore } from './accounts'
+import { ExpectedVersionSchema, found, isUniqueViolation, parseBody, unlessStale } from './tokens'
 
 // --------------------------------------------------------------- schemas
-
-const VENDORS = [
-  'anthropic',
-  'openai',
-  'gemini',
-  'openai_compat',
-  'claude_cli',
-  'codex_cli',
-  'agy_cli'
-] as const satisfies readonly Vendor[]
 
 const ModelNameSchema = z.string().trim().nonempty().max(200)
 const CanonicalModelNameSchema = ModelNameSchema.transform(bareModelName)
@@ -66,7 +58,7 @@ const RouteCreateSchema = RouteFieldsSchema.extend({
   outputPer1M: PriceSchema.default(null)
 })
 
-const RoutePatchSchema = RouteFieldsSchema.partial()
+const RoutePatchSchema = RouteFieldsSchema.partial().extend({ expectedVersion: ExpectedVersionSchema })
 
 export type ModelCreateInput = z.input<typeof RouteCreateSchema>
 export type ModelPatchInput = z.input<typeof RoutePatchSchema>
@@ -84,10 +76,14 @@ type RouteData = z.output<typeof RouteCreateSchema>
 export interface ModelRouteStore {
   list: () => Promise<RouteRecord[]>
   find: (id: string) => Promise<RouteRecord | null>
+  findByName: (modelName: string) => Promise<RouteRecord | null>
   create: (data: RouteData) => Promise<RouteRecord>
-  update: (id: string, data: Partial<RouteData>) => Promise<RouteRecord>
+  /** Null when the route is no longer at `expectedVersion`. */
+  update: (id: string, data: Partial<RouteData>, expectedVersion: number) => Promise<RouteRecord | null>
   remove: (id: string) => Promise<boolean>
 }
+
+export type AccountLookup = Pick<AdminAccountStore, 'findMany'>
 
 const withTargets = {
   targets: { orderBy: [{ priority: 'asc' }, { vendor: 'asc' }, { upstreamModel: 'asc' }] }
@@ -101,13 +97,29 @@ const replaceTargets = (targets: TargetData[] | undefined) =>
 export const prismaModelRouteStore: ModelRouteStore = {
   list: () => getPrismaClient().modelRoute.findMany({ include: withTargets, orderBy: { modelName: 'asc' } }),
   find: (id) => getPrismaClient().modelRoute.findUnique({ where: { id }, include: withTargets }),
+  findByName: (modelName) => {
+    const canonical = bareModelName(modelName)
+    return getPrismaClient().modelRoute.findFirst({
+      where: { modelName: { in: [canonical, `models/${canonical}`] } },
+      include: withTargets
+    })
+  },
   create: ({ targets, ...data }) =>
     getPrismaClient().modelRoute.create({ data: { ...data, targets: { create: targets } }, include: withTargets }),
-  update: (id, { targets, ...data }) =>
-    getPrismaClient().modelRoute.update({
-      where: { id },
-      data: { ...data, ...replaceTargets(targets) },
-      include: withTargets
+  update: (id, { targets, ...data }, expectedVersion) =>
+    getPrismaClient().$transaction(async (tx) => {
+      // First, and on its own: this locks the row, so that a concurrent edit
+      // waits here and then finds the version gone, before it touches a target.
+      const { count } = await tx.modelRoute.updateMany({
+        where: { id, version: expectedVersion },
+        data: { version: { increment: 1 } }
+      })
+      if (count === 0) return null
+      return tx.modelRoute.update({
+        where: { id },
+        data: { ...data, ...replaceTargets(targets) },
+        include: withTargets
+      })
     }),
   remove: async (id) => (await getPrismaClient().modelRoute.deleteMany({ where: { id } })).count > 0
 }
@@ -122,6 +134,7 @@ const toRouteView = (route: RouteRecord) => ({
   supportsTools: route.supportsTools,
   inputPer1M: route.inputPer1M,
   outputPer1M: route.outputPer1M,
+  version: route.version,
   targets: [...route.targets]
     .sort((a, b) => a.priority - b.priority)
     .map((target) => ({
@@ -140,30 +153,35 @@ const toRouteView = (route: RouteRecord) => ({
  * is gone, so that such a route can still be edited.
  */
 const assertPinsMatch = async (
-  accounts: Pick<AdminAccountStore, 'find'>,
+  accounts: AccountLookup,
   targets: TargetData[],
   existing: RouteRecord['targets']
 ): Promise<void> => {
   const kept = new Set(existing.map((target) => JSON.stringify([target.vendor, target.accountId])))
-  for (const { vendor, accountId } of targets) {
-    if (accountId === null || kept.has(JSON.stringify([vendor, accountId]))) continue
-    const account = await accounts.find(accountId)
-    if (account === null || account.vendor !== vendor) {
+  const pinsToCheck = targets.filter(
+    (target): target is TargetData & { accountId: string } =>
+      target.accountId !== null && !kept.has(JSON.stringify([target.vendor, target.accountId]))
+  )
+  if (pinsToCheck.length === 0) return
+  const uniqueIds = [...new Set(pinsToCheck.map((target) => target.accountId))]
+  const foundAccounts = await accounts.findMany(uniqueIds)
+  const byId = new Map(foundAccounts.map((account) => [account.id, account]))
+  for (const { vendor, accountId } of pinsToCheck) {
+    const account = byId.get(accountId)
+    if (account === undefined || account.vendor !== vendor) {
       throw new GatewayError('invalid_request', `targets: no ${vendor} account with id ${accountId}`)
     }
   }
 }
 
-const isUniqueViolation = (error: unknown): boolean =>
-  typeof error === 'object' && error !== null && 'code' in error && error.code === 'P2002'
-
 const assertUniqueModelName = async (store: ModelRouteStore, modelName: string, excludeId?: string): Promise<void> => {
-  const routes = await store.list()
-  const conflict = routes.some((route) => route.id !== excludeId && bareModelName(route.modelName) === modelName)
-  if (conflict) throw new GatewayError('conflict', 'That model name is already in use.')
+  const existing = await store.findByName(modelName)
+  if (existing !== null && existing.id !== excludeId) {
+    throw new GatewayError('conflict', 'That model name is already in use.')
+  }
 }
 
-export const createModelRoutes = (store: ModelRouteStore, accounts: Pick<AdminAccountStore, 'find'>): Hono => {
+export const createModelRoutes = (store: ModelRouteStore, accounts: AccountLookup): Hono => {
   const app = new Hono()
 
   app.get('/', async (c) => c.json({ models: (await store.list()).map(toRouteView) }))
@@ -181,13 +199,13 @@ export const createModelRoutes = (store: ModelRouteStore, accounts: Pick<AdminAc
   })
 
   app.patch('/:id', async (c) => {
-    const patch = await parseBody(c, RoutePatchSchema)
+    const { expectedVersion, ...patch } = await parseBody(c, RoutePatchSchema)
     const id = c.req.param('id')
     const existing = found(await store.find(id), 'model route')
     if (patch.targets !== undefined) await assertPinsMatch(accounts, patch.targets, existing.targets)
     if (patch.modelName !== undefined) await assertUniqueModelName(store, patch.modelName, id)
     try {
-      return c.json({ model: toRouteView(await store.update(id, patch)) })
+      return c.json({ model: toRouteView(unlessStale(await store.update(id, patch, expectedVersion), 'Model route')) })
     } catch (error) {
       if (isUniqueViolation(error)) throw new GatewayError('conflict', 'That model name is already in use.')
       throw error

@@ -91,8 +91,9 @@ const retryAfterOf = (error: Record<string, unknown>, nowMs: number): number | u
   return Number.isFinite(seconds) ? nonNegative(seconds * 1000) : nonNegative(dayjs(raw).valueOf() - nowMs)
 }
 
-const BAD_REQUEST_AUTH = /api key not valid|invalid_api_key|account is not active/i
-const BAD_REQUEST_QUOTA = /credit balance is too low|billing hard limit/i
+// Some vendors report bad keys or exhausted credit as HTTP 400.
+const BAD_REQUEST_AUTH = /api key not valid|api_key_invalid|invalid_api_key|invalid api key|account is not active/i
+const BAD_REQUEST_QUOTA = /credit balance is too low|insufficient_quota|insufficient credit|billing hard limit/i
 
 const textOf = (value: unknown, depth = 2): string[] => {
   if (typeof value === 'string') return [value]

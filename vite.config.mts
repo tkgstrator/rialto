@@ -4,14 +4,55 @@ import mockDiff from '@qtmleap/vite-plugin-mock-diff'
 import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
-import { viteSingleFile } from 'vite-plugin-singlefile'
+
+const vendorChunkOf = (id: string): string | undefined => {
+  if (!id.includes('node_modules')) return undefined
+  if (
+    id.includes('/node_modules/react/') ||
+    id.includes('/node_modules/react-dom/') ||
+    id.includes('/node_modules/react-router') ||
+    id.includes('/node_modules/scheduler/')
+  ) {
+    return 'react-vendor'
+  }
+  if (
+    id.includes('/node_modules/recharts/') ||
+    id.includes('/node_modules/d3-') ||
+    id.includes('/node_modules/victory-vendor/') ||
+    id.includes('/node_modules/decimal.js-light/') ||
+    id.includes('/node_modules/eventemitter3/') ||
+    id.includes('/node_modules/lodash')
+  ) {
+    return 'recharts'
+  }
+  if (
+    id.includes('/node_modules/@radix-ui/') ||
+    id.includes('/node_modules/radix-ui/') ||
+    id.includes('/node_modules/cmdk/') ||
+    id.includes('/node_modules/sonner/') ||
+    id.includes('/node_modules/next-themes/')
+  ) {
+    return 'radix'
+  }
+  if (id.includes('/node_modules/lucide-react/')) {
+    return 'icons'
+  }
+  return undefined
+}
 
 export default defineConfig({
-  base: './',
+  base: '/',
   server: {
     port: 3457,
     host: true,
     allowedHosts: true
+  },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks: vendorChunkOf
+      }
+    }
   },
   resolve: {
     alias: [{ find: '@', replacement: resolve(import.meta.dirname, './src') }],
@@ -34,13 +75,12 @@ export default defineConfig({
     mockDiff(),
     react(),
     tailwindcss(),
-    viteSingleFile(),
     devServer({
       entry: './src/index.ts',
-      // Hono owns /api/*, /v1/*, /v1beta/* and /health. Every other path
+      // Hono owns /api/*, /v1/*, /v1beta/*, /health and /ready. Every other path
       // (the SPA, Vite's module shims, static assets) goes through Vite.
       // A backend path missing here is answered with the SPA's HTML.
-      exclude: [/^(?!\/api\/|\/v1\/|\/v1beta\/|\/health(?:\?|$)).*$/]
+      exclude: [/^(?!\/api\/|\/v1\/|\/v1beta\/|\/(?:health|ready)(?:\?|$)).*$/]
     })
   ]
 })

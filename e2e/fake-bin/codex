@@ -1,0 +1,54 @@
+#!/bin/sh
+set -eu
+
+if [ "${1:-}" = "--version" ]; then
+  echo "codex-cli 0.999.0-e2e-fake"
+  exit 0
+fi
+
+if [ "${1:-}" = "login" ] && [ "${2:-}" = "status" ]; then
+  if [ -n "${CODEX_HOME:-}" ] && [ -f "$CODEX_HOME/e2e-signed-in" ]; then
+    echo "Logged in using ChatGPT"
+    exit 0
+  fi
+  echo "Not logged in" >&2
+  exit 1
+fi
+
+if [ "${1:-}" = "login" ] && [ "${2:-}" = "--device-auth" ]; then
+  trap 'exit 143' TERM INT
+  cat <<'EOF'
+Welcome to Codex [v0.999.0-e2e-fake]
+1. Open this link in your browser and sign in to your account
+   https://fake.e2e.invalid/codex/device
+2. Enter this one-time code (expires in 15 minutes)
+   FAKE-E2ECODE
+EOF
+  if [ -n "${CODEX_HOME:-}" ]; then
+    mkdir -p "$CODEX_HOME"
+    : > "$CODEX_HOME/e2e-started"
+    RELEASE_FILE="$CODEX_HOME/e2e-release"
+    WAIT_COUNT=0
+    MAX_WAITS=600
+    until [ -f "$RELEASE_FILE" ]; do
+      WAIT_COUNT=$((WAIT_COUNT + 1))
+      if [ "$WAIT_COUNT" -ge "$MAX_WAITS" ]; then
+        echo "Fake device authorization timed out" >&2
+        exit 124
+      fi
+      sleep 0.05
+    done
+    OUTCOME="$(cat "$RELEASE_FILE")"
+    rm -f "$RELEASE_FILE"
+    if [ "$OUTCOME" = "fail" ]; then
+      echo "Fake device authorization denied" >&2
+      exit 1
+    fi
+    : > "$CODEX_HOME/e2e-signed-in"
+    exit 0
+  fi
+  exit 1
+fi
+
+echo "Unsupported fake codex args: $*" >&2
+exit 1

@@ -1,77 +1,44 @@
 # CI change scope classifier
 
-`.github/workflows/ci-change-scope.yaml` is a reusable workflow
-(`workflow_call`) that decides whether a change is documentation-only so callers
-can skip heavy test/build jobs. It is dependency-free: no checkout, secrets,
-nested concurrency or network access beyond read-only GitHub REST calls through
-`actions/github-script@v7`. The classifier is inline JavaScript so the same file
-can be copied byte-for-byte across repositories.
+A documentation-only change skips the heavy jobs. The classifier is an inline shell step, the
+`change-scope` job, in two workflows:
 
-## Contract
-
-Inputs (all strings/booleans, passed as literals by the caller):
-
-| Input | Default | Meaning |
+| Workflow | Runs on | What a documentation-only result skips |
 | --- | --- | --- |
-| `doc-paths` | `[]` | JSON array of exact documentation paths (`.md` or `LICENSE`). |
-| `doc-prefixes` | `[]` | JSON array of directory prefixes with a trailing slash. Only `*.md` files beneath them qualify. |
-| `runner` | `"ubuntu-latest"` | JSON Linux runner label or array of labels. |
-| `force-heavy` | `false` | When `true`, always report `docs_only=false` (release, manual and closed-event callers). |
+| `.github/workflows/integration.yaml` | pull requests, pushes to `develop` and `master`, manual runs | Biome Check, Type Check, Test, DB Integration, E2E |
+| `.github/workflows/deployment.yaml` | pushes to `develop` (the job does not run on `master`) | Verify, Verify DB Integration, Verify E2E, Smoke Test Image, Build and Push |
 
-Outputs: `docs_only` (`"true"`/`"false"`) and `reason` (short text).
-Permissions: `contents: read` only, including nested release callers.
+It reports one output, `code_changed`, and writes the reason to the job summary.
 
 ## Decision rules
 
-`docs_only=true` requires every changed file to be `added` or `modified`, to
-have a plain relative name, and to match the allowlist. Everything else is
-`false`, with the reason recorded:
+`code_changed=false` requires every changed file to have been added or modified and to appear,
+by its exact path, in `DOC_PATHS`. Everything else is `true`:
 
-- Events other than `pull_request` (`opened`, `synchronize`, `reopened`,
-  `ready_for_review`) and branch `push` are always heavy: manual, schedule,
-  release, `merge_group`, tags and unknown events.
-- Pull requests: compare the immutable event base/head SHAs, without mutable PR
-  endpoints. The event changed-file count must be 1..299 and match the complete
-  comparison (fewer than 300 files, at most 100 fully listed commits). Larger or
-  mismatched comparisons run heavy checks. Later branch updates cannot change
-  the classification of that snapshot. Merge decisions must still check the
-  latest head and required statuses under the repository's branch protection.
-- Pushes: not forced, non-zero before/after, `refs/heads/` only; the compare must
-  be `ahead`, its base and merge base must equal `before`, `total_commits` is
-  1..100 and equals the listed commits whose last SHA is `after`, and the file
-  list must be 1..99 entries (a conservative budget below the API's separate
-  300-file comparison limit; `per_page` limits commits, not files).
-  GitHub documents the separate first-page file limit in
-  [Compare two commits](https://docs.github.com/en/rest/commits/commits#compare-two-commits).
-- Renames, removals, copies and unknown statuses are heavy.
-- Paths with traversal, absolute or backslash forms, whitespace, control or
-  shell-special characters are heavy.
-- Allowlist inputs that are malformed, empty, or that touch `.github`,
-  `.devcontainer`, source, tests, resources, dependency, build, signing or other
-  denied directories are rejected (heavy). Inputs cannot override the denylist.
-  Markdown is never allowed extension-wide.
-- Any API error, parse error or incomplete diff yields `false`. There is no
-  `continue-on-error`; failures to write the job summary only warn and never
-  change the result. Summary file names are written as code blocks, capped at 200.
+- Any event other than `pull_request` (`integration.yaml` only) or `push`.
+- A forced push.
+- A push for which the last successful run of the same workflow on the branch cannot be found,
+  or is not an ancestor of the pushed commit.
+- A failed or empty diff.
+- A deleted file, a type change, or any other status. Renames are compared as a delete and an add.
+- A path that is not listed. There are no globs or directory prefixes.
 
-## Caller guidance
+A pull request is compared as `base...head`. A push is compared from the last **successful** run,
+not from `github.event.before`: a newer push replaces a run that has not finished, so a
+documentation push would otherwise hide the code push before it.
 
-Keep the required status check names stable and let a docs-only result skip the
-heavy steps inside them (or report success from a light job with the same name).
-A docs-only exemption means the tests were **not executed**; it does not mean
-they passed. Keep lightweight checks (lint, link/format checks, commit lint)
-running. When the scope is unknown, run the heavy checks. Pass `force-heavy`
-for release or manual gates. Define the allowlist per repository after
-confirming which directories are human-only documentation.
+A job that depends on `change-scope` also runs when that job fails.
 
-## Tests
+## The allowlist
 
-The canonical test suite is maintained in `qtmleap/devcontainers`; copied
-workflows do not require a duplicate test file. From that repository root:
+`DOC_PATHS` lists documentation that neither the product nor a test reads. Each workflow holds its
+own copy, so change both together. A new document runs the heavy jobs until it is added.
 
-```sh
-node --test scripts/tests/test-ci-change-scope.mjs
-```
+## Required checks
 
-The tests extract the inline script from the YAML and execute it with fake
-`github`, `context` and `core` objects (no network, no YAML dependency).
+Branch protection of `develop` requires `Biome Check`, `Build`, `Commit Lint`, `Test` and
+`Type Check` by name. A job skipped by its `if` satisfies it. `Build` runs always and fails unless
+each job it needs passed, or was skipped for a legitimate reason.
+
+A skip means the checks were **not executed**, not that they passed. Commit Lint and, for pull
+requests into `master`, PR Base Guard run either way.

@@ -49,6 +49,7 @@ captures/
 # directory (live credentials) and legacy v3 config envelope here.
 # Never commit them (also excluded from the image via .dockerignore).
 rialto-data/
+rialto-data.tar
 rialto-config/
 # Pre-rename name of the same host directory.
 ccr-config/
@@ -63,6 +64,8 @@ ccr-auth/
 # chrome-devtools save into the cwd). Never commit these.
 /*.png
 .playwright-mcp/
+playwright-report/
+test-results/
 screenshots/
 logs/
 

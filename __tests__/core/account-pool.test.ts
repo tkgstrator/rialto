@@ -25,6 +25,7 @@ const account = (id: string, overrides: Partial<Account> = {}): Account => ({
   consecutiveFailures: 0,
   quotaJson: null,
   quotaUpdatedAt: null,
+  version: 0,
   createdAt: at(0),
   updatedAt: at(0),
   ...overrides
@@ -342,9 +343,13 @@ describe('error classification', () => {
   test.each([
     ['API key not valid. Please pass a valid API key.', 'auth'],
     ['Error: invalid_api_key', 'auth'],
+    ['API_KEY_INVALID', 'auth'],
+    ['Invalid API key', 'auth'],
     ['This account is not active', 'auth'],
     ['Your credit balance is too low to access the Anthropic API', 'rate_limit'],
-    ['Billing hard limit has been reached', 'rate_limit']
+    ['Billing hard limit has been reached', 'rate_limit'],
+    ['insufficient_quota', 'rate_limit'],
+    ['Insufficient credit', 'rate_limit']
   ] as const)('HTTP 400 account failure %p is classified as %s and retryable', (message, kind) => {
     const err = apiError(400, {}, {}, message)
     expect(classifyAccountError(err)).toMatchObject({ kind, status: 400 })
