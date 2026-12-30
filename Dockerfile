@@ -16,7 +16,7 @@
 # Downloads only, nothing for the target platform is executed, so it runs on
 # the build machine's own platform and needs no emulation. It copies nothing
 # from the source tree either: the layer is reused until a version changes.
-FROM --platform=$BUILDPLATFORM oven/bun:1.4.5 AS harnesses
+FROM --platform=$BUILDPLATFORM oven/bun:1.5.0 AS harnesses
 ARG TARGETARCH
 # The flags in src/gateway/harnesses/ were checked against these. Keep Codex
 # in step with @openai/codex in package.json.
@@ -87,7 +87,7 @@ EOF
 RUN bun /tmp/fetch.ts && find . -maxdepth 3 | sort
 
 # ---------- builder ----------------------------------------------------
-FROM oven/bun:1.4.5 AS builder
+FROM oven/bun:1.5.0 AS builder
 WORKDIR /app
 
 # Order matters: prisma.config.ts + src/prisma/schema.prisma must be in
@@ -118,7 +118,7 @@ RUN bunx prisma generate
 RUN bun run build
 
 # ---------- runtime ----------------------------------------------------
-FROM oven/bun:1.4.5
+FROM oven/bun:1.5.0
 WORKDIR /app
 
 # agy is a Go program and trusts only the system's CA certificates, which
