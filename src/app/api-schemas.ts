@@ -4,6 +4,9 @@
 import { z } from 'zod'
 import { VENDORS } from '@/core/vendors'
 
+// Disable Zod v4's JIT eval probe before defining browser schemas so strict CSP emits zero violations.
+z.config({ jitless: true })
+
 // May be empty: an upstream's error message is stored as it came.
 const text = z.string().max(1_000_000)
 const id = z.string().nonempty()
