@@ -11,6 +11,7 @@ import { logger } from '@/logger'
 import { harnessError, parseJsonLine, redactDetail } from './events'
 import { type HarnessCommandResult, prepareAccount, runHarnessCommand } from './runner'
 import { type HarnessAccount, type HarnessVendor, harnessVendorOf } from './types'
+import { vendorRefusal } from './vendor-gate'
 
 const PROBE_TIMEOUT_MS = 30_000
 const DEFAULT_INTERVAL_MS = 5 * 60_000
@@ -218,7 +219,8 @@ export const startQuotaCollector = (
   const { signal } = shutdown
 
   const probeOne = async (account: HarnessAccount): Promise<void> => {
-    if (signal.aborted) return
+    // Not an account to warn about every few minutes: it is off on purpose.
+    if (signal.aborted || vendorRefusal(account.vendor) !== null) return
     try {
       const { auth } = await probeAccountQuota(account, { store, signal })
       if (auth.state === 'unknown' && !signal.aborted) {

@@ -57,6 +57,8 @@ jobs:
             AGENTS.md
             CLAUDE.md
             LICENSE
+            CHANGELOG.md
+            SECURITY.md
             README.md
             README_ja.md
             README_zh.md

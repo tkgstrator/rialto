@@ -31,10 +31,7 @@ export interface ImageExecutorArgs {
 
 export type ImageExecutor = (args: ImageExecutorArgs) => Promise<CanonicalImageResponse>
 
-export interface PartialImageResult {
-  images: CanonicalImage[]
-  usage: CanonicalUsage
-}
+export type PartialImageResult = Pick<CanonicalImageResponse, 'images' | 'usage' | 'isUsageComplete'>
 
 /**
  * Carried out of a parallel batch so failover only regenerates what failed.
@@ -42,10 +39,12 @@ export interface PartialImageResult {
  */
 export class PartialImageError extends BilledError {
   readonly images: CanonicalImage[]
+  readonly isUsageComplete: boolean
 
-  constructor(error: GatewayError, { images, usage }: PartialImageResult) {
+  constructor(error: GatewayError, { images, usage, isUsageComplete }: PartialImageResult) {
     super(error, usage)
     this.images = images
+    this.isUsageComplete = isUsageComplete
   }
 }
 
@@ -59,6 +58,10 @@ const NO_USAGE: CanonicalUsage = {
   cacheWriteTokens: 0,
   reasoningTokens: 0
 }
+
+/** No prompt and no image takes 0 tokens, so a 0 means that nobody counted. */
+const isMeasured = ({ inputTokens, cacheReadTokens, outputTokens }: CanonicalUsage): boolean =>
+  inputTokens + cacheReadTokens > 0 && outputTokens > 0
 
 const countOf = (value: number | undefined): number => (value === undefined ? 0 : value)
 
@@ -129,6 +132,14 @@ const openaiImages = async ({ account, upstreamModel, request, signal }: ImageEx
   )
 }
 
+// Compatible servers leave out the counts, or send null for them, whatever
+// the SDK's types say.
+const CountSchema = z.number().nonnegative().catch(0)
+const OpenAIUsageSchema = z
+  .object({ input_tokens: CountSchema, output_tokens: CountSchema })
+  .catch({ input_tokens: 0, output_tokens: 0 })
+  .transform(({ input_tokens: inputTokens, output_tokens: outputTokens }) => ({ inputTokens, outputTokens }))
+
 const withOpenAI = async (args: ImageExecutorArgs): Promise<CanonicalImageResponse> => {
   const { data, usage, output_format: format, created } = await openaiImages(args)
   const mediaType = `image/${format === undefined ? 'png' : format}`
@@ -138,14 +149,14 @@ const withOpenAI = async (args: ImageExecutorArgs): Promise<CanonicalImageRespon
     return image.url === undefined ? [] : [{ ...common, type: 'url', url: image.url }]
   })
   if (images.length === 0) throw noImage('')
+  const counts = OpenAIUsageSchema.safeParse(usage)
+  const counted = { ...NO_USAGE, ...counts.data }
   return {
     model: args.upstreamModel,
     createdAtMs: created * 1000,
     images,
-    usage:
-      usage === undefined
-        ? NO_USAGE
-        : { ...NO_USAGE, inputTokens: usage.input_tokens, outputTokens: usage.output_tokens }
+    usage: counted,
+    isUsageComplete: isMeasured(counted)
   }
 }
 
@@ -250,15 +261,17 @@ const withGeminiImage = async ({ account, upstreamModel, request, signal }: Imag
     base64Image({ imageBytes: inlineData?.data, mimeType: inlineData?.mimeType })
   )
   const usage = geminiUsage(responses)
+  const isUsageComplete = responses.every((response) => isMeasured(geminiUsage([response])))
+  const answer = { model: upstreamModel, createdAtMs: dayjs().valueOf(), usage, isUsageComplete }
   if (failures.length > 0) {
     if (images.length >= request.n) {
-      return { model: upstreamModel, createdAtMs: dayjs().valueOf(), images: images.slice(0, request.n), usage }
+      return { ...answer, images: images.slice(0, request.n) }
     }
     // Nothing to keep, perhaps, but a call that succeeded was still billed.
     if (images.length > 0 || totalTokens(usage) > 0) {
       throw new PartialImageError(
         new GatewayError('upstream_error', 'Partial image batch failed.', { cause: failures[0] }),
-        { images, usage }
+        { images, usage, isUsageComplete }
       )
     }
     throw failures[0]
@@ -266,9 +279,9 @@ const withGeminiImage = async ({ account, upstreamModel, request, signal }: Imag
   // When it declines, the model says why in words.
   if (images.length === 0) {
     const words = parts.map(({ text }) => (text === undefined ? '' : text)).join(' ')
-    throw new PartialImageError(noImage(words), { images, usage })
+    throw new PartialImageError(noImage(words), { images, usage, isUsageComplete })
   }
-  return { model: upstreamModel, createdAtMs: dayjs().valueOf(), images, usage }
+  return { ...answer, images }
 }
 
 const generateWith = (args: ImageExecutorArgs): Promise<CanonicalImageResponse> => {

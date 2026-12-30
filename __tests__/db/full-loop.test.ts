@@ -272,7 +272,8 @@ describe.skipIf(testDatabaseUrl === undefined)('PostgreSQL 17 full-loop API inte
     // 6. Rotate token: old secret immediately returns 401, new secret returns 200.
     const rotateRes = await fetch(`${baseUrl()}/api/tokens/${encodeURIComponent(accessToken.id)}/rotate`, {
       method: 'POST',
-      headers: adminHeaders()
+      headers: adminHeaders(),
+      body: JSON.stringify({ expectedVersion: accessToken.version })
     })
     expect(rotateRes.status).toBe(200)
     const { token: rotatedSecret } = await rotateRes.json()

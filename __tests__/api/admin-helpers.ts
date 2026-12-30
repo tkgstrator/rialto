@@ -75,7 +75,7 @@ export const setup = (slots: UsageSlot[] = []) => {
       }),
     update: async (id, data, expectedVersion) => {
       const current = tokens.get(id)
-      if (expectedVersion !== undefined && current.version !== expectedVersion) return null
+      if (current.version !== expectedVersion) return null
       return tokens.put({ ...current, ...data, version: current.version + 1 })
     }
   }
@@ -148,7 +148,7 @@ export const setup = (slots: UsageSlot[] = []) => {
       models.put({ ...data, id: models.nextId(), version: 0, targets: toTargets(targets) }),
     update: async (id, { targets, ...data }, expectedVersion) => {
       const current = models.get(id)
-      if (expectedVersion !== undefined && current.version !== expectedVersion) return null
+      if (current.version !== expectedVersion) return null
       return models.put({
         ...current,
         ...data,

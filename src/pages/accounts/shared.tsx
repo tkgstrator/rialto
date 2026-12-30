@@ -1,6 +1,6 @@
 import { cn } from 'cn'
 import { Pencil, Trash2 } from 'lucide-react'
-import { type ReactNode, useId } from 'react'
+import { type ReactNode, useId, useRef } from 'react'
 import type { Account } from '@/app/api-client'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -151,6 +151,20 @@ export function EditorDialog({ title, wide, onClose, children }: EditorDialogPro
       )}
     </Dialog>
   )
+}
+
+/** After a conflict the list behind the dialog is stale, so closing has to refresh it just as saving does. */
+export const useRefreshAfterConflict = (onDone: (refresh: boolean) => void) => {
+  const stale = useRef(false)
+  const markStale = () => {
+    stale.current = true
+  }
+  const done = (saved: boolean) => {
+    const refresh = saved || stale.current
+    stale.current = false
+    onDone(refresh)
+  }
+  return { done, markStale }
 }
 
 export const dialogTitle = (editing: { mode: 'create' | 'edit' } | undefined, what: string): string | undefined => {

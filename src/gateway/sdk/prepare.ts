@@ -2,7 +2,7 @@
 import type { JSONObject, SharedV4ProviderOptions } from '@ai-sdk/provider'
 import { type CanonicalChatRequest, type CanonicalMessage, type CanonicalTool, GatewayError } from '@/core/ir'
 import type { Vendor } from '@/generated/prisma/client'
-import { isWebSearch, maxSearchesOf, searchRefusal, searchToolFor } from './web-search'
+import { isWebSearch, maxSearchesOf, searchRefusal, searchToolFor, withMaxSearches } from './web-search'
 
 const withOptions = (
   options: SharedV4ProviderOptions | undefined,
@@ -28,17 +28,44 @@ const refusalOf = (tool: CanonicalTool, vendor: Vendor): string | null => {
   return `Tool "${tool.name}" (${tool.id}) is specific to its native provider and is not supported by ${vendor}.`
 }
 
+export const hasStopSequences = ({ stopSequences }: CanonicalChatRequest): boolean =>
+  stopSequences !== undefined && stopSequences.length > 0
+
 /**
- * Why `vendor` cannot offer the model these tools as the client asked; null
- * when it can. The router asks first, to leave out targets that cannot.
+ * Terms that only matter with tools the vendor runs. A function is run by the
+ * client, so max_tool_calls does not count it and has nothing to limit there.
  */
-export const toolRefusal = (tools: CanonicalTool[] | undefined, vendor: Vendor): string | null => {
-  if (tools === undefined) return null
-  const refusal = tools.map((tool) => refusalOf(tool, vendor)).find((reason) => reason !== null)
-  return refusal === undefined ? null : refusal
+const builtInRefusal = (request: CanonicalChatRequest, builtIn: CanonicalTool[], vendor: Vendor): string | null => {
+  if (builtIn.length === 0) return null
+  if (vendor === 'openai') {
+    return hasStopSequences(request)
+      ? 'Stop sequences cannot be combined with built-in tools on openai: Chat Completions has only the one, the Responses API only the other.'
+      : null
+  }
+  if (request.maxToolCalls === undefined) return null
+  // Anthropic's max_uses is per tool: with one tool it says the same thing.
+  if (vendor === 'anthropic' && builtIn.length === 1 && builtIn.every(isWebSearch)) return null
+  return `max_tool_calls is not supported by ${vendor} with these tools. Remove it, or use a model served by OpenAI.`
 }
 
-const adaptTool = (tool: CanonicalTool, { surface }: CanonicalChatRequest, vendor: Vendor): CanonicalTool => {
+/**
+ * Why `vendor` cannot answer on the terms the client asked for; null when it
+ * can. The router asks first, to leave out targets that cannot.
+ */
+export const requestRefusal = (request: CanonicalChatRequest, vendor: Vendor): string | null => {
+  const { tools } = request
+  if (tools === undefined) return null
+  const refusal = tools.map((tool) => refusalOf(tool, vendor)).find((reason) => reason !== null)
+  if (refusal !== undefined) return refusal
+  return builtInRefusal(
+    request,
+    tools.filter(({ type }) => type === 'provider'),
+    vendor
+  )
+}
+
+const adaptTool = (tool: CanonicalTool, request: CanonicalChatRequest, vendor: Vendor): CanonicalTool => {
+  const { surface, maxToolCalls } = request
   if (tool.type === 'function') {
     // OpenAI enforces schemas strictly unless told otherwise, which makes
     // every optional argument required. Its own clients know that.
@@ -46,7 +73,7 @@ const adaptTool = (tool: CanonicalTool, { surface }: CanonicalChatRequest, vendo
     return isUnaware ? { ...tool, strict: false } : tool
   }
   if (isNative(tool, vendor) || !isWebSearch(tool)) return tool
-  const search = searchToolFor(tool, vendor)
+  const search = searchToolFor(withMaxSearches(tool, maxToolCalls), vendor)
   return search === null ? tool : search
 }
 
@@ -76,14 +103,14 @@ const adaptToolReferences = (messages: CanonicalMessage[]): CanonicalMessage[] =
   })
 
 export const prepareRequest = (request: CanonicalChatRequest, vendor: Vendor): CanonicalChatRequest => {
-  const refusal = toolRefusal(request.tools, vendor)
+  const refusal = requestRefusal(request, vendor)
   if (refusal !== null) throw new GatewayError('invalid_request', refusal)
   const messages = vendor === 'anthropic' ? request.messages : adaptToolReferences(request.messages)
   const adapted = { ...request, messages, tools: request.tools?.map((tool) => adaptTool(tool, request, vendor)) }
   // Nothing is stored: the next turn may go to another account, which could
   // not look it up. The reasoning then comes back encrypted instead.
   if (vendor === 'openai') {
-    const maxToolCalls = maxSearchesOf(request.tools)
+    const maxToolCalls = maxSearchesOf(request.tools, request.maxToolCalls)
     const defaults = { store: false, ...(maxToolCalls === undefined ? {} : { maxToolCalls }) }
     return { ...adapted, providerOptions: withOptions(request.providerOptions, 'openai', defaults) }
   }

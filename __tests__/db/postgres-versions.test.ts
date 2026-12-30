@@ -55,6 +55,14 @@ describePostgres('PostgreSQL 17 versions of tokens and model routes', () => {
     expect(row).toMatchObject({ version: 1, prefix: issued.accessToken.prefix })
   })
 
+  test('an edit or a rotation without a version is a 400 that changes nothing', async () => {
+    const { id } = await issueToken()
+    const before = await getPrismaClient().accessToken.findUniqueOrThrow({ where: { id } })
+    expect((await call('PATCH', `/tokens/${id}`, { name: 'blind' })).status).toBe(400)
+    expect((await call('POST', `/tokens/${id}/rotate`)).status).toBe(400)
+    expect(await getPrismaClient().accessToken.findUniqueOrThrow({ where: { id } })).toEqual(before)
+  })
+
   test('using a token does not make an open edit of it stale', async () => {
     const { id, version, plaintext } = await issueToken()
     const app = createServer({ clientAuth: createClientAuth({ limiter: createRateLimiter() }) })
@@ -80,12 +88,13 @@ describePostgres('PostgreSQL 17 versions of tokens and model routes', () => {
     expect(row?.targets.map(({ upstreamModel }) => upstreamModel)).toEqual([winner])
   })
 
-  test('a failed route edit leaves the version alone, and one without a version still counts', async () => {
+  test('a failed route edit leaves the version alone, and one without a version is a 400', async () => {
     const { id } = await createRoute()
     await call('POST', '/models', { modelName: 'taken', targets: [target('x')] })
     expect((await call('PATCH', `/models/${id}`, { modelName: 'taken', expectedVersion: 0 })).status).toBe(409)
     expect((await prismaModelRouteStore.find(id))?.version).toBe(0)
-    expect((await call('PATCH', `/models/${id}`, { enabled: false })).status).toBe(200)
+    expect((await call('PATCH', `/models/${id}`, { enabled: false })).status).toBe(400)
+    expect((await call('PATCH', `/models/${id}`, { enabled: false, expectedVersion: 0 })).status).toBe(200)
     expect(await prismaModelRouteStore.find(id)).toMatchObject({ enabled: false, version: 1 })
     expect(await prismaModelRouteStore.update(id, { enabled: true }, 0)).toBeNull()
   })

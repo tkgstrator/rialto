@@ -45,22 +45,31 @@ describe('tokens', () => {
       await call('POST', '/tokens', { name: 't', restrictModels: true, allowedModels: ['a', 'a'], rpmLimit: 5 })
     )
     expect(accessToken.allowedModels).toEqual(['a'])
-    const patched = await read(TokenResultSchema, await call('PATCH', `/tokens/${accessToken.id}`, { tpmLimit: 100 }))
+    const patched = await read(
+      TokenResultSchema,
+      await call('PATCH', `/tokens/${accessToken.id}`, { tpmLimit: 100, expectedVersion: 0 })
+    )
     expect(patched.accessToken).toMatchObject({
       restrictModels: true,
       allowedModels: ['a'],
       rpmLimit: 5,
       tpmLimit: 100
     })
-    const lifted = await read(TokenResultSchema, await call('PATCH', `/tokens/${accessToken.id}`, { rpmLimit: null }))
+    const lifted = await read(
+      TokenResultSchema,
+      await call('PATCH', `/tokens/${accessToken.id}`, { rpmLimit: null, expectedVersion: 1 })
+    )
     expect(lifted.accessToken.rpmLimit).toBeNull()
-    expect((await call('PATCH', `/tokens/${accessToken.id}`, { requestCount: 0 })).status).toBe(400)
+    expect((await call('PATCH', `/tokens/${accessToken.id}`, { requestCount: 0, expectedVersion: 2 })).status).toBe(400)
   })
 
   test('rotating replaces the secret', async () => {
     const { call, tokens } = setup()
     const first = await read(IssuedTokenSchema, await call('POST', '/tokens', { name: 't' }))
-    const second = await read(IssuedTokenSchema, await call('POST', `/tokens/${first.accessToken.id}/rotate`))
+    const second = await read(
+      IssuedTokenSchema,
+      await call('POST', `/tokens/${first.accessToken.id}/rotate`, { expectedVersion: 0 })
+    )
     expect(second.token).not.toBe(first.token)
     expect(tokens.get(first.accessToken.id).tokenHash).toBe(hashToken(second.token))
     expect(tokens.get(first.accessToken.id).rotatedAt).toEqual(dayjs(NOW).toDate())
@@ -82,12 +91,9 @@ describe('tokens', () => {
 
     const rotated = await call('POST', `${path}/rotate`, { expectedVersion: 1 })
     expect((await rotated.json()).accessToken.version).toBe(2)
-    // Without a version, as before: the last write wins.
-    expect((await call('POST', `${path}/rotate`)).status).toBe(200)
-    expect(tokens.get(accessToken.id).version).toBe(3)
   })
 
-  test.each([{ expectedVersion: -1 }, { expectedVersion: '0' }, { version: 0 }])(
+  test.each([{ expectedVersion: -1 }, { expectedVersion: '0' }, { expectedVersion: 0, version: 0 }])(
     'refuses to rotate with %j',
     async (body) => {
       const { call, tokens } = setup()
@@ -99,8 +105,8 @@ describe('tokens', () => {
 
   test('unknown ids are 404', async () => {
     const { call } = setup()
-    expect((await call('PATCH', '/tokens/nope', { name: 'x' })).status).toBe(404)
-    expect((await call('POST', '/tokens/nope/rotate')).status).toBe(404)
+    expect((await call('PATCH', '/tokens/nope', { name: 'x', expectedVersion: 0 })).status).toBe(404)
+    expect((await call('POST', '/tokens/nope/rotate', { expectedVersion: 0 })).status).toBe(404)
     expect((await call('DELETE', '/tokens/nope')).status).toBe(404)
   })
 

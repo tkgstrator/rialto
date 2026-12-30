@@ -53,6 +53,7 @@ export {
 export { probeAccountQuota, type QuotaCollector, startQuotaCollector } from './quota'
 export { stopHarnessProcesses } from './runner'
 export type { HarnessAccount, HarnessVendor } from './types'
+export { assertVendorEnabled } from './vendor-gate'
 export { getHarnessVersions } from './versions'
 
 const ADAPTERS: Record<HarnessVendor, HarnessAdapter> = {
@@ -252,15 +253,7 @@ const settleStart = async (
   })()
 }
 
-const UNSUPPORTED_SETTINGS = [
-  'maxOutputTokens',
-  'temperature',
-  'topP',
-  'topK',
-  'presencePenalty',
-  'frequencyPenalty',
-  'seed'
-] as const
+const UNSUPPORTED_SETTINGS = ['temperature', 'topP', 'topK', 'presencePenalty', 'frequencyPenalty', 'seed'] as const
 
 /** The CLIs have no flags for these; the answer is given without them. */
 const warningsOf = (request: CanonicalChatRequest): SharedV4Warning[] =>

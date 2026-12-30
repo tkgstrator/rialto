@@ -44,8 +44,9 @@ describe('accounts', () => {
       configDir: `claude_cli/${account.id}`,
       baseUrl: null
     })
-    expect((await call('PATCH', `/accounts/${account.id}`, { secret: 'x' })).status).toBe(400)
-    expect((await call('PATCH', `/accounts/${account.id}`, { configDir: '/tmp/other' })).status).toBe(400)
+    expect((await call('PATCH', `/accounts/${account.id}`, { secret: 'x', expectedVersion: 0 })).status).toBe(400)
+    const moved = { configDir: '/tmp/other', expectedVersion: 0 }
+    expect((await call('PATCH', `/accounts/${account.id}`, moved)).status).toBe(400)
   })
 
   test.each([
@@ -110,19 +111,28 @@ describe('accounts', () => {
     )
 
     // Same origin, different path: allowed without a new secret.
-    const sameOrigin = await call('PATCH', `/accounts/${account.id}`, { baseUrl: 'https://proxy-a.example.com/v2' })
+    const sameOrigin = await call('PATCH', `/accounts/${account.id}`, {
+      baseUrl: 'https://proxy-a.example.com/v2',
+      expectedVersion: 0
+    })
     expect(sameOrigin.status).toBe(200)
 
     // Different host without a new secret: refused.
-    const diffHost = await call('PATCH', `/accounts/${account.id}`, { baseUrl: 'https://evil.example.com/v2' })
+    const diffHost = await call('PATCH', `/accounts/${account.id}`, {
+      baseUrl: 'https://evil.example.com/v2',
+      expectedVersion: 1
+    })
     expect(diffHost.status).toBe(400)
 
     // Different port without a new secret: refused.
-    const diffPort = await call('PATCH', `/accounts/${account.id}`, { baseUrl: 'https://proxy-a.example.com:8443/v2' })
+    const diffPort = await call('PATCH', `/accounts/${account.id}`, {
+      baseUrl: 'https://proxy-a.example.com:8443/v2',
+      expectedVersion: 1
+    })
     expect(diffPort.status).toBe(400)
 
     // Clearing baseUrl back to vendor default without a new secret: refused.
-    const clearedUrl = await call('PATCH', `/accounts/${account.id}`, { baseUrl: null })
+    const clearedUrl = await call('PATCH', `/accounts/${account.id}`, { baseUrl: null, expectedVersion: 1 })
     expect(clearedUrl.status).toBe(400)
 
     // Different host WITH a new secret: allowed and seals the new secret.
@@ -130,7 +140,8 @@ describe('accounts', () => {
       AccountResultSchema,
       await call('PATCH', `/accounts/${account.id}`, {
         baseUrl: 'https://proxy-b.example.com/v1',
-        secret: sk('ant', 'rotated', 'secret')
+        secret: sk('ant', 'rotated', 'secret'),
+        expectedVersion: 1
       })
     )
     expect(withNewSecret.account.baseUrl).toBe('https://proxy-b.example.com/v1')
@@ -146,7 +157,10 @@ describe('accounts', () => {
     expect(await response.text()).toContain('already in use')
 
     const second = await read(AccountResultSchema, await call('POST', '/accounts', { ...claudeKey, name: 'claude-2' }))
-    const conflictPatch = await call('PATCH', `/accounts/${second.account.id}`, { name: first.account.name })
+    const conflictPatch = await call('PATCH', `/accounts/${second.account.id}`, {
+      name: first.account.name,
+      expectedVersion: 0
+    })
     expect(conflictPatch.status).toBe(409)
     expect(await conflictPatch.text()).toContain('already in use')
   })
@@ -187,11 +201,17 @@ describe('accounts', () => {
       cooldownReason: 'limit'
     })
 
-    const renamed = await read(AccountResultSchema, await call('PATCH', `/accounts/${account.id}`, { name: 'c2' }))
+    const renamed = await read(
+      AccountResultSchema,
+      await call('PATCH', `/accounts/${account.id}`, { name: 'c2', expectedVersion: 0 })
+    )
     expect(renamed.account).toMatchObject({ authStatus: 'invalid', cooldownReason: 'limit' })
     expect(cleared).toEqual([])
 
-    const rotated = await read(AccountResultSchema, await call('PATCH', `/accounts/${account.id}`, { secret: 'new' }))
+    const rotated = await read(
+      AccountResultSchema,
+      await call('PATCH', `/accounts/${account.id}`, { secret: 'new', expectedVersion: 1 })
+    )
     expect(rotated.account).toMatchObject({
       authStatus: 'unknown',
       authError: null,

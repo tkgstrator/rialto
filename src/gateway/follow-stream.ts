@@ -5,7 +5,7 @@ import { type Answer, applyFailure, billedUsageOf } from './failover'
 import type { GatewayDeps } from './router'
 import { ABANDONED, type Outcome, type Recorder } from './router-helpers'
 import { type OpenStream, readStream } from './sdk'
-import { createUsageMeter, type UsageMeter } from './usage-meter'
+import { completeUsage, createUsageMeter, type UsageMeter } from './usage-meter'
 
 /** Counts what the upstream sends, whether or not the client reads it. */
 const metered = ({ buffered, rest }: OpenStream, meter: UsageMeter): OpenStream => {
@@ -62,7 +62,7 @@ export const followStream = (
     try {
       for await (const event of readStream(stream)) {
         if (event.type === 'finish') {
-          settle({ status: 200, errorCode: null, usage: event.usage })
+          settle({ status: 200, errorCode: null, ...completeUsage(event.usage, meter.estimate) })
           pool.clearAccountCooldown(account.id, { attemptStartedAtMs: attempt.startedAtMs })
         }
         if (event.type === 'error' && !signal.aborted) {

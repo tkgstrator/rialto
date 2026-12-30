@@ -108,12 +108,13 @@ export const searchToolFor = (tool: ProviderTool, vendor: Vendor): ProviderTool 
   return search === undefined ? null : search.toTool(settingsOf(tool))
 }
 
-/** The limit another vendor's client put on its searches. */
-export const maxSearchesOf = (tools: CanonicalTool[] | undefined): number | undefined => {
-  if (tools === undefined) return undefined
-  const limits = tools
-    .filter(isWebSearch)
-    .map(({ args }) => args.maxUses)
-    .filter((limit) => typeof limit === 'number')
+/** The strictest limit on searches: that of the request, or one of a tool's own. */
+export const maxSearchesOf = (tools: CanonicalTool[] | undefined, ofRequest?: number): number | undefined => {
+  const searches = tools === undefined ? [] : tools.filter(isWebSearch)
+  const limits = [ofRequest, ...searches.map(({ args }) => args.maxUses)].filter((limit) => typeof limit === 'number')
   return limits.length === 0 ? undefined : Math.min(...limits)
 }
+
+/** The search, limited by the request's `max_tool_calls` as well. */
+export const withMaxSearches = (tool: SearchTool, ofRequest: number | undefined): SearchTool =>
+  ofRequest === undefined ? tool : { ...tool, args: { ...tool.args, maxUses: maxSearchesOf([tool], ofRequest) } }

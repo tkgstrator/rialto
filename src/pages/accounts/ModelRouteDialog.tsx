@@ -18,7 +18,15 @@ import {
   type TargetDraft,
   toModelDraft
 } from './model-route-draft'
-import { type Choice, ChoiceSelect, dialogTitle, EditorDialog, FormFooter, Toggle } from './shared'
+import {
+  type Choice,
+  ChoiceSelect,
+  dialogTitle,
+  EditorDialog,
+  FormFooter,
+  Toggle,
+  useRefreshAfterConflict
+} from './shared'
 
 export type { ModelEditing } from './model-route-draft'
 
@@ -208,7 +216,7 @@ function ModelForm({
     const outcome = await attemptSave(
       () => saveModel(editing, draft),
       creating ? 'Model added' : 'Model saved',
-      editing.mode === 'edit' && editing.model.version !== undefined
+      !creating
     )
     setSaving(false)
     if (outcome.status === 'saved') onDone(true)
@@ -311,16 +319,7 @@ export function ModelRouteDialog({
   accounts: Account[]
   onDone: (saved: boolean) => void
 }) {
-  // After a conflict, closing has to refresh the list just as saving does.
-  const stale = useRef(false)
-  const done = (saved: boolean) => {
-    const refresh = saved || stale.current
-    stale.current = false
-    onDone(refresh)
-  }
-  const markStale = () => {
-    stale.current = true
-  }
+  const { done, markStale } = useRefreshAfterConflict(onDone)
   return (
     <EditorDialog title={dialogTitle(editing, 'model')} wide onClose={() => done(false)}>
       {editing === undefined ? null : (

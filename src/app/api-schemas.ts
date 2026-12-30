@@ -8,8 +8,8 @@ import { VENDORS } from '@/core/vendors'
 const text = z.string().max(1_000_000)
 const id = z.string().nonempty()
 const timestamp = z.iso.datetime({ offset: true })
-// Sent back as expectedVersion on a write. Absent from a server that does not version the row.
-const rowVersion = z.number().int().nonnegative().optional()
+// Sent back as expectedVersion on every write, so a row without one cannot be edited safely.
+const rowVersion = z.number().int().nonnegative()
 
 export const VendorSchema = z.enum(VENDORS)
 export type Vendor = z.infer<typeof VendorSchema>
@@ -58,7 +58,7 @@ export const AccountSchema = z.object({
   consecutiveFailures: z.number(),
   quotaJson: QuotaJsonSchema,
   quotaUpdatedAt: timestamp.nullable(),
-  version: z.number().int().min(0),
+  version: rowVersion,
   updatedAt: timestamp
 })
 export type Account = z.infer<typeof AccountSchema>

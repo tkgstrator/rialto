@@ -126,5 +126,5 @@ export const saveModel = (editing: ModelEditing, draft: ModelDraft) => {
   }
   if (editing.mode === 'create') return api.models.create(input)
   const { id, version } = editing.model
-  return api.models.update(id, { ...input, ...(version === undefined ? {} : { expectedVersion: version }) })
+  return api.models.update(id, { ...input, expectedVersion: version })
 }

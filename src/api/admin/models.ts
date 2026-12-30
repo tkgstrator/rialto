@@ -58,7 +58,7 @@ const RouteCreateSchema = RouteFieldsSchema.extend({
   outputPer1M: PriceSchema.default(null)
 })
 
-const RoutePatchSchema = RouteFieldsSchema.extend({ expectedVersion: ExpectedVersionSchema }).partial()
+const RoutePatchSchema = RouteFieldsSchema.partial().extend({ expectedVersion: ExpectedVersionSchema })
 
 export type ModelCreateInput = z.input<typeof RouteCreateSchema>
 export type ModelPatchInput = z.input<typeof RoutePatchSchema>
@@ -79,7 +79,7 @@ export interface ModelRouteStore {
   findByName: (modelName: string) => Promise<RouteRecord | null>
   create: (data: RouteData) => Promise<RouteRecord>
   /** Null when the route is no longer at `expectedVersion`. */
-  update: (id: string, data: Partial<RouteData>, expectedVersion?: number) => Promise<RouteRecord | null>
+  update: (id: string, data: Partial<RouteData>, expectedVersion: number) => Promise<RouteRecord | null>
   remove: (id: string) => Promise<boolean>
 }
 
@@ -114,7 +114,7 @@ export const prismaModelRouteStore: ModelRouteStore = {
         where: { id, version: expectedVersion },
         data: { version: { increment: 1 } }
       })
-      if (count === 0 && expectedVersion !== undefined) return null
+      if (count === 0) return null
       return tx.modelRoute.update({
         where: { id },
         data: { ...data, ...replaceTargets(targets) },

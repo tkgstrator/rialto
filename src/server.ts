@@ -5,7 +5,7 @@
 import { randomUUID } from 'node:crypto'
 import { Hono, type MiddlewareHandler } from 'hono'
 import { HTTPException } from 'hono/http-exception'
-import { type AdminDeps, createAdminRoutes } from './api/admin'
+import { type AdminDeps, createAdminRoutes, noStore } from './api/admin'
 import { type AdminAuthEnv, type ClientAuthEnv, createAdminAuth, createClientAuth } from './core/auth'
 import { logServerError, setRequestId } from './core/error-log'
 import { errorResponse, toGatewayError } from './core/error-response'
@@ -81,7 +81,7 @@ export const createServer = ({
   })
 
   for (const prefix of CLIENT_PREFIXES) app.use(prefix, accessLog, clientAuth)
-  app.use(ADMIN_PREFIX, accessLog, adminAuth)
+  app.use(ADMIN_PREFIX, noStore, accessLog, adminAuth)
 
   const gatewayDeps: GatewayRouteDeps = { cliExecutor: executeCliHarness, ...gateway }
   app.route('/v1', createV1Routes(gatewayDeps))

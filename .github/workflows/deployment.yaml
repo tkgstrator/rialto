@@ -53,6 +53,8 @@ jobs:
             AGENTS.md
             CLAUDE.md
             LICENSE
+            CHANGELOG.md
+            SECURITY.md
             README.md
             README_ja.md
             README_zh.md
@@ -178,7 +180,8 @@ jobs:
           echo "package.json $version, latest tag ${latest:-none}: should_release=$should_release" \
             | tee -a "$GITHUB_STEP_SUMMARY"
 
-  # Nothing is published from a commit that fails lint, typecheck or tests.
+  # Nothing is published from a commit that fails lint, typecheck or tests,
+  # including the PostgreSQL and browser suites below.
   verify:
     name: Verify
     needs: [change-scope, check-release]
@@ -209,6 +212,114 @@ jobs:
       - run: bunx biome check
       - run: bunx tsc -b
       - run: RIALTO_SKIP_LIVE_TESTS=1 bun test __tests__/
+
+  # The two suites that need PostgreSQL, the same as integration.yaml's
+  # db-integration and e2e. They run again here because that workflow is a
+  # separate run which publishing cannot wait on.
+  verify-db:
+    name: Verify DB Integration
+    needs: [change-scope, check-release]
+    if: >-
+      ${{ !cancelled() && (
+        (github.ref == 'refs/heads/develop' && !(needs.change-scope.result == 'success' && needs.change-scope.outputs.code_changed == 'false')) ||
+        (github.ref == 'refs/heads/master' && needs.check-release.outputs.should_release == 'true') ||
+        github.event_name == 'workflow_dispatch'
+      ) }}
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: password
+          POSTGRES_DB: rialto_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d rialto_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.5'
+      - run: bun install --frozen-lockfile
+        env:
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}
+      - name: Apply Prisma migrations
+        env:
+          DATABASE_URL: postgres://postgres:password@127.0.0.1:5432/rialto_test
+        run: bunx prisma migrate deploy
+      - name: Verify no schema drift
+        env:
+          DATABASE_URL: postgres://postgres:password@127.0.0.1:5432/rialto_test
+        run: bunx prisma migrate diff --from-config-datasource --to-schema src/prisma/schema.prisma --exit-code
+      - name: Run PostgreSQL integration tests
+        env:
+          TEST_DATABASE_URL: postgres://postgres:password@127.0.0.1:5432/rialto_test
+          RIALTO_SKIP_LIVE_TESTS: '1'
+        run: bun test __tests__/db/
+
+  verify-e2e:
+    name: Verify E2E (Playwright)
+    needs: [change-scope, check-release]
+    if: >-
+      ${{ !cancelled() && (
+        (github.ref == 'refs/heads/develop' && !(needs.change-scope.result == 'success' && needs.change-scope.outputs.code_changed == 'false')) ||
+        (github.ref == 'refs/heads/master' && needs.check-release.outputs.should_release == 'true') ||
+        github.event_name == 'workflow_dispatch'
+      ) }}
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: password
+          POSTGRES_DB: rialto_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d rialto_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.5'
+      - run: bun install --frozen-lockfile
+        env:
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}
+      - name: Install Playwright Chromium
+        run: bunx playwright install --with-deps chromium
+      - name: Apply Prisma migrations
+        env:
+          DATABASE_URL: postgres://postgres:password@127.0.0.1:5432/rialto_test
+        run: bunx prisma migrate deploy
+      - name: Build production bundle
+        run: bun run build
+      # Only TEST_DATABASE_URL, never DATABASE_URL: the suite resets the
+      # database it is given.
+      - name: Run Playwright E2E suite
+        env:
+          TEST_DATABASE_URL: postgres://postgres:password@127.0.0.1:5432/rialto_test
+          RIALTO_ADMIN_TOKEN: ci-e2e-admin-secret
+          RIALTO_MASTER_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+          RIALTO_TRUST_LOCAL: 'false'
+        run: bun run test:e2e -- --retries=0
+      - name: Upload Playwright failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: |
+            playwright-report/
+            test-results/
+          if-no-files-found: ignore
 
   # Boots the image before anything is pushed: a published tag is pulled by
   # running installs. amd64 only, the runner's own platform.
@@ -353,9 +464,12 @@ jobs:
 
   build-and-push:
     name: Build and Push
-    needs: [change-scope, check-release, verify, smoke-test]
+    needs: [change-scope, check-release, verify, verify-db, verify-e2e, smoke-test]
+    # !cancelled() drops the implicit success() of needs, so every job that
+    # must pass is named here.
     if: >-
-      ${{ !cancelled() && needs.verify.result == 'success' && needs.smoke-test.result == 'success' && (
+      ${{ !cancelled() && needs.verify.result == 'success' && needs.verify-db.result == 'success' &&
+      needs.verify-e2e.result == 'success' && needs.smoke-test.result == 'success' && (
         (github.ref == 'refs/heads/develop' && !(needs.change-scope.result == 'success' && needs.change-scope.outputs.code_changed == 'false')) ||
         (github.ref == 'refs/heads/master' && needs.check-release.outputs.should_release == 'true')
       ) }}

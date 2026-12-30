@@ -78,6 +78,11 @@ export interface CanonicalChatRequest extends SamplingOptions {
   messages: CanonicalMessage[]
   tools?: CanonicalTool[]
   toolChoice?: CanonicalToolChoice
+  /**
+   * How many calls the vendor's own tools may make, all of them together. The
+   * SDK has no such option; each vendor's equivalent is set in sdk/prepare.ts.
+   */
+  maxToolCalls?: number
   /** Vendor-only settings with no canonical field, keyed by SDK provider. */
   providerOptions?: SharedV4ProviderOptions
 }
@@ -87,7 +92,7 @@ export const toCallOptions = (
   request: CanonicalChatRequest,
   transport: Pick<LanguageModelV4CallOptions, 'abortSignal' | 'headers'>
 ): LanguageModelV4CallOptions => {
-  const { surface: _surface, model: _model, stream: _stream, messages, ...options } = request
+  const { surface: _surface, model: _model, stream: _stream, maxToolCalls: _limit, messages, ...options } = request
   return { ...options, ...transport, prompt: messages }
 }
 
@@ -228,6 +233,8 @@ export interface CanonicalImageResponse {
   createdAtMs: number
   images: CanonicalImage[]
   usage: CanonicalUsage
+  /** False when the vendor left some of it out, and `usage` is only a part. */
+  isUsageComplete: boolean
 }
 
 // ----------------------------------------------------------------- errors

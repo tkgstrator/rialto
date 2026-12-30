@@ -1,3 +1,6 @@
+> [!WARNING]
+> Archived v3 documentation — this feature was removed in Rialto v4. See [README.md](../../README.md) for current v4 documentation.
+
 # Custom provider
 
 A **Custom** provider is an endpoint Rialto has no catalog entry for: a local server such as LM

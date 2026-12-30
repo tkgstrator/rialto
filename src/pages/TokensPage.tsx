@@ -48,12 +48,11 @@ export function TokensPage() {
       const fresh: IssuedToken[] = []
       const outcome = await attemptSave(
         async () => {
-          const version = token.version === undefined ? undefined : { expectedVersion: token.version }
-          const result = await api.tokens.rotate(token.id, version)
+          const result = await api.tokens.rotate(token.id, { expectedVersion: token.version })
           fresh.push({ name: result.accessToken.name, secret: result.token })
         },
         'Token rotated',
-        token.version !== undefined
+        true
       )
       if (outcome.status === 'saved') {
         setIssued(fresh[0])

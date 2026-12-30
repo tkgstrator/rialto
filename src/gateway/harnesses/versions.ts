@@ -4,6 +4,7 @@ import path from 'node:path'
 import { CLI_VENDORS } from '@/core/vendors'
 import { buildHarnessEnv, runHarnessCommand } from './runner'
 import type { HarnessVendor } from './types'
+import { vendorRefusal } from './vendor-gate'
 
 type HarnessVersions = Record<HarnessVendor, string | null>
 
@@ -12,6 +13,7 @@ const VERSION_TIMEOUT_MS = 10_000
 const CACHE_TTL_MS = 5 * 60_000
 
 const versionOf = async (vendor: HarnessVendor): Promise<string | null> => {
+  if (vendorRefusal(vendor) !== null) return null
   const { exitCode, stdout } = await runHarnessCommand({
     vendor,
     args: ['--version'],
@@ -35,7 +37,7 @@ export const resetHarnessVersionCache = (): void => {
 }
 
 /**
- * The installed versions; null for a CLI that is missing or does not run.
+ * The installed versions; null for a CLI that is missing, disabled or does not run.
  *
  * Remembered for a while, because asking starts all three CLIs. The promise is
  * what is kept, so that pages opened at the same time share one probe. The

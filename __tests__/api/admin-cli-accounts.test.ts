@@ -9,6 +9,7 @@ import {
   LoginStatusSchema,
   ProbeResultSchema
 } from '@/app/api-client'
+import { withEnv } from '../core/env-vars'
 import { sk } from '../synthetic-secrets'
 import { claudeKey, read, setup } from './admin-helpers'
 
@@ -29,10 +30,16 @@ describe('accounts', () => {
       AccountResultSchema,
       await call('POST', '/accounts', { kind: 'cli_harness', name: 'codex-sub', vendor: 'codex_cli' })
     )
-    const { account: agyCli } = await read(
-      AccountResultSchema,
-      await call('POST', '/accounts', { kind: 'cli_harness', name: 'agy-sub', vendor: 'agy_cli' })
-    )
+    const agyCreated: { response?: Response } = {}
+    await withEnv({ RIALTO_ENABLE_AGY_CLI: 'true' }, async () => {
+      agyCreated.response = await call('POST', '/accounts', {
+        kind: 'cli_harness',
+        name: 'agy-sub',
+        vendor: 'agy_cli'
+      })
+    })
+    if (agyCreated.response === undefined) throw new Error('no agy account')
+    const { account: agyCli } = await read(AccountResultSchema, agyCreated.response)
     const { account: apiAcc } = await read(AccountResultSchema, await call('POST', '/accounts', claudeKey))
 
     // API key accounts are probed too: account-probe.test.ts.

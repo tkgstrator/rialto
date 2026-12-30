@@ -72,7 +72,9 @@ const noteFailure = <T>({ call, failures }: Search<T>, thrown: unknown, attempt:
   const usage = billedUsageOf(error)
   const outcome = call.signal.aborted ? ABANDONED : failureOf(error)
   const isDispatched = !(thrown instanceof NotDispatchedError || thrown instanceof QueueSaturatedError)
-  failures.push({ error, attempt, billed: usage === undefined ? null : { ...outcome, usage }, isDispatched })
+  const isEstimated = error instanceof BilledError && error.isEstimated
+  const billed = usage === undefined ? null : { ...outcome, usage, isEstimated }
+  failures.push({ error, attempt, billed, isDispatched })
 }
 
 /**

@@ -1,3 +1,6 @@
+> [!WARNING]
+> Archived v3 documentation — this feature was removed in Rialto v4. See [README.md](../../README.md) for current v4 documentation.
+
 # LLM プロキシ全体パイプライン
 
 ## 目的

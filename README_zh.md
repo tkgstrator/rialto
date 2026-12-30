@@ -174,6 +174,7 @@ Rialto 通过环境变量配置；账户、路由和令牌存储在 PostgreSQL �
 | `LOG_RETENTION_DAYS` | `14` | 磁盘上按天生成的 JSONL 日志文件（`~/.rialto/logs`）保留天数（1–3650） |
 | `RIALTO_QUOTA_SNAPSHOT_RETENTION_DAYS` | `14` | 配额历史保留天数（1–3650） |
 | `RIALTO_HARNESS_CONCURRENCY` | `4` | 每个 CLI 厂商的并发请求数 |
+| `RIALTO_ENABLE_AGY_CLI` | `false` | 设为 `true` 启用 `agy_cli` 账户。未明确启用前无法使用 |
 | `RIALTO_ALLOW_PASSTHROUGH` | `false` | 设为 `true` 后，`vendor/model` 可以访问没有路由的模型 |
 | `RIALTO_ALLOW_PRIVATE_UPSTREAMS` | `false` | 设为 `true` 后，账户的 Base URL 可以指向私有、回环或局域网主机（如 Ollama 或 Tailscale 上的主机）。云元数据和链路本地地址仍然禁止访问 |
 | `RIALTO_SHUTDOWN_DRAIN_MS` | `4000` | 关闭时等待进行中请求的时间（毫秒，0–600000）。调大时请同时延长容器的停止宽限期 |
@@ -182,7 +183,7 @@ Rialto 通过环境变量配置；账户、路由和令牌存储在 PostgreSQL �
 
 如果 `RIALTO_ADMIN_TOKEN`、Cloudflare Access 和 `RIALTO_TRUST_LOCAL` 都没有设置，任何人都无法访问管理 API。
 
-只有 `compose.yaml` 的 `environment:` 中列出的变量会传入容器。要设置 `RIALTO_HARNESS_CONCURRENCY`，请取消该行的注释；要设置 `LOG_RETENTION_DAYS`，请为它添加一行。
+只有 `compose.yaml` 的 `environment:` 中列出的变量会传入容器。要设置 `RIALTO_HARNESS_CONCURRENCY`，请取消该行的注释。`LOG_RETENTION_DAYS` 和 `RIALTO_ENABLE_AGY_CLI` 已经列出，在 `.env` 中设置即可。
 
 ### 对外开放
 

@@ -28,6 +28,14 @@ export const attemptSave = async (
   return { status: 'saved' }
 }
 
+/** A one-click write has no draft to keep: a stale one is reported and the list is refreshed. */
+export const writeSwitch = async (change: () => Promise<unknown>, done: string, reload: () => Promise<void>) => {
+  const outcome = await attemptSave(change, done, true)
+  if (outcome.status === 'failed') return
+  if (outcome.status === 'conflict') toast.error(`Not changed: ${outcome.message} Showing the latest version.`)
+  await reload()
+}
+
 interface InlineAlertProps {
   title: string
   detail: string

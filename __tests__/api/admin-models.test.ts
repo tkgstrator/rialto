@@ -19,13 +19,17 @@ describe('models', () => {
     expect(model).toMatchObject({ modality: 'chat', supportsTools: true, enabled: true, inputPer1M: null })
     expect(model.targets.map((target) => target.upstreamModel)).toEqual(['claude-sonnet', 'fallback'])
 
-    const toggled = await read(ModelResultSchema, await call('PATCH', `/models/${model.id}`, { enabled: false }))
+    const toggled = await read(
+      ModelResultSchema,
+      await call('PATCH', `/models/${model.id}`, { enabled: false, expectedVersion: 0 })
+    )
     expect(toggled.model).toMatchObject({ enabled: false, supportsTools: true })
     expect(toggled.model.targets).toHaveLength(2)
 
     const replaced = await read(
       ModelResultSchema,
       await call('PATCH', `/models/${model.id}`, {
+        expectedVersion: 1,
         inputPer1M: 3,
         targets: [{ vendor: 'gemini', upstreamModel: 'flash' }]
       })
@@ -61,7 +65,9 @@ describe('models', () => {
 
     const { model } = await read(ModelResultSchema, await call('POST', '/models', { ...route, targets: [pinned] }))
     await call('DELETE', `/accounts/${account.id}`)
-    expect((await call('PATCH', `/models/${model.id}`, { inputPer1M: 1, targets: [pinned] })).status).toBe(200)
+    expect(
+      (await call('PATCH', `/models/${model.id}`, { inputPer1M: 1, targets: [pinned], expectedVersion: 0 })).status
+    ).toBe(200)
   })
 
   test('canonicalizes modelName on POST and PATCH and returns 409 on duplicate collision', async () => {
@@ -79,18 +85,21 @@ describe('models', () => {
     // Patching the same route to its own canonical name succeeds.
     const selfPatched = await read(
       ModelResultSchema,
-      await call('PATCH', `/models/${created.model.id}`, { modelName: 'models/gemini-2.5-pro' })
+      await call('PATCH', `/models/${created.model.id}`, { modelName: 'models/gemini-2.5-pro', expectedVersion: 0 })
     )
     expect(selfPatched.model.modelName).toBe('gemini-2.5-pro')
 
     // Patching another route to collide after canonicalization returns 409.
     const other = await read(ModelResultSchema, await call('POST', '/models', { ...route, modelName: 'claude-sonnet' }))
-    expect((await call('PATCH', `/models/${other.model.id}`, { modelName: 'models/gemini-2.5-pro' })).status).toBe(409)
+    const collision = { modelName: 'models/gemini-2.5-pro', expectedVersion: 0 }
+    const collided = await call('PATCH', `/models/${other.model.id}`, collision)
+    expect(collided.status).toBe(409)
+    expect(await collided.text()).toContain('already in use')
 
     // Patching to a non-colliding prefixed name canonicalizes and succeeds.
     const renamed = await read(
       ModelResultSchema,
-      await call('PATCH', `/models/${other.model.id}`, { modelName: 'models/gemini-2.5-flash' })
+      await call('PATCH', `/models/${other.model.id}`, { modelName: 'models/gemini-2.5-flash', expectedVersion: 0 })
     )
     expect(renamed.model.modelName).toBe('gemini-2.5-flash')
   })

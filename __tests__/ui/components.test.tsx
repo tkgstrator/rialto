@@ -66,7 +66,8 @@ const sampleToken: Token = {
   expiresAt: null,
   lastUsedAt: null,
   requestCount: 12,
-  createdAt: '2026-12-29T00:00:00.000Z'
+  createdAt: '2026-12-29T00:00:00.000Z',
+  version: 1
 }
 
 const sampleLog429: RequestLogRow = {

@@ -49,8 +49,7 @@ import {
   openStream,
   PartialImageError
 } from './sdk'
-import { countText } from './transformers'
-import { estimateInput } from './usage-meter'
+import { estimateImageInput, estimateInput, measureImages, measureResponse } from './usage-meter'
 
 export type { GatewayStore, RequestLogEntry, RouteWithTargets }
 
@@ -153,7 +152,7 @@ export const createGatewayRouter = (overrides: Partial<GatewayDeps> = {}): Gatew
         return { model: upstreamModel, type: 'stream', events }
       }
       pool.clearAccountCooldown(value.account.id, { attemptStartedAtMs: attempt.startedAtMs })
-      record(attempt, { status: 200, errorCode: null, usage: value.response.usage })
+      record(attempt, { status: 200, errorCode: null, ...measureResponse(request, value.response) })
       return { model: upstreamModel, type: 'response', response: value.response }
     },
 
@@ -166,7 +165,7 @@ export const createGatewayRouter = (overrides: Partial<GatewayDeps> = {}): Gatew
         surface,
         modality: 'image',
         startedAtMs: deps.now(),
-        estimateInput: () => ({ ...ZERO_USAGE, inputTokens: Math.ceil(countText(request.prompt)) })
+        estimateInput: () => estimateImageInput(request)
       }
       const plan = await planFor(store, model)
       const targets = imageTargets(plan)
@@ -187,7 +186,7 @@ export const createGatewayRouter = (overrides: Partial<GatewayDeps> = {}): Gatew
           return {
             account,
             // The client gets the sum; the log gets what this account spent.
-            usage: response.usage,
+            spent: measureImages(request, response),
             response: {
               ...response,
               images: [...collected.images, ...response.images],
@@ -198,12 +197,15 @@ export const createGatewayRouter = (overrides: Partial<GatewayDeps> = {}): Gatew
           if (error instanceof PartialImageError) {
             collected.images.push(...error.images)
             collected.usage = addUsage(collected.usage, error.usage)
+            const { usage, isEstimated } = measureImages(request, error)
+            // Images were made, so there is a bill even if nobody showed it.
+            if (error.images.length > 0) throw new BilledError(error, usage, isEstimated)
           }
           throw error
         }
       })
       pool.clearAccountCooldown(value.account.id, { attemptStartedAtMs: attempt.startedAtMs })
-      record(attempt, { status: 200, errorCode: null, usage: value.usage })
+      record(attempt, { status: 200, errorCode: null, ...value.spent })
       return value.response
     },
 

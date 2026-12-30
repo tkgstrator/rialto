@@ -9,7 +9,13 @@ import path from 'node:path'
 import type { CanonicalChatRequest, CanonicalStreamEvent } from '@/core/ir'
 import type { HarnessAccount, HarnessParser, HarnessVendor } from '@/gateway/harnesses/types'
 
-const NAMES = ['PATH', 'RIALTO_DATA_DIR', 'RIALTO_HARNESS_CONCURRENCY', 'RIALTO_HARNESS_QUEUE_TIMEOUT_MS'] as const
+const NAMES = [
+  'PATH',
+  'RIALTO_DATA_DIR',
+  'RIALTO_ENABLE_AGY_CLI',
+  'RIALTO_HARNESS_CONCURRENCY',
+  'RIALTO_HARNESS_QUEUE_TIMEOUT_MS'
+] as const
 
 export interface FakeClis {
   dataDir: string
@@ -25,6 +31,8 @@ export const createFakeClis = (): FakeClis => {
   const before = NAMES.map((name) => [name, process.env[name]] as const)
   process.env.PATH = `${bin}:/usr/bin:/bin`
   process.env.RIALTO_DATA_DIR = dataDir
+  // Off by default, which is what isolation.test.ts is about.
+  process.env.RIALTO_ENABLE_AGY_CLI = 'true'
   return {
     dataDir,
     install: (name, script) => writeFileSync(path.join(bin, name), `#!/bin/sh\n${script}\n`, { mode: 0o755 }),

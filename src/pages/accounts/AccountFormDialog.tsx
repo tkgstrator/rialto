@@ -1,9 +1,10 @@
 import { type FormEvent, useId, useRef, useState } from 'react'
 import { toast } from 'sonner'
-import { type Account, api, type Vendor, VendorSchema } from '@/app/api-client'
-import { FormField, mutate, VENDOR_LABELS } from '@/app/layout'
+import { type Account, api, messageOf, type Vendor, VendorSchema } from '@/app/api-client'
+import { FormField, VENDOR_LABELS } from '@/app/layout'
 import { Input } from '@/components/ui/input'
 import { isCliVendor } from '@/core/vendors'
+import { attemptSave, ConflictAlert } from '../save-conflict'
 import {
   ChoiceSelect,
   dialogTitle,
@@ -13,6 +14,7 @@ import {
   KIND_LABELS,
   type Kind,
   Toggle,
+  useRefreshAfterConflict,
   vendorsOf
 } from './shared'
 
@@ -71,7 +73,7 @@ const accountProblem = (editing: AccountEditing, draft: AccountDraft): AccountVa
   return undefined
 }
 
-const saveAccount = (editing: AccountEditing, draft: AccountDraft) => {
+export const saveAccount = (editing: AccountEditing, draft: AccountDraft) => {
   const shared = { name: draft.name.trim(), priority: Number(draft.priority), enabled: draft.enabled }
   const baseUrl = draft.baseUrl.trim() === '' ? null : draft.baseUrl.trim()
   const secret = draft.secret.trim()
@@ -92,12 +94,31 @@ const saveAccount = (editing: AccountEditing, draft: AccountDraft) => {
   return api.accounts.create({ ...shared, kind: 'api_key', vendor, apiKey: secret, baseUrl })
 }
 
-function AccountForm({ editing, onDone }: { editing: AccountEditing; onDone: (saved: boolean) => void }) {
+/** The saved account as it is now, or nothing once it has been deleted. */
+export const latestAccount = async (id: string): Promise<AccountEditing | undefined> => {
+  const account = (await api.accounts.list()).find((candidate) => candidate.id === id)
+  return account === undefined ? undefined : { mode: 'edit', account }
+}
+
+function AccountForm({
+  editing: opened,
+  onStale,
+  onDone
+}: {
+  editing: AccountEditing
+  /** The account changed under the dialog, so the list behind it is out of date. */
+  onStale: () => void
+  onDone: (saved: boolean) => void
+}) {
   const id = useId()
   const nameRef = useRef<HTMLInputElement>(null)
   const secretRef = useRef<HTMLInputElement>(null)
   const baseUrlRef = useRef<HTMLInputElement>(null)
   const priorityRef = useRef<HTMLInputElement>(null)
+  // The saved account the draft started from; reloading after a conflict replaces it.
+  const [editing, setEditing] = useState(opened)
+  const [conflict, setConflict] = useState<string | undefined>(undefined)
+  const [reloading, setReloading] = useState(false)
   const [draft, setDraft] = useState(() => toAccountDraft(editing))
   const [invalidField, setInvalidField] = useState<InvalidField | undefined>(undefined)
   const [saving, setSaving] = useState(false)
@@ -122,6 +143,27 @@ function AccountForm({ editing, onDone }: { editing: AccountEditing; onDone: (sa
     targets[field]?.focus()
   }
 
+  const reloadLatest = async () => {
+    if (editing.mode === 'create') return
+    setReloading(true)
+    try {
+      const next = await latestAccount(editing.account.id)
+      if (next === undefined) {
+        toast.error('This account no longer exists.')
+        onDone(true)
+        return
+      }
+      setEditing(next)
+      setDraft(toAccountDraft(next))
+      setInvalidField(undefined)
+      setConflict(undefined)
+    } catch (error) {
+      toast.error(messageOf(error))
+    } finally {
+      setReloading(false)
+    }
+  }
+
   const submit = async (event: FormEvent) => {
     event.preventDefault()
     const problem = accountProblem(editing, draft)
@@ -132,9 +174,18 @@ function AccountForm({ editing, onDone }: { editing: AccountEditing; onDone: (sa
       return
     }
     setSaving(true)
-    const saved = await mutate(() => saveAccount(editing, draft), creating ? 'Account added' : 'Account saved')
+    setConflict(undefined)
+    const outcome = await attemptSave(
+      () => saveAccount(editing, draft),
+      creating ? 'Account added' : 'Account saved',
+      !creating
+    )
     setSaving(false)
-    if (saved) onDone(true)
+    if (outcome.status === 'saved') onDone(true)
+    if (outcome.status === 'conflict') {
+      setConflict(outcome.message)
+      onStale()
+    }
   }
 
   return (
@@ -224,6 +275,9 @@ function AccountForm({ editing, onDone }: { editing: AccountEditing; onDone: (sa
         />
       </FormField>
       <Toggle label='Enabled' checked={draft.enabled} onChange={(enabled) => set({ enabled })} />
+      {conflict === undefined ? null : (
+        <ConflictAlert message={conflict} reloading={reloading} onReload={() => void reloadLatest()} />
+      )}
       <FormFooter submit={creating ? 'Add account' : 'Save changes'} saving={saving} onCancel={() => onDone(false)} />
     </form>
   )
@@ -236,9 +290,10 @@ export function AccountFormDialog({
   editing: AccountEditing | undefined
   onDone: (saved: boolean) => void
 }) {
+  const { done, markStale } = useRefreshAfterConflict(onDone)
   return (
-    <EditorDialog title={dialogTitle(editing, 'account')} onClose={() => onDone(false)}>
-      {editing === undefined ? null : <AccountForm editing={editing} onDone={onDone} />}
+    <EditorDialog title={dialogTitle(editing, 'account')} onClose={() => done(false)}>
+      {editing === undefined ? null : <AccountForm editing={editing} onStale={markStale} onDone={done} />}
     </EditorDialog>
   )
 }

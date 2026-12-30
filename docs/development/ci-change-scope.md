@@ -6,7 +6,7 @@ A documentation-only change skips the heavy jobs. The classifier is an inline sh
 | Workflow | Runs on | What a documentation-only result skips |
 | --- | --- | --- |
 | `.github/workflows/integration.yaml` | pull requests, pushes to `develop` and `master`, manual runs | Biome Check, Type Check, Test, DB Integration, E2E |
-| `.github/workflows/deployment.yaml` | pushes to `develop` (the job does not run on `master`) | Verify, Smoke Test Image, Build and Push |
+| `.github/workflows/deployment.yaml` | pushes to `develop` (the job does not run on `master`) | Verify, Verify DB Integration, Verify E2E, Smoke Test Image, Build and Push |
 
 It reports one output, `code_changed`, and writes the reason to the job summary.
 

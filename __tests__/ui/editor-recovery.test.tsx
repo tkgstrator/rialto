@@ -1,7 +1,10 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter } from 'react-router-dom'
-import { type Account, ApiError, api, type ModelRoute, type Token } from '@/app/api-client'
+import { type Account, ApiError, api, type ModelRoute, ModelSchema, type Token, TokenSchema } from '@/app/api-client'
+import { latestAccount, saveAccount } from '@/pages/accounts/AccountFormDialog'
+import { toggleAccount } from '@/pages/accounts/AccountsTable'
+import { toggleModel } from '@/pages/accounts/ModelsTable'
 import { type ModelEditing, saveModel, toModelDraft } from '@/pages/accounts/model-route-draft'
 import { attemptSave, ConflictAlert } from '@/pages/save-conflict'
 import { type ModelLookup, TokenForm, updateToken } from '@/pages/tokens/TokenFormDialog'
@@ -130,13 +133,11 @@ describe('versioned writes', () => {
     ])
   })
 
-  test('a row without a version is written without expectedVersion', async () => {
-    const sent = answerWith(409, stale)
-    await expect(updateToken({ ...token, version: undefined }, tokenDraft)).rejects.toBeInstanceOf(ApiError)
-    const editing: ModelEditing = { mode: 'edit', model: { ...route, version: undefined } }
-    await expect(saveModel(editing, toModelDraft(editing))).rejects.toBeInstanceOf(ApiError)
-    for (const call of sent) expect(call.body).not.toHaveProperty('expectedVersion')
-    expect(sent).toHaveLength(2)
+  test('a token or route response without a version is refused, so it cannot be written blindly', () => {
+    const { version: _token, ...bareToken } = token
+    const { version: _route, ...bareRoute } = route
+    expect(TokenSchema.safeParse(bareToken).success).toBe(false)
+    expect(ModelSchema.safeParse(bareRoute).success).toBe(false)
   })
 
   test('only a 409 to a versioned write is handed back as a conflict', async () => {
@@ -161,29 +162,105 @@ describe('versioned writes', () => {
   })
 })
 
-describe('AccountHealthCard', () => {
-  const account: Account = {
-    id: 'acc-1',
-    name: 'Claude Max Personal Subscription (backup)',
-    kind: 'cli_harness',
-    vendor: 'claude_cli',
-    enabled: true,
-    priority: 100,
-    baseUrl: null,
-    configDir: null,
-    hasSecret: false,
-    authStatus: 'live',
-    authError: null,
-    authCheckedAt: null,
-    cooldownUntil: null,
-    cooldownReason: null,
-    consecutiveFailures: 0,
-    quotaJson: null,
-    quotaUpdatedAt: null,
-    version: 1,
-    updatedAt: '2026-12-30T00:00:00.000Z'
+const account: Account = {
+  id: 'acc-1',
+  name: 'Claude Max Personal Subscription (backup)',
+  kind: 'cli_harness',
+  vendor: 'claude_cli',
+  enabled: true,
+  priority: 100,
+  baseUrl: null,
+  configDir: null,
+  hasSecret: false,
+  authStatus: 'live',
+  authError: null,
+  authCheckedAt: null,
+  cooldownUntil: null,
+  cooldownReason: null,
+  consecutiveFailures: 0,
+  quotaJson: null,
+  quotaUpdatedAt: null,
+  version: 4,
+  updatedAt: '2026-12-30T00:00:00.000Z'
+}
+
+describe('one-click toggles', () => {
+  const toggles = [
+    {
+      name: 'model',
+      url: '/api/models/route-1',
+      version: 7,
+      saved: { model: route },
+      run: (reload: () => Promise<void>) => toggleModel(route, false, reload)
+    },
+    {
+      name: 'account',
+      url: '/api/accounts/acc-1',
+      version: 4,
+      saved: { account },
+      run: (reload: () => Promise<void>) => toggleAccount(account, false, reload)
+    }
+  ]
+
+  for (const { name, url, version, saved, run } of toggles) {
+    test(`a ${name} toggle sends expectedVersion and refreshes after success or a 409, not other failures`, async () => {
+      const reloads: number[] = []
+      const reload = async () => {
+        reloads.push(1)
+      }
+
+      const sent = answerWith(200, saved)
+      await run(reload)
+      expect(sent).toEqual([{ url, method: 'PATCH', body: { enabled: false, expectedVersion: version } }])
+      expect(reloads).toHaveLength(1)
+
+      answerWith(409, stale)
+      await run(reload)
+      expect(reloads).toHaveLength(2)
+
+      answerWith(500, { error: { message: 'Broken.' } })
+      await run(reload)
+      expect(reloads).toHaveLength(2)
+    })
+  }
+})
+
+describe('account editor conflict recovery', () => {
+  const draft = {
+    name: 'Renamed',
+    kind: account.kind,
+    vendor: account.vendor,
+    secret: '',
+    baseUrl: '',
+    priority: '100',
+    enabled: true
   }
 
+  test('a stale save is handed back as a conflict rather than toasted away', async () => {
+    const sent = answerWith(409, stale)
+    const outcome = await attemptSave(() => saveAccount({ mode: 'edit', account }, draft), 'Saved', true)
+    expect(outcome).toEqual({ status: 'conflict', message: 'Modified concurrently.' })
+    expect(sent[0]?.body).toMatchObject({ name: 'Renamed', expectedVersion: 4 })
+  })
+
+  test('Reload latest bases the next save on the current version', async () => {
+    answerWith(200, { accounts: [{ ...account, version: 9 }] })
+    const next = await latestAccount(account.id)
+    expect(next).toMatchObject({ mode: 'edit', account: { version: 9 } })
+    if (next === undefined) return
+
+    const sent = answerWith(200, { account })
+    await saveAccount(next, draft)
+    expect(sent[0]?.body).toMatchObject({ expectedVersion: 9 })
+  })
+
+  test('Reload latest reports an account that has been deleted', async () => {
+    answerWith(200, { accounts: [] })
+    expect(await latestAccount(account.id)).toBeUndefined()
+  })
+})
+
+describe('AccountHealthCard', () => {
   test('wraps a long account name and carries it in full as a title', () => {
     const html = renderToStaticMarkup(
       <MemoryRouter>

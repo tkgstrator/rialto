@@ -23,6 +23,7 @@ import {
   type Workspace
 } from './runner'
 import { type HarnessVendor, harnessVendorOf } from './types'
+import { assertVendorEnabled } from './vendor-gate'
 
 export { type HeadlessLoginVendor, type LoginInstructions, parseLoginOutput } from './login-output'
 
@@ -203,6 +204,7 @@ export const startHeadlessLogin = async (
   accountId: string,
   store: CredentialStore = prismaCredentialStore
 ): Promise<LoginSession> => {
+  assertVendorEnabled(vendor)
   // Validate the account id synchronously before touching the session map.
   accountDirFor(vendor, accountId)
 

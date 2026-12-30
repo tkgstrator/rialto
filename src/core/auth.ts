@@ -236,9 +236,9 @@ interface AdminAuthDeps {
 
 /**
  * RIALTO_ADMIN_TOKEN is the one credential here that can be guessed, so only
- * requests that present a token count, and only those are held up: a sign-in
- * through Cloudflare Access goes on working while somebody else is guessing
- * from behind the same address.
+ * requests that present a wrong one count, and only those are held up: the
+ * right token and a sign-in through Cloudflare Access go on working while
+ * somebody else is guessing from behind the same address.
  */
 export const createAdminAuth = (deps: Partial<AdminAuthDeps> = {}): MiddlewareHandler<AdminAuthEnv> => {
   const { failures, maxFailures }: AdminAuthDeps = {
@@ -251,7 +251,6 @@ export const createAdminAuth = (deps: Partial<AdminAuthDeps> = {}): MiddlewareHa
     const presented = bearerOf(c)
     if (presented === undefined) return null
     const guesser = guesserOf(c)
-    // Before the comparison: a right guess must not stand out from the rest.
     const decision = failures.checkTpm(guesser, maxFailures)
     if (!decision.allowed) {
       const { retryAfterSeconds } = decision

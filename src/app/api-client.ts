@@ -113,9 +113,12 @@ export class ApiError extends Error {
   }
 }
 
-/** The version the edit was based on; the server answers 409 when the row has moved on. */
+/**
+ * The version the edit was based on; the server answers 409 when the row has moved on.
+ * The server lets other clients omit it, but no screen here may overwrite blindly.
+ */
 export interface ExpectedVersion {
-  expectedVersion?: number
+  expectedVersion: number
 }
 
 const buildHeaders = (token: string | null): Record<string, string> => ({
@@ -194,7 +197,7 @@ export const api = {
     create: (input: TokenCreateInput) => send(IssuedTokenSchema, 'POST', '/tokens', input),
     update: (key: string, input: TokenPatchInput & ExpectedVersion) =>
       send(TokenResultSchema, 'PATCH', at('tokens', key), input),
-    rotate: (key: string, input?: ExpectedVersion) =>
+    rotate: (key: string, input: ExpectedVersion) =>
       send(IssuedTokenSchema, 'POST', `${at('tokens', key)}/rotate`, input),
     remove: (key: string) => send(DeletedSchema, 'DELETE', at('tokens', key))
   },
@@ -203,7 +206,8 @@ export const api = {
     harnesses: async (signal?: AbortSignal) =>
       (await request(HarnessVersionsSchema, '/accounts/harnesses', { signal })).harnesses,
     create: (input: AccountCreateInput) => send(AccountResultSchema, 'POST', '/accounts', input),
-    update: (key: string, input: AccountPatchInput) => send(AccountResultSchema, 'PATCH', at('accounts', key), input),
+    update: (key: string, input: AccountPatchInput & ExpectedVersion) =>
+      send(AccountResultSchema, 'PATCH', at('accounts', key), input),
     clearCooldown: (key: string) => send(AccountResultSchema, 'POST', `${at('accounts', key)}/clear-cooldown`),
     probe: (key: string) => send(ProbeResultSchema, 'POST', `${at('accounts', key)}/probe`),
     startLogin: (key: string) => send(LoginStartSchema, 'POST', `${at('accounts', key)}/login/start`),

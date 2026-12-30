@@ -120,6 +120,7 @@ const INCOMPLETE: Partial<Record<CanonicalFinishReason['unified'], string>> = {
 const ECHOED: Item = {
   instructions: null,
   max_output_tokens: null,
+  max_tool_calls: null,
   metadata: {},
   parallel_tool_calls: true,
   temperature: null,

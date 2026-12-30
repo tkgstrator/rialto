@@ -17,7 +17,8 @@ import { isApiKeyVendor, VENDORS } from '@/core/vendors'
 import type { Account, Modality, ModelRoute, ModelRouteTarget, Prisma, Vendor } from '@/generated/prisma/client'
 import { logger } from '@/logger'
 import { outputRefusal } from './harnesses/contract'
-import { IMAGE_VENDORS, toolRefusal } from './sdk'
+import { vendorRefusal } from './harnesses/vendor-gate'
+import { IMAGE_VENDORS, requestRefusal } from './sdk'
 
 export type RouteWithTargets = ModelRoute & { targets: ModelRouteTarget[] }
 export type RequestLogEntry = Prisma.RequestLogCreateManyInput
@@ -135,8 +136,11 @@ const cliRefusal = (request: CanonicalChatRequest): string | null => {
 }
 
 /** Why a vendor cannot answer the request the way it asks; null when it can. */
-const refusalOf = (request: CanonicalChatRequest, vendor: Vendor): string | null =>
-  isApiKeyVendor(vendor) ? toolRefusal(request.tools, vendor) : cliRefusal(request)
+const refusalOf = (request: CanonicalChatRequest, vendor: Vendor): string | null => {
+  if (isApiKeyVendor(vendor)) return requestRefusal(request, vendor)
+  const disabled = vendorRefusal(vendor)
+  return disabled === null ? cliRefusal(request) : disabled
+}
 
 /**
  * The targets able to do all the request asks for. Left out rather than tried,
@@ -214,6 +218,8 @@ export interface Outcome {
   status: number
   errorCode: string | null
   usage?: CanonicalUsage
+  /** The vendor did not say, or not all of it, so some of `usage` is a guess. */
+  isEstimated?: boolean
 }
 
 /** The client hung up. nginx's status for it; there is no standard one. */
@@ -246,9 +252,12 @@ interface RecorderDeps {
 export const createRecorder = ({ store, limiter, now }: RecorderDeps, call: Call, route: ModelRoute | null) => {
   return (
     { target, account, failoverCount }: Attempt,
-    { status, errorCode, usage }: Outcome,
+    { status, errorCode, usage, isEstimated }: Outcome,
     isTerminal = true
   ): void => {
+    // Text can be counted. What an image costs is the vendor's to say, and a
+    // guess would look like a price.
+    const isUnpriced = isEstimated === true && (call.modality === 'image' || route?.modality === 'image')
     if (usage !== undefined) limiter.recordTokens(call.token.id, totalTokens(usage))
     const entry: RequestLogEntry = {
       accessTokenId: call.token.id,
@@ -266,7 +275,7 @@ export const createRecorder = ({ store, limiter, now }: RecorderDeps, call: Call
         outputTokens: usage.outputTokens,
         cacheReadTokens: usage.cacheReadTokens,
         cacheWriteTokens: usage.cacheWriteTokens,
-        costUsd: costOf(route, usage)
+        costUsd: isUnpriced ? null : costOf(route, usage)
       }),
       durationMs: now() - call.startedAtMs,
       errorCode

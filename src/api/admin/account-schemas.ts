@@ -2,7 +2,7 @@
 import { z } from 'zod'
 import { API_KEY_VENDORS, CLI_VENDORS, isCliVendor, type Vendor } from '@/core/vendors'
 import type { HeadlessLoginVendor } from '@/gateway/harnesses'
-import { NameSchema } from './tokens'
+import { ExpectedVersionSchema, NameSchema } from './tokens'
 
 export const CREDENTIAL_FILE_NAMES: Record<'claude_cli' | 'codex_cli', string> = {
   claude_cli: '.credentials.json',
@@ -49,10 +49,10 @@ export const AccountPatchSchema = z
     enabled: z.boolean(),
     priority: PrioritySchema,
     baseUrl: BaseUrlSchema.nullable(),
-    secret: SecretSchema,
-    expectedVersion: z.number().int().min(0)
+    secret: SecretSchema
   })
   .partial()
+  .extend({ expectedVersion: ExpectedVersionSchema })
 
 export const LoginCodeSchema = z.strictObject({
   code: z.string().trim().nonempty().max(4096)

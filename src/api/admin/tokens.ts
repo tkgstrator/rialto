@@ -36,7 +36,7 @@ export const parseBody = async <T extends z.ZodType>(c: Context, schema: T): Pro
   return parseInput(schema, body)
 }
 
-/** For actions whose settings are optional: no body means none of them. */
+/** For actions a client may send without a body: it is then told what is missing, not that JSON is. */
 const parseOptionalBody = async <T extends z.ZodType>(c: Context, schema: T): Promise<z.output<T>> =>
   (await c.req.text()).trim().length === 0 ? parseInput(schema, {}) : parseBody(c, schema)
 
@@ -52,7 +52,10 @@ export const isUniqueViolation = (error: unknown): boolean =>
 
 export const NameSchema = z.string().trim().nonempty().max(100)
 
-/** The version an edit was based on; the edit is refused when it is outdated. */
+/**
+ * The version an edit was based on; the edit is refused when it is outdated.
+ * Required of every edit, and 0 is one: a row that was never edited has it.
+ */
 export const ExpectedVersionSchema = z.number().int().min(0)
 
 /** The updated record, unless somebody else changed it first. */
@@ -82,9 +85,9 @@ const TokenCreateSchema = TokenFieldsSchema.extend({
   expiresAt: TokenFieldsSchema.shape.expiresAt.default(null)
 })
 
-const TokenPatchSchema = TokenFieldsSchema.extend({ expectedVersion: ExpectedVersionSchema }).partial()
+const TokenPatchSchema = TokenFieldsSchema.partial().extend({ expectedVersion: ExpectedVersionSchema })
 
-const TokenRotateSchema = z.strictObject({ expectedVersion: ExpectedVersionSchema }).partial()
+const TokenRotateSchema = z.strictObject({ expectedVersion: ExpectedVersionSchema })
 
 export type TokenCreateInput = z.input<typeof TokenCreateSchema>
 export type TokenPatchInput = z.input<typeof TokenPatchSchema>
@@ -121,7 +124,7 @@ export interface TokenStore {
   find: (id: string) => Promise<TokenRecord | null>
   create: (data: TokenSettings & TokenSecret) => Promise<TokenRecord>
   /** Null when the token is no longer at `expectedVersion`. */
-  update: (id: string, data: TokenChanges, expectedVersion?: number) => Promise<TokenRecord | null>
+  update: (id: string, data: TokenChanges, expectedVersion: number) => Promise<TokenRecord | null>
   /** False when there was nothing to delete. */
   remove: (id: string) => Promise<boolean>
 }
@@ -130,14 +133,14 @@ export const prismaTokenStore: TokenStore = {
   list: () => getPrismaClient().accessToken.findMany({ orderBy: [{ createdAt: 'desc' }, { id: 'asc' }] }),
   find: (id) => getPrismaClient().accessToken.findUnique({ where: { id } }),
   create: (data) => getPrismaClient().accessToken.create({ data }),
-  update: async (id, data, expectedVersion) => {
-    const nextData = { ...data, version: { increment: 1 } }
-    if (expectedVersion === undefined) return getPrismaClient().accessToken.update({ where: { id }, data: nextData })
-    return getPrismaClient().$transaction(async (tx) => {
-      const { count } = await tx.accessToken.updateMany({ where: { id, version: expectedVersion }, data: nextData })
+  update: (id, data, expectedVersion) =>
+    getPrismaClient().$transaction(async (tx) => {
+      const { count } = await tx.accessToken.updateMany({
+        where: { id, version: expectedVersion },
+        data: { ...data, version: { increment: 1 } }
+      })
       return count === 0 ? null : tx.accessToken.findUnique({ where: { id } })
-    })
-  },
+    }),
   remove: async (id) => (await getPrismaClient().accessToken.deleteMany({ where: { id } })).count > 0
 }
 
@@ -182,7 +185,6 @@ export const createTokenRoutes = (store: TokenStore, now: () => number): Hono =>
       tokenHash,
       prefix
     })
-    c.header('cache-control', 'no-store')
     return c.json({ token: plaintext, accessToken: toTokenView(record) }, 201)
   })
 
@@ -206,7 +208,6 @@ export const createTokenRoutes = (store: TokenStore, now: () => number): Hono =>
     const { plaintext, tokenHash, prefix } = generateAccessToken()
     const changes = { tokenHash, prefix, rotatedAt: dayjs(now()).toDate() }
     const record = unlessStale(await store.update(id, changes, expectedVersion), 'Access token')
-    c.header('cache-control', 'no-store')
     return c.json({ token: plaintext, accessToken: toTokenView(record) })
   })
 

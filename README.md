@@ -174,6 +174,7 @@ Rialto is configured by environment variables; accounts, routes and tokens live 
 | `LOG_RETENTION_DAYS` | `14` | How long the daily JSON-lines log files on disk (`~/.rialto/logs`) are kept, 1 to 3650 days |
 | `RIALTO_QUOTA_SNAPSHOT_RETENTION_DAYS` | `14` | Quota history retention, 1 to 3650 |
 | `RIALTO_HARNESS_CONCURRENCY` | `4` | Concurrent requests per CLI vendor |
+| `RIALTO_ENABLE_AGY_CLI` | `false` | `true` enables `agy_cli` accounts. They stay disabled until you opt in |
 | `RIALTO_ALLOW_PASSTHROUGH` | `false` | `true` lets `vendor/model` reach a model that no route covers |
 | `RIALTO_ALLOW_PRIVATE_UPSTREAMS` | `false` | `true` lets an account's base URL point to a private, loopback or LAN host (such as Ollama, or a host on Tailscale). Cloud metadata and link-local addresses stay blocked |
 | `RIALTO_SHUTDOWN_DRAIN_MS` | `4000` | How long shutdown waits for requests under way, in milliseconds (0 to 600000). If you raise it, raise the container's stop grace period too |
@@ -182,7 +183,7 @@ Rialto is configured by environment variables; accounts, routes and tokens live 
 
 With none of `RIALTO_ADMIN_TOKEN`, Cloudflare Access or `RIALTO_TRUST_LOCAL`, nobody can reach the admin API.
 
-Only variables listed under `environment:` in `compose.yaml` reach the container. To set `RIALTO_HARNESS_CONCURRENCY`, uncomment its line there; to set `LOG_RETENTION_DAYS`, add a line for it.
+Only variables listed under `environment:` in `compose.yaml` reach the container. To set `RIALTO_HARNESS_CONCURRENCY`, uncomment its line there. `LOG_RETENTION_DAYS` and `RIALTO_ENABLE_AGY_CLI` are already listed, so setting them in `.env` is enough.
 
 ### Exposing Rialto
 

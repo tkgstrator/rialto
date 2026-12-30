@@ -13,6 +13,7 @@ import { HOME_DIR, readEnv } from '@/core/env'
 import { GatewayError, NotDispatchedError, QueueSaturatedError } from '@/core/ir'
 import { assertAccountUsable, trackAccountUse } from './account-lock'
 import { type HarnessAccount, type HarnessVendor, harnessVendorOf } from './types'
+import { assertVendorEnabled } from './vendor-gate'
 
 const CWD_ROOT = '/tmp/rialto-cwd'
 const KILL_GRACE_MS = 3_000
@@ -97,6 +98,7 @@ export const prepareAccount = async (
   account: HarnessAccount
 ): Promise<{ accountDir: string; env: Record<string, string> }> => {
   const vendor = harnessVendorOf(account.vendor)
+  assertVendorEnabled(vendor)
   assertAccountUsable(account.id)
   const created = ensureAccountDir(vendor, account.id)
   trackAccountUse(account.id, { stop: () => undefined, ended: created.catch(() => undefined) })
@@ -296,6 +298,8 @@ export const stopHarnessProcesses = async (): Promise<void> => {
 
 export const startHarnessProcess = (options: HarnessProcessOptions): HarnessProcess => {
   const { vendor, accountId, args, env, cwd, signal, stdin } = options
+  // Here as well, because every CLI there is starts on the line below.
+  assertVendorEnabled(vendor)
   if (accountId !== undefined) assertAccountUsable(accountId)
   assertAdmitting()
   const child = spawn(CLIS[vendor].binary, args, { cwd, env, stdio: 'pipe', detached: true })

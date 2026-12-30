@@ -12,7 +12,13 @@ import { encryptSecret } from '@/core/crypto'
 import { GatewayError } from '@/core/ir'
 import { isApiKeyVendor, isCliVendor } from '@/core/vendors'
 import { getPrismaClient } from '@/db/client'
-import { assertNotClosing, deleteUnderLock, type HarnessVendor, withAccountLock } from '@/gateway/harnesses'
+import {
+  assertNotClosing,
+  assertVendorEnabled,
+  deleteUnderLock,
+  type HarnessVendor,
+  withAccountLock
+} from '@/gateway/harnesses'
 import type { Account } from '@/generated/prisma/client'
 import dayjs from '@/lib/dayjs'
 import { saveCliCredentials } from './account-credentials'
@@ -54,6 +60,7 @@ export interface AdminAccountStore {
   find: (id: string) => Promise<AccountRecord | null>
   findMany: (ids: string[]) => Promise<AccountRecord[]>
   create: (data: AccountSettings) => Promise<AccountRecord>
+  /** Null when the account is no longer at `expectedVersion`. Only the server's own writes leave it out. */
   update: (id: string, data: AccountChanges, expectedVersion?: number) => Promise<AccountRecord | null>
   remove: (id: string) => Promise<boolean>
 }
@@ -111,7 +118,7 @@ export const toAccountView = (account: AccountRecord, nowMs: number) => {
 
 // ------------------------------------------------------------ validation
 
-type AccountPatch = z.output<typeof AccountPatchSchema>
+type AccountPatch = Omit<z.output<typeof AccountPatchSchema>, 'expectedVersion'>
 
 const assertPatchFits = (account: AccountRecord, patch: AccountPatch): void => {
   if (account.kind === 'cli_harness' && (patch.secret !== undefined || patch.baseUrl !== undefined)) {
@@ -147,16 +154,10 @@ const buildAccountPatch = (
   patch: AccountPatch,
   encrypt: (plaintext: string) => string,
   nowMs: number
-): { changes: AccountChanges; credentialChanged: boolean; guardVersion: number | undefined } => {
-  const { secret, expectedVersion, ...fields } = patch
+): { changes: AccountChanges; credentialChanged: boolean } => {
+  const { secret, ...fields } = patch
   const credentialChanged =
     secret !== undefined || (fields.baseUrl !== undefined && fields.baseUrl !== existing.baseUrl)
-  const guardVersion =
-    expectedVersion !== undefined
-      ? expectedVersion
-      : secret !== undefined || fields.baseUrl !== undefined
-        ? existing.version
-        : undefined
   const changes: AccountChanges = {
     ...fields,
     ...(secret === undefined ? {} : { secretEnc: encrypt(secret) }),
@@ -164,7 +165,7 @@ const buildAccountPatch = (
     // new one. The newer authCheckedAt also lifts the pool's in-memory mark.
     ...(credentialChanged ? { authStatus: 'unknown', authError: null, authCheckedAt: dayjs(nowMs).toDate() } : {})
   }
-  return { changes, credentialChanged, guardVersion }
+  return { changes, credentialChanged }
 }
 
 // ---------------------------------------------------------------- routes
@@ -193,6 +194,7 @@ export const createAccountRoutes = ({
 
   app.post('/', async (c) => {
     const input = await parseBody(c, AccountCreateSchema)
+    assertVendorEnabled(input.vendor)
     if (input.kind === 'api_key' && input.baseUrl !== null) {
       validateBaseUrl(input.baseUrl, input.vendor)
     }
@@ -211,13 +213,13 @@ export const createAccountRoutes = ({
   })
 
   app.patch('/:id', async (c) => {
-    const patch = await parseBody(c, AccountPatchSchema)
+    const { expectedVersion, ...patch } = await parseBody(c, AccountPatchSchema)
     const id = c.req.param('id')
     const existing = found(await store.find(id), 'account')
     assertPatchFits(existing, patch)
-    const { changes, credentialChanged, guardVersion } = buildAccountPatch(existing, patch, encrypt, now())
+    const { changes, credentialChanged } = buildAccountPatch(existing, patch, encrypt, now())
     try {
-      const updated = await store.update(id, changes, guardVersion)
+      const updated = await store.update(id, changes, expectedVersion)
       if (updated === null) {
         throw new GatewayError('conflict', 'Account was modified concurrently; reload and retry.')
       }

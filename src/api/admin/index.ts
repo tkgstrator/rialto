@@ -24,6 +24,16 @@ export interface AdminDeps {
   now: () => number
 }
 
+/**
+ * Answers here hold account details and, once each, a token in plain text.
+ * Set afterwards, so that it covers refusals too. src/server.ts puts it in
+ * front of adminAuth as well, whose 401 and 429 never get as far as this app.
+ */
+export const noStore: MiddlewareHandler = async (c, next) => {
+  await next()
+  c.res.headers.set('cache-control', 'no-store')
+}
+
 const WRITE_METHODS: ReadonlySet<string> = new Set(['POST', 'PUT', 'PATCH'])
 
 /**
@@ -69,7 +79,7 @@ export const createAdminRoutes = (deps: Partial<AdminDeps> = {}): Hono => {
   }
   const app = new Hono()
   app.onError(onError)
-  app.use('*', requireJson)
+  app.use('*', noStore, requireJson)
   app.route('/tokens', createTokenRoutes(tokens, now))
   app.route('/accounts', createAccountRoutes({ store: accounts, pool, harnesses, now }))
   app.route('/models', createModelRoutes(models, accounts))

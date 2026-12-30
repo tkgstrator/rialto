@@ -40,6 +40,8 @@ services:
       # Optional. Milliseconds shutdown waits for requests under way. Raise
       # it together with stop_grace_period.
       RIALTO_SHUTDOWN_DRAIN_MS: ${RIALTO_SHUTDOWN_DRAIN_MS:-4000}
+      # Optional. true enables agy_cli accounts; they are off unless you opt in.
+      RIALTO_ENABLE_AGY_CLI: ${RIALTO_ENABLE_AGY_CLI:-false}
       # How many requests each of claude, codex and agy serves at once; the
       # rest wait. Every one of them is a process of a few hundred MB.
       # RIALTO_HARNESS_CONCURRENCY: 4

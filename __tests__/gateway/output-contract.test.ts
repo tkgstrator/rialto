@@ -1,4 +1,4 @@
-/** Terms of an answer that the CLIs cannot keep: JSON, and where to stop. */
+/** Terms of an answer that the CLIs cannot keep: JSON, where to stop, and how long it may be. */
 import { describe, expect, test } from 'bun:test'
 import type { CanonicalStreamEvent } from '@/core/ir'
 import { executeCliHarness } from '@/gateway/harnesses'
@@ -56,7 +56,11 @@ const TERMS: [string, string, object][] = [
     '/v1/messages',
     { max_tokens: 9, output_config: { format: { type: 'json_schema', schema: SCHEMA } } }
   ],
-  ['stop_sequences', '/v1/messages', { max_tokens: 9, stop_sequences: ['END'] }]
+  ['stop_sequences', '/v1/messages', { max_tokens: 9, stop_sequences: ['END'] }],
+  ['max_tokens', '/v1/chat/completions', { max_tokens: 9 }],
+  ['max_completion_tokens', '/v1/chat/completions', { max_completion_tokens: 9 }],
+  ['max_output_tokens', '/v1/responses', { input: 'Hi', max_output_tokens: 9 }],
+  ["Anthropic's max_tokens, which every request has", '/v1/messages', { max_tokens: 9 }]
 ]
 
 describe.each([true, false])('with stream: %p', (stream) => {
@@ -79,6 +83,12 @@ describe.each([true, false])('with stream: %p', (stream) => {
     expect(seen).toEqual([])
   })
 
+  test('a limit on the length is refused under its name', async () => {
+    const { post } = setup(['claude_cli'])
+    const response = await post('/v1/chat/completions', { ...CHAT, max_tokens: 9, stream })
+    expect((await response.json()).error.message).toContain('max_tokens')
+  })
+
   test.each([{ response_format: { type: 'text' } }, { stop: [] }, { temperature: 0.5 }])(
     'the CLI still answers %j',
     async (settings) => {
@@ -91,7 +101,8 @@ describe.each([true, false])('with stream: %p', (stream) => {
   )
 
   test('the harness itself refuses, before it starts a CLI', async () => {
-    for (const terms of [{ responseFormat: { type: 'json' as const } }, { stopSequences: ['END'] }]) {
+    const refused = [{ responseFormat: { type: 'json' as const } }, { stopSequences: ['END'] }, { maxOutputTokens: 9 }]
+    for (const terms of refused) {
       const request = chatRequest({ ...terms, stream })
       const input = { account: harnessAccount('claude_cli'), upstreamModel: 'm', request }
       expect(await rejection(executeCliHarness(input))).toMatchObject({ code: 'invalid_request' })

@@ -17,6 +17,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
 import { CLI_VENDORS } from '@/core/vendors'
+import { writeSwitch } from '../save-conflict'
 import { KIND_LABELS, RowActions } from './shared'
 
 const ACCOUNT_COLUMNS = [
@@ -133,6 +134,13 @@ interface AccountsTableProps {
   onConfirm: (confirmation: Confirmation) => void
 }
 
+export const toggleAccount = (account: Account, enabled: boolean, reload: () => Promise<void>) =>
+  writeSwitch(
+    () => api.accounts.update(account.id, { enabled, expectedVersion: account.version }),
+    enabled ? 'Account enabled' : 'Account disabled',
+    reload
+  )
+
 export function AccountsTable({ accounts, harnesses, reload, onEdit, onSignIn, onConfirm }: AccountsTableProps) {
   const [probingIds, setProbingIds] = useState<ReadonlySet<string>>(EMPTY_SET)
   const [togglingIds, setTogglingIds] = useState<ReadonlySet<string>>(EMPTY_SET)
@@ -147,7 +155,7 @@ export function AccountsTable({ accounts, harnesses, reload, onEdit, onSignIn, o
   const toggleEnabled = async (account: Account, enabled: boolean) => {
     setTogglingIds((current) => addPendingId(current, account.id))
     try {
-      await change(() => api.accounts.update(account.id, { enabled }), enabled ? 'Account enabled' : 'Account disabled')
+      await toggleAccount(account, enabled, reload)
     } finally {
       setTogglingIds((current) => removePendingId(current, account.id))
     }

@@ -25,7 +25,7 @@ import dayjs from '@/lib/dayjs'
 import { logger } from '@/logger'
 import { apiKeyOf, baseUrlOf } from './account'
 import { toUpstreamError } from './errors'
-import { prepareRequest, withoutEncryptedReasoning } from './prepare'
+import { hasStopSequences, prepareRequest, withoutEncryptedReasoning } from './prepare'
 import { asFetch, type Fetch, fetchFor } from './upstream-fetch'
 
 export interface ChatExecutorArgs {
@@ -78,14 +78,16 @@ const FACTORIES: Record<ApiKeyVendor, LanguageModelFactory> = {
         keepMaxTokens(fetchFor(account), request.surface === 'anthropic-messages' ? request.maxOutputTokens : undefined)
       )
     })(upstreamModel),
-  // The Responses API: with tools, newer models do not reason on Chat
-  // Completions at all.
-  openai: ({ account, upstreamModel }) =>
-    createOpenAI({
+  openai: ({ account, upstreamModel, request }) => {
+    const provider = createOpenAI({
       apiKey: apiKeyOf(account),
       baseURL: baseUrlOf(account, 'https://api.openai.com/v1'),
       fetch: asFetch(fetchFor(account))
-    }).responses(upstreamModel),
+    })
+    // The Responses API: with tools, newer models do not reason on Chat
+    // Completions at all. But only the latter can stop at a sequence.
+    return hasStopSequences(request) ? provider.chat(upstreamModel) : provider.responses(upstreamModel)
+  },
   gemini: ({ account, upstreamModel }) =>
     createGoogle({
       apiKey: apiKeyOf(account),

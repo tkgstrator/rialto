@@ -174,6 +174,7 @@ Rialto は環境変数で設定します。アカウント、ルート、トー�
 | `LOG_RETENTION_DAYS` | `14` | ディスク上の日次 JSONL ログファイル（`~/.rialto/logs`）の保持日数（1〜3650） |
 | `RIALTO_QUOTA_SNAPSHOT_RETENTION_DAYS` | `14` | クォータ履歴の保持日数（1〜3650） |
 | `RIALTO_HARNESS_CONCURRENCY` | `4` | CLI ベンダーごとの同時リクエスト数 |
+| `RIALTO_ENABLE_AGY_CLI` | `false` | `true` で `agy_cli` アカウントを有効にします。明示的に有効にするまで使えません |
 | `RIALTO_ALLOW_PASSTHROUGH` | `false` | `true` にすると、ルートのないモデルにも `vendor/model` で送れます |
 | `RIALTO_ALLOW_PRIVATE_UPSTREAMS` | `false` | `true` にすると、アカウントのベース URL にプライベート、ループバック、LAN のホスト（Ollama や Tailscale 上のホストなど）を指定できます。クラウドのメタデータとリンクローカルのアドレスは引き続きブロックします |
 | `RIALTO_SHUTDOWN_DRAIN_MS` | `4000` | 停止時に処理中のリクエストを待つ時間（ミリ秒、0〜600000）。増やす場合はコンテナの停止猶予時間も延ばしてください |
@@ -182,7 +183,7 @@ Rialto は環境変数で設定します。アカウント、ルート、トー�
 
 `RIALTO_ADMIN_TOKEN`、Cloudflare Access、`RIALTO_TRUST_LOCAL` のいずれも設定しないと、管理 API には誰も入れません。
 
-コンテナに渡るのは `compose.yaml` の `environment:` に書かれた変数だけです。`RIALTO_HARNESS_CONCURRENCY` を設定するには、そこの該当行のコメントを外してください。`LOG_RETENTION_DAYS` を設定するには、行を追加してください。
+コンテナに渡るのは `compose.yaml` の `environment:` に書かれた変数だけです。`RIALTO_HARNESS_CONCURRENCY` を設定するには、そこの該当行のコメントを外してください。`LOG_RETENTION_DAYS` と `RIALTO_ENABLE_AGY_CLI` は記載済みなので、`.env` に設定するだけで反映されます。
 
 ### 外部への公開
 

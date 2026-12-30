@@ -4,6 +4,7 @@ import { type Confirmation, cellClass, DataTable, mutate, VENDOR_LABELS } from '
 import { addPendingId, removePendingId } from '@/app/ui-helpers'
 import { Badge } from '@/components/ui/badge'
 import { Switch } from '@/components/ui/switch'
+import { writeSwitch } from '../save-conflict'
 import { RowActions } from './shared'
 
 const MODEL_COLUMNS = [
@@ -49,6 +50,13 @@ function TargetChain({ model, accounts }: { model: ModelRoute; accounts: Account
   )
 }
 
+export const toggleModel = (model: ModelRoute, enabled: boolean, reload: () => Promise<void>) =>
+  writeSwitch(
+    () => api.models.update(model.id, { enabled, expectedVersion: model.version }),
+    enabled ? 'Model enabled' : 'Model disabled',
+    reload
+  )
+
 export function ModelsTable({ models, accounts, reload, onEdit, onConfirm }: ModelsTableProps) {
   const [togglingIds, setTogglingIds] = useState<ReadonlySet<string>>(EMPTY_SET)
 
@@ -61,7 +69,7 @@ export function ModelsTable({ models, accounts, reload, onEdit, onConfirm }: Mod
   const toggleEnabled = async (model: ModelRoute, enabled: boolean) => {
     setTogglingIds((current) => addPendingId(current, model.id))
     try {
-      await change(() => api.models.update(model.id, { enabled }), enabled ? 'Model enabled' : 'Model disabled')
+      await toggleModel(model, enabled, reload)
     } finally {
       setTogglingIds((current) => removePendingId(current, model.id))
     }

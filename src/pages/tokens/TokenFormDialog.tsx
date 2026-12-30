@@ -91,8 +91,7 @@ export interface ModelLookup {
 export const updateToken = (token: Token, draft: Draft) => {
   // An untouched date is left out, so that its time of day survives.
   const expiry = draft.expiry === toDay(token.expiresAt) ? {} : { expiresAt: toExpiry(draft.expiry) }
-  const version = token.version === undefined ? {} : { expectedVersion: token.version }
-  return api.tokens.update(token.id, { ...toSettings(draft), ...expiry, ...version })
+  return api.tokens.update(token.id, { ...toSettings(draft), ...expiry, expectedVersion: token.version })
 }
 
 interface AllowlistProps extends ModelLookup {
@@ -224,7 +223,7 @@ export function TokenForm({ editing, onStale, onSaved, onCancel, ...lookup }: To
         await updateToken(base, draft)
       },
       base === undefined ? 'Token created' : 'Token saved',
-      base?.version !== undefined
+      base !== undefined
     )
     setSaving(false)
     if (outcome.status === 'saved') onSaved(issued[0])
