@@ -31,9 +31,16 @@ biome-plugins
 .env
 .env.*
 !.env.example
+.dev.vars*
+rialto-data/
+rialto-data.tar
 rialto-config
 # Pre-rename name of the same host directory.
 ccr-config
+rialto-auth
+ccr-auth
+.codex
+captures
 **/*.log
 log.txt
 
@@ -44,5 +51,4 @@ compose.yaml
 # Docs / misc text not needed at runtime
 README*.md
 CLAUDE.md
-LICENSE
 __tests__

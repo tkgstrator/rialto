@@ -27,7 +27,8 @@
   workflow. Markdown consumed by the product or tests is an input, not a blanket
   exemption. Keep required status names, lightweight checks, and existing
   manual, scheduled, release, and deployment gates intact.
-- See `docs/development/ci-change-scope.md` for the common classifier contract.
+- The classifier is the `change-scope` job in `.github/workflows/integration.yaml` and
+  `.github/workflows/deployment.yaml`; see `docs/development/ci-change-scope.md`.
 <!-- /non-code-verification -->
 
 <!-- gh-commit-identity -->

@@ -22,7 +22,7 @@ describe('mock-diff config', () => {
   })
 
   test('a mock state chosen by its query string loads through the relay, a plain mock as a file', () => {
-    const registry = RegistrySchema.parse({
+    const parsed = RegistrySchema.safeParse({
       baseUrl: 'http://localhost:16175',
       viewport: { width: 1440, height: 900 },
       deviceScaleFactor: 2,
@@ -32,7 +32,8 @@ describe('mock-diff config', () => {
         { name: 'routing-edit', mock: 'routing.html?edit', route: null }
       ]
     })
-    const [plain, state] = buildMockDiffConfig(registry).screens
+    if (!parsed.success) throw parsed.error
+    const [plain, state] = buildMockDiffConfig(parsed.data).screens
     expect(plain.devices[0].versions.mock).toEqual({ type: 'html', path: 'mocks/routing.html' })
     expect(plain.devices[0]).toMatchObject({ actual: { type: 'url', url: 'http://localhost:16175/routing' } })
     expect(state.devices[0].versions.mock).toEqual({

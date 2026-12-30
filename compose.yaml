@@ -1,65 +1,69 @@
 services:
   rialto:
-    image: ghcr.io/tkgstrator/rialto:latest
+    image: ghcr.io/tkgstrator/rialto:4
     build:
       context: .
       dockerfile: Dockerfile
     depends_on:
       postgres:
         condition: service_healthy
-      redis:
-        condition: service_healthy
+    # Reaps what the vendor CLIs leave behind; the server is not an init.
+    init: true
     environment:
-      DATABASE_URL: postgres://postgres:password@postgres:5432/rialto
-      REDIS_URL: redis://redis:6379
-      # Optional break-glass key for /api/*. Nothing is generated when it is
-      # unset; /v1/* takes the access tokens you issue on the Access tokens
-      # page, never this key.
-      # APIKEY: change-me
-      # Speech (/v1/audio/speech, /v1/audio/voices) is relayed to the TTS
-      # server named here, reached by its service name on this network.
-      # Unset, those paths answer 503. See docs/guides/tts-relay.md.
-      # RIALTO_TTS_URL: http://irodori-tts:8000
+      # Used only by entrypoint.sh for schema preflight, Prisma migrations, and
+      # ensuring the least-privilege runtime role exists; unset before exec.
+      # Falls back to DATABASE_URL first so pointing DATABASE_URL at an external
+      # PostgreSQL instance never migrates the bundled postgres service instead.
+      MIGRATION_DATABASE_URL: ${MIGRATION_DATABASE_URL:-${DATABASE_URL:-postgres://postgres:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD (e.g. openssl rand -hex 24)}@postgres:5432/rialto}}
+      # Non-superuser role used by the runtime Bun process (DML only; no DDL).
+      DATABASE_URL: ${DATABASE_URL:-postgres://rialto_app:${RIALTO_APP_DB_PASSWORD:?set RIALTO_APP_DB_PASSWORD (distinct from POSTGRES_PASSWORD, e.g. openssl rand -hex 32)}@postgres:5432/rialto}
+      # Encrypts stored account credentials; the server does not start without
+      # it. Generate one with `openssl rand -base64 32` and keep it: a
+      # different value cannot read what is already stored.
+      RIALTO_MASTER_KEY: ${RIALTO_MASTER_KEY:?set it to the output of openssl rand -base64 32}
+      # Opens /api/*, sent as `Authorization: Bearer <token>`, or via
+      # Cloudflare Access (ACCESS_TEAM_DOMAIN + ACCESS_AUD), or loopback
+      # requests when RIALTO_TRUST_LOCAL=true.
+      RIALTO_ADMIN_TOKEN: ${RIALTO_ADMIN_TOKEN:-}
+      ACCESS_TEAM_DOMAIN: ${ACCESS_TEAM_DOMAIN:-}
+      ACCESS_AUD: ${ACCESS_AUD:-}
+      RIALTO_TRUST_LOCAL: ${RIALTO_TRUST_LOCAL:-}
+      # Optional retention windows (days, integer 1..3650).
+      RIALTO_LOG_RETENTION_DAYS: ${RIALTO_LOG_RETENTION_DAYS:-90}
+      RIALTO_QUOTA_SNAPSHOT_RETENTION_DAYS: ${RIALTO_QUOTA_SNAPSHOT_RETENTION_DAYS:-14}
+      LOG_RETENTION_DAYS: ${LOG_RETENTION_DAYS:-14}
+      # Optional. true lets `vendor/model` reach a model that no route covers.
+      RIALTO_ALLOW_PASSTHROUGH: ${RIALTO_ALLOW_PASSTHROUGH:-false}
+      # Optional. true lets a base URL point to a private, loopback or LAN
+      # host; cloud metadata and link-local addresses stay blocked.
+      RIALTO_ALLOW_PRIVATE_UPSTREAMS: ${RIALTO_ALLOW_PRIVATE_UPSTREAMS:-false}
+      # Optional. Milliseconds shutdown waits for requests under way. Raise
+      # it together with stop_grace_period.
+      RIALTO_SHUTDOWN_DRAIN_MS: ${RIALTO_SHUTDOWN_DRAIN_MS:-4000}
+      # Optional. true enables agy_cli accounts; they are off unless you opt in.
+      RIALTO_ENABLE_AGY_CLI: ${RIALTO_ENABLE_AGY_CLI:-false}
+      # How many requests each of claude, codex and agy serves at once; the
+      # rest wait. Every one of them is a process of a few hundred MB.
+      # RIALTO_HARNESS_CONCURRENCY: 4
     ports:
-      # The server listens on the envelope PORT (default 3456). Map it to
-      # whatever host port you want.
-      - "3456:3456"
-      # Codex OAuth callback. OpenAI's client whitelists exactly
-      # http://localhost:1455/auth/callback, so this one cannot be remapped:
-      # the consent page sends the browser to :1455 on the machine the
-      # BROWSER runs on. Publishing it makes the sign-in complete by itself
-      # when you browse from the Docker host, and binding to the host's own
-      # loopback keeps a credential-minting endpoint off the LAN.
-      #
-      # Drop this line if you reach Rialto from another machine or through a
-      # tunnel — the port cannot help there. Sign in via Providers ->
-      # Connect and paste the dead redirect URL into the box the wizard
-      # shows; the exchange runs server-side from the pasted code.
-      - "127.0.0.1:1455:1455"
+      # Loopback only, because the server speaks plain HTTP: put TLS in front
+      # of it, or drop `127.0.0.1:` to publish on every interface. PORT picks
+      # the host port; inside the container the server listens on 3456.
+      - "127.0.0.1:${PORT:-3456}:3456"
     volumes:
-      # Bind-mount the config envelope so config.json is
-      # readable/editable on the host. Adjust the container path to the
-      # image user's home if it is not /root.
-      #
-      # Upgrading from a pre-rename deployment: this used to be
-      # `./ccr-config:/root/.claude-code-router`. Rename the host
-      # directory once (`mv ccr-config rialto-config`) — the in-container
-      # copy from the old home cannot help here, because the old path is
-      # only ever a mount point.
-      - ./rialto-config:/root/.rialto
-      # Claude / Codex subscription credentials, so subscription-mode
-      # providers (claude-code, codex) can authenticate. Read-write
-      # because the Codex token is refreshed in place. Drop these if you
-      # only use api_key providers.
-      - ${HOME}/.claude:/root/.claude
-      - ${HOME}/.codex:/root/.codex
+      # The CLI accounts' sign-ins, one private directory per account. These
+      # are live credentials: keep them out of backups you share.
+      # A named volume, because a new one takes its owner (UID 10001) from the
+      # image. On Linux a bind mount would belong to root, and the server
+      # could not write to it.
+      - rialto_data:/data
     restart: unless-stopped
 
   postgres:
     image: postgres:17.9
     environment:
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: password
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD (e.g. openssl rand -hex 24)}
       POSTGRES_DB: rialto
     volumes:
       - postgres_data:/var/lib/postgresql/data
@@ -69,19 +73,8 @@ services:
       timeout: 5s
       retries: 5
       start_period: 10s
-
-  redis:
-    image: redis:8.6.3
-    command: ["redis-server", "--appendonly", "yes"]
-    volumes:
-      - redis_data:/data
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-      start_period: 5s
+    restart: unless-stopped
 
 volumes:
   postgres_data:
-  redis_data:
+  rialto_data:

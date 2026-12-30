@@ -22,24 +22,19 @@
   // Dependencies knip cannot see an import for. Most are reached from
   // src/index.css, which knip skips (see the ".css compiled extension"
   // hint); the @radix-ui/react-* set is pulled in through the `radix-ui`
-  // umbrella re-export rather than by name; the rest are resolved at
+  // umbrella re-export rather than by name; pg is imported by entrypoint.sh
+  // and e2e/, remixicon linked from mocks/*.html; the rest are resolved at
   // runtime or by tooling.
   "ignoreDependencies": [
     "tw-animate-css",
-    "tailwindcss-animate",
     "@fontsource-variable/geist-mono",
     "@fontsource-variable/inter",
     "tailwindcss",
     "shadcn",
-    "@anthropic-ai/sdk",
-    "@google/genai",
     "@openai/codex",
-    "fastify",
-    "fastify-plugin",
-    "@fastify/cors",
-    "google-auth-library",
-    "jsonrepair",
-    "@prisma/client",
+    "@types/pg",
+    "pg",
+    "remixicon",
     "@radix-ui/react-accordion",
     "@radix-ui/react-checkbox",
     "@radix-ui/react-collapsible",

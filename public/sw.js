@@ -8,9 +8,9 @@
  * data cache.
  *
  * Rules:
- *   - /api, /v1, /health, /callback   never touched (stale routing state
- *                                     or a replayed proxy call would be
- *                                     worse than an error)
+ *   - /api, /v1, /v1beta, /health, /callback   never touched (stale routing
+ *                                              state or a replayed proxy call
+ *                                              would be worse than an error)
  *   - navigations                     network-first, falling back to the
  *                                     cached shell when offline
  *   - static assets                   cache-first (the build is a single
@@ -27,7 +27,7 @@ const STATIC_EXTENSIONS = /\.(js|css|png|jpg|jpeg|svg|ico|webp|woff2?)$/
 // Paths the server owns. `/callback` completes an OAuth exchange and
 // `/api/request-logs/sse` is an open event stream — a worker sitting in
 // front of either can only do harm.
-const SERVER_PATHS = /^\/(api|v1|health|callback)(\/|$|\?)/
+const SERVER_PATHS = /^\/(api|v1|v1beta|health|callback)(\/|$|\?)/
 
 self.addEventListener('install', (event) => {
   // Warm the shell so the very first offline navigation has something to
@@ -82,11 +82,16 @@ self.addEventListener('fetch', (event) => {
   // ever serving a hit.
   if (!STATIC_EXTENSIONS.test(url.pathname) || url.search !== '') return
 
+  const isHtmlResponse = (response) => {
+    const contentType = response.headers.get('content-type')
+    return typeof contentType === 'string' && contentType.toLowerCase().includes('text/html')
+  }
+
   event.respondWith(
     caches.match(request).then((cached) => {
-      if (cached) return cached
+      if (cached && !isHtmlResponse(cached)) return cached
       return fetch(request).then((response) => {
-        if (response.ok) {
+        if (response.ok && !isHtmlResponse(response)) {
           const copy = response.clone()
           caches.open(CACHE_NAME).then((cache) => cache.put(request, copy))
         }
